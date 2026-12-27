@@ -874,6 +874,25 @@ fn apply_effect(
             }
         }
         SideEffect::SetMinimizeToTray(enabled) => runtime.set_minimize_to_tray(enabled),
+        #[cfg(windows)]
+        SideEffect::SelectPcInput(pc) => runtime.select_pc_input(pc),
+        #[cfg(windows)]
+        SideEffect::SetMicEcho(value) => {
+            let mut s = runtime.state.lock();
+            if s.mic_phase == phonecam_ui::views::state::MicPhase::Off {
+                s.mic_echo = value;
+            }
+            drop(s);
+            runtime.bump_state_version();
+        }
+        #[cfg(windows)]
+        SideEffect::StartPcMic(start) => {
+            if start {
+                runtime.select_pc_input(true);
+                runtime.refresh_audio_devices();
+            }
+            runtime.pc_mic(start);
+        }
         SideEffect::SetAudioStream(enabled) => {
             if enabled {
                 runtime.refresh_audio_devices();
@@ -1317,6 +1336,8 @@ fn start_tray(
     window
         .update(cx, |_, window, cx| {
             window.on_window_should_close(cx, move |window, cx| {
+                #[cfg(windows)]
+                close_runtime.pc_mic(false);
                 persist_window_geometry(window, &close_runtime);
                 let minimize_to_tray = close_runtime.state.lock().settings.minimize_to_tray;
                 if minimize_to_tray {

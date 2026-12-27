@@ -100,6 +100,12 @@ fn main() {
                             view.state.settings.hand_gestures = true;
                             view.gesture_ref_expanded = true;
                         }
+                        if std::env::args().any(|s| s == "--pc-mic") {
+                            view.state.pc_input = true;
+                        }
+                        if std::env::args().any(|s| s == "--smoke") {
+                            view.labs_expanded = true;
+                        }
                         use phonecam_ui::views::Tab;
                         view.set_tab(
                             std::env::args()
@@ -220,6 +226,32 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     "audio-out-monitor-only",
                     SideEffect::SetAudioOutputDevice(None),
                 );
+                #[cfg(windows)]
+                {
+                    check("mic-phone", SideEffect::SelectPcInput(false));
+                    check("mic-pc", SideEffect::SelectPcInput(true));
+                    if std::env::args().any(|s| s == "--pc-mic") {
+                        for (id, (_, v)) in [
+                            "stage-dry",
+                            "stage-clean",
+                            "stage-studio",
+                            "stage-radio",
+                            "stage-robot",
+                        ]
+                        .into_iter()
+                        .zip(VoiceSettings::PRESETS)
+                        {
+                            if !std::env::args().any(|s| s == "--monitor") {
+                                check(id, SideEffect::SetVoice(v));
+                            }
+                        }
+                        check("mic-echo", SideEffect::SetMicEcho(false));
+                        check("mic-start", SideEffect::StartPcMic(true));
+                    } else {
+                        check("labs-audio-monitor", SideEffect::SetAudioStream(true));
+                    }
+                }
+                #[cfg(not(windows))]
                 check("labs-audio-monitor", SideEffect::SetAudioStream(true));
             } else if tab == Tab::Studio {
                 for &preset in phonecam_media::LutPreset::all() {
@@ -229,6 +261,26 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     );
                 }
                 check("lut-studio-vignette", SideEffect::SetVignette(true));
+                check("labs-hand-gestures", SideEffect::SetHandGestures(true));
+                for fps in [15, 30] {
+                    check(
+                        &format!("vision-fps-{fps}"),
+                        SideEffect::SetVisionMaxFps(fps),
+                    );
+                }
+            } else if tab == Tab::Capture {
+                for fps in [None, Some(15), Some(24), Some(30)] {
+                    let label = fps.map_or_else(|| "auto".to_string(), |v| v.to_string());
+                    check(
+                        &format!("fps-{label}"),
+                        SideEffect::SetVideo {
+                            fps,
+                            bitrate: phonecam_ui::views::state::Settings::default().bitrate,
+                        },
+                    );
+                }
+            } else if tab == Tab::Publish {
+                check("publish-vcam-toggle", SideEffect::SetVcam(true));
             } else if tab == Tab::Setup {
                 check("appearance", SideEffect::ToggleAppearance);
                 check("toggle-panel", SideEffect::ToggleSidebar);

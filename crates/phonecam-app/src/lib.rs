@@ -21,6 +21,8 @@ pub mod diag;
 #[cfg(windows)]
 pub mod local_camera;
 pub mod logging;
+#[cfg(windows)]
+mod microphone;
 pub mod runtime;
 pub mod settings;
 pub mod tray;

@@ -1,0 +1,11 @@
+{
+  "dependencies": {
+    "axe-core": "^4.14.1",
+    "playwright": "^1.66.1"
+  },
+  "name": "camwisp-web-audit",
+  "private": true,
+  "scripts": {
+    "test": "cd ../.. && node scripts/web_audit/test.cjs"
+  }
+}

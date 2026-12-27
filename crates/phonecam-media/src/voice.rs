@@ -65,6 +65,43 @@ impl VoiceSettings {
 }
 
 // Reproduce with scripts/train_voice.py. Features measured at 16 kHz.
+const HIDDEN: [[f32; 12]; 8] = [
+    [
+        -3.148924, -1.072598, 3.182961, 0.209887, -0.319781, 1.282155, 0.181137, 0.389403,
+        1.198626, -1.334333, 1.671149, 0.777405,
+    ],
+    [
+        12.335295, 2.622566, 1.313738, -0.027027, 0.329409, 0.336571, 0.135007, -0.978186,
+        0.146926, -1.143558, -16.765_59, -0.004166,
+    ],
+    [
+        0.662104, -0.053002, -5.373048, -0.89313, -0.287904, -0.375204, -0.025826, 0.624856,
+        2.744956, 1.203687, 0.10139, 2.318175,
+    ],
+    [
+        1.05285, -2.966099, 1.769427, -0.47192, -0.053748, 3.140758, -2.27283, -1.169699, -2.62961,
+        -0.853247, -1.068227, -0.031196,
+    ],
+    [
+        4.316568, -1.71507, -1.029483, -0.187806, 3.438295, -2.652792, -0.877799, -3.063537,
+        0.567485, -2.522854, -2.095345, -1.537435,
+    ],
+    [
+        4.107783, 0.39394, 1.868974, 1.089995, 1.14217, 1.283181, 1.771587, -0.159553, 1.354252,
+        -0.034469, -7.823528, 0.029721,
+    ],
+    [
+        -1.146436, 2.029096, 0.511883, -1.541613, -1.0178, -0.543296, -0.548205, -1.090405,
+        7.30519, -1.157845, -0.671477, 1.729414,
+    ],
+    [
+        -1.398284, -0.533423, 1.794793, -1.191594, 0.26201, 0.845707, 0.808005, -0.025406,
+        1.941306, -0.180057, 0.441403, 3.03525,
+    ],
+];
+const OUTPUT: [f32; 8] = [
+    -0.078825, 0.09977, 0.434876, 1.229293, 1.645473, 0.558438, 1.547091, 1.222018,
+];
 fn speech(x: &[f32; 160]) -> f32 {
     let energy = x.iter().map(|a| a * a).sum::<f32>();
     if energy < 1e-7 {
@@ -82,7 +119,42 @@ fn speech(x: &[f32; 160]) -> f32 {
     ] {
         logit += w * x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>() / energy;
     }
-    1. / (1. + (-logit).exp())
+    let rms = (energy / 160.).sqrt();
+    let corr = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum::<f32>() / energy;
+    let features = [
+        1.,
+        z / 160.,
+        peak / rms / 5.,
+        corr(1),
+        corr(4),
+        corr(8),
+        corr(16),
+        corr(32),
+        (24..=100)
+            .step_by(4)
+            .map(corr)
+            .fold(f32::NEG_INFINITY, f32::max),
+        x.windows(2).map(|a| (a[1] - a[0]).abs()).sum::<f32>() / (160. * rms),
+        x.iter().map(|a| a.abs()).sum::<f32>() / (160. * rms),
+        x.chunks_exact(40)
+            .map(|b| b.iter().map(|a| a * a).sum::<f32>() / energy)
+            .fold(0., f32::max),
+    ];
+    // Combine the original logistic gate and the 8-unit Speech Commands network.
+    let neural = HIDDEN
+        .iter()
+        .zip(OUTPUT)
+        .map(|(row, out)| {
+            row.iter()
+                .zip(features)
+                .map(|(a, b)| a * b)
+                .sum::<f32>()
+                .tanh()
+                * out
+        })
+        .sum::<f32>();
+    let score = 0.5 * (logit + neural) - 0.15;
+    1. / (1. + (-score).exp())
 }
 
 pub struct Voice {
@@ -148,8 +220,12 @@ impl Voice {
                     self.envelope = (self.envelope * 0.94).max(rms);
                     // Only reduce a decaying tail. This cannot cancel speaker playback.
                     let tail = (1. - 2. * rms / self.envelope.max(1e-6)).max(0.);
-                    self.target = (1.
-                        - 0.009 * c.noise.min(100) as f32 * (1. - speech(&self.window)))
+                    let silence = if c.noise == 0 {
+                        0.
+                    } else {
+                        1. - speech(&self.window)
+                    };
+                    self.target = (1. - 0.009 * c.noise.min(100) as f32 * silence)
                         * (1. - 0.008 * c.room.min(100) as f32 * tail);
                 }
             }
@@ -218,6 +294,14 @@ mod tests {
         let mut bypass = original.clone();
         v.process(&mut bypass, 16000, VoiceSettings::default(), false);
         assert_eq!(bypass, original);
+    }
+    #[test]
+    fn gate_matches_python_reference_for_periodic_inputs() {
+        assert_eq!(speech(&[0.; 160]), 0.);
+        for (period, expected) in [(7, 0.331346), (21, 0.773926), (96, 0.90341)] {
+            let x = std::array::from_fn(|i| (i % period) as f32 - (period / 2) as f32);
+            assert!((speech(&x) - expected).abs() < 0.00001);
+        }
     }
     #[test]
     fn noise_strength_reduces_stationary_hiss() {

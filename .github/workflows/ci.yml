@@ -28,6 +28,10 @@ jobs:
       - run: python3 scripts/test_prepare_site.py
       - run: python3 scripts/test_call_lab.py
       - run: python3 scripts/gesture_eval/test_episodes.py
+      - name: Check website controls and WCAG in Chrome
+        run: |
+          npm ci --prefix scripts/web_audit --ignore-scripts --no-audit --no-fund
+          node scripts/web_audit/test.cjs
 
   commitlint:
     name: Lint Commit Messages

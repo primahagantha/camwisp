@@ -985,7 +985,14 @@ fn auto_start_stream_and_auto_rotate_wire_end_to_end() {
 
 #[test]
 fn pcma_audio_pts_stream_updates_vu_meter_and_av_sync_offset() {
-    let (runtime, port) = runtime();
+    ensure_isolated_data_dir();
+    let runtime = Runtime::new(&Settings {
+        stream_audio: true,
+        vcam_enabled: false,
+        ..Default::default()
+    });
+    let port = runtime.start_loopback_for_test().unwrap();
+    runtime.broadcast_state();
     let payloads = runtime.arm_pairing();
     let payload: serde_json::Value = serde_json::from_str(&payloads[0]).unwrap();
     let token = payload["token"].as_str().unwrap().to_string();

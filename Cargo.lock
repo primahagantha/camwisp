@@ -3927,6 +3927,7 @@ name = "phonecam-app"
 version = "1.8.0"
 dependencies = [
  "anyhow",
+ "cc",
  "dirs 6.0.0",
  "gpui",
  "image",

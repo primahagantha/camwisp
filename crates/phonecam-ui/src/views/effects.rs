@@ -93,6 +93,12 @@ pub enum SideEffect {
     SetAutoConnectUsb(bool),
     SetMinimizeToTray(bool),
     SetAudioStream(bool),
+    #[cfg(windows)]
+    SelectPcInput(bool),
+    #[cfg(windows)]
+    SetMicEcho(bool),
+    #[cfg(windows)]
+    StartPcMic(bool),
     SetVoice(phonecam_media::voice::VoiceSettings),
     SetAudioOutputDevice(Option<String>),
     SetAutoStartStream(bool),

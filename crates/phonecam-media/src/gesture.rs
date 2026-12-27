@@ -1343,6 +1343,8 @@ pub struct GestureDetector {
 
     phase: GesturePhase,
     current_candidate: HandGesture,
+    observed_ms: u32,
+    motion: PalmMotion,
     hold_origin: (f32, f32),
     held_ms: u32,
     cooldown_remaining_ms: u32,
@@ -1353,6 +1355,45 @@ pub struct GestureDetector {
     hand_owner: Option<(usize, f32, f32)>,
     next_event_id: u64,
     prototypes: GesturePrototypeBank,
+}
+
+// Trained on eight successive 15 fps palm observations. Leave the existing
+// displacement check in charge when the observation rate is too low.
+#[derive(Default, Clone, Debug)]
+struct PalmMotion {
+    points: [(f32, f32); 8],
+    count: usize,
+    elapsed: u32,
+}
+impl PalmMotion {
+    fn observe(&mut self, x: f32, y: f32, dt: u32) -> bool {
+        if dt > 100 {
+            *self = Self::default();
+            return true;
+        }
+        self.elapsed = self.elapsed.saturating_add(dt);
+        if self.count == 0 || self.elapsed >= 60 {
+            self.elapsed = 0;
+            self.points.rotate_left(1);
+            self.points[7] = (x, y);
+            self.count = (self.count + 1).min(8);
+        }
+        if self.count < 8 {
+            return true;
+        }
+        let (a, b) = self.points[0];
+        let (c, d) = self.points[7];
+        let length = self
+            .points
+            .windows(2)
+            .map(|p| (p[0].0 - p[1].0).hypot(p[0].1 - p[1].1))
+            .sum::<f32>();
+        // scripts/train_palm_motion.py. Log odds for P(hold) >= 0.90.
+        3.536339 - 2.915382 * ((a - c).abs() * 10.).min(3.)
+            + 5.066138 * ((b - d).abs() * 10.).min(3.)
+            - 5.644938 * (length * 5.).min(3.)
+            >= 2.197225
+    }
 }
 
 impl Default for GestureDetector {
@@ -1390,6 +1431,8 @@ impl GestureDetector {
 
             phase: GesturePhase::Idle,
             current_candidate: HandGesture::None,
+            observed_ms: 0,
+            motion: PalmMotion::default(),
             hold_origin: (0., 0.),
             held_ms: 0,
             cooldown_remaining_ms: 0,
@@ -1424,7 +1467,14 @@ impl GestureDetector {
         {
             return 0.0;
         }
-        (self.held_ms as f32 / self.debounce_ms.max(1) as f32).clamp(0.0, 1.0)
+        let progress = (self.held_ms as f32 / self.debounce_ms.max(1) as f32).clamp(0.0, 1.0);
+        if self.mode == GestureMode::StudioSixteen
+            && self.current_candidate == HandGesture::OpenPalm
+        {
+            progress.min(self.observed_ms as f32 / 850.)
+        } else {
+            progress
+        }
     }
 
     /// Returns the currently held candidate gesture being debounced (`None` if idle or awaiting release).
@@ -1441,6 +1491,8 @@ impl GestureDetector {
 
     /// Resets gesture detection state and wall-clock debouncers.
     pub fn reset(&mut self) {
+        self.observed_ms = 0;
+        self.motion = PalmMotion::default();
         self.hand_owner = None;
         self.phase = GesturePhase::Idle;
         self.current_candidate = HandGesture::None;
@@ -1494,7 +1546,9 @@ impl GestureDetector {
     pub(crate) fn interrupt_hold(&mut self) {
         if self.phase == GesturePhase::Candidate {
             let cooldown = self.cooldown_remaining_ms;
+            let elapsed = self.observed_ms;
             self.reset();
+            self.observed_ms = elapsed;
             self.cooldown_remaining_ms = cooldown;
         }
     }
@@ -1835,6 +1889,15 @@ impl GestureDetector {
         } else {
             dt_ms
         };
+        // At startup a hand may already be in view before a swipe begins.
+        self.observed_ms = self.observed_ms.saturating_add(hold_dt_ms);
+        let warm = self.mode != GestureMode::StudioSixteen || self.observed_ms >= 850;
+        let steady = if best_gesture == HandGesture::OpenPalm && best_conf >= min_conf {
+            self.motion.observe(best_cx, best_cy, hold_dt_ms)
+        } else {
+            self.motion = Default::default();
+            true
+        };
         let mut triggered = false;
         let mut event_id = 0u64;
 
@@ -1904,6 +1967,7 @@ impl GestureDetector {
                     if self.phase == GesturePhase::Candidate
                         && self.current_candidate != HandGesture::None
                         && self.held_ms >= self.debounce_ms
+                        && (self.current_candidate != HandGesture::OpenPalm || (steady && warm))
                     {
                         triggered = true;
                         self.next_event_id = self.next_event_id.wrapping_add(1).max(1);
@@ -3430,6 +3494,30 @@ pub fn detect_gesture_with_dt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn studio_startup_blocks_a_preexisting_palm_but_allows_a_deliberate_hold() {
+        let mut d = super::GestureDetector::new();
+        d.set_mode(super::GestureMode::StudioSixteen);
+        let mut step = || {
+            d.advance_temporal_state(super::HandGesture::OpenPalm, 1., 0.4, 0.4, false, 0.6, 67)
+                .triggered
+        };
+        assert!(!(0..12).any(|_| step()));
+        assert!(step());
+        assert!(!(0..20).any(|_| step()));
+    }
+    #[test]
+    fn learned_palm_motion_rejects_horizontal_drift() {
+        let mut d = super::PalmMotion::default();
+        for i in 0..7 {
+            d.observe(0.2 + i as f32 * 0.01, 0.4, 67);
+        }
+        assert!(!d.observe(0.27, 0.4, 67));
+        for _ in 0..8 {
+            d.observe(0.27, 0.4, 67);
+        }
+        assert!(d.observe(0.27, 0.4, 67));
+    }
     #[test]
     fn drifting_palm_requires_a_fresh_stationary_hold() {
         let mut detector = super::GestureDetector::new();

@@ -560,6 +560,16 @@ pub struct UsbTetheringEndpoint {
     pub reachable: bool,
 }
 
+/// Transient capture state, never restored from disk.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MicPhase {
+    #[default]
+    Off,
+    Starting,
+    Live,
+    Stopping,
+}
+
 /// Everything the window draws.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -588,6 +598,11 @@ pub struct AppState {
     pub local_ip: Option<String>,
     /// Live microphone volume level normalized between 0.0 and 1.0.
     pub audio_level: f32,
+    pub pc_input: bool,
+    pub mic_phase: MicPhase,
+    pub mic_echo: bool,
+    pub mic_error: Option<String>,
+    pub pc_level: f32,
     /// Latest smoothed A/V sync offset in milliseconds (positive = audio
     /// behind video), measured by the runtime's desktop-arrival estimator.
     /// `None` until both streams have been observed.
@@ -666,6 +681,11 @@ impl Default for AppState {
             pending_camera_id: None,
             local_ip: None,
             audio_level: 0.0,
+            pc_input: false,
+            mic_phase: MicPhase::Off,
+            mic_echo: true,
+            mic_error: None,
+            pc_level: 0.,
             audio_sync_offset_ms: None,
             available_audio_devices: Vec::new(),
             active_gesture: None,

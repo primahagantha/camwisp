@@ -2483,9 +2483,13 @@ impl Runtime {
                 active_out_gen = current_out_gen;
                 let target_device = {
                     let state = self.state.lock();
-                    crate::audio_out::normalize_output_device(
-                        state.settings.audio_output_device.as_deref(),
-                    )
+                    if state.pc_input || !state.settings.stream_audio {
+                        None
+                    } else {
+                        crate::audio_out::normalize_output_device(
+                            state.settings.audio_output_device.as_deref(),
+                        )
+                    }
                 };
                 if let Some(dev) = target_device {
                     match crate::audio_out::WaveOutPlayer::open(&dev, sample_rate) {
@@ -2596,6 +2600,18 @@ impl Runtime {
                 },
             };
 
+            let muted = {
+                let s = self.state.lock();
+                s.pc_input || !s.settings.stream_audio
+            };
+            if muted {
+                player = None;
+                active_out_gen = u64::MAX;
+                leftover = None;
+                av_sync.reset();
+                voice = Default::default();
+                continue;
+            }
             if !got_audio {
                 let decayed = {
                     let mut state = self.state.lock();
@@ -4388,22 +4404,42 @@ impl Runtime {
         self.broadcast_state();
     }
 
-    /// Enables or disables phone audio stream channel.
+    /// Change the input without ever starting a microphone.
+    #[cfg(windows)]
+    pub fn select_pc_input(&self, pc: bool) {
+        if self.state.lock().mic_phase != phonecam_ui::views::state::MicPhase::Off {
+            return;
+        }
+        if pc && self.state.lock().settings.stream_audio {
+            self.set_audio_stream(false);
+        }
+        let mut s = self.state.lock();
+        s.pc_input = pc;
+        s.mic_error = None;
+        drop(s);
+        self.audio_out_generation.fetch_add(1, Ordering::Release);
+        self.bump_state_version();
+    }
     pub fn set_audio_stream(&self, enabled: bool) {
         {
             let mut state = self.state.lock();
+            if enabled
+                && (state.pc_input || state.mic_phase != phonecam_ui::views::state::MicPhase::Off)
+            {
+                return;
+            }
             state.settings.stream_audio = enabled;
             if !enabled {
                 state.audio_level = 0.0;
             }
             let _ = crate::settings::save(&state.settings);
         }
+        self.audio_out_generation.fetch_add(1, Ordering::Release);
         self.send_to_phone(DesktopToPhone::SetAudioStream { enabled });
         self.broadcast_state();
     }
 
-    /// Sets the target Windows audio playback device (`None` = monitor-only VU meter,
-    /// `Some("default")` = Windows default device, or exact device name).
+    /// Change processing without reopening the audio device.
     pub fn set_voice(&self, voice: phonecam_media::voice::VoiceSettings) {
         {
             let mut state = self.state.lock();

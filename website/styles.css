@@ -845,3 +845,22 @@ pre code {
 .screens:has([value="android"]:checked) .screen-view a:nth-child(2),
 .screens:has([value="android-camera"]:checked) .screen-view a:nth-child(3) { display: block; }
 .screens figcaption { padding-bottom: 0; }
+
+#performance { scroll-margin-top: var(--header-height); }
+.performance-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  gap: clamp(24px, 4vw, 64px);
+  line-height: 1.65;
+}
+.performance-preview figure { margin: 0; }
+.performance-preview img { display: block; width: 100%; height: auto; border: 1px solid var(--border-strong); border-radius: var(--radius-md); }
+.performance-preview p { margin: 0 0 18px; }
+.performance-preview .preview-version, .performance-preview a { color: #79ede0; font-weight: 600; }
+.performance-preview a { text-decoration: underline; text-underline-offset: 4px; }
+.performance-preview .preview-limit, .performance-preview figcaption { font-size: 0.94rem; color: var(--text-secondary); }
+.performance-preview figcaption { margin-top: 12px; }
+@media (max-width: 880px) {
+  .performance-preview { grid-template-columns: minmax(0, 1fr); }
+}

@@ -66,3 +66,6 @@ serde_json = { workspace = true }
 
 
 
+
+[target.'cfg(windows)'.build-dependencies]
+cc = "1"

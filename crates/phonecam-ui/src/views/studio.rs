@@ -45,6 +45,90 @@ pub fn button(
         .on_click(move |_, _| push_effect(effect.clone()))
 }
 
+pub(super) fn mic_stage(state: &super::AppState, focus: &mut FocusContext<'_>) -> AnyElement {
+    use super::state::MicPhase;
+    use phonecam_media::voice::VoiceSettings;
+    let live = state.mic_phase == MicPhase::Live;
+    let status = match state.mic_phase {
+        MicPhase::Live => "Microphone live",
+        MicPhase::Starting => "Starting microphone…",
+        MicPhase::Stopping => "Stopping microphone…",
+        MicPhase::Off if state.mic_error.is_some() => "Microphone unavailable",
+        MicPhase::Off => "Microphone off",
+    };
+    let current = state.settings.voice;
+    let preset = VoiceSettings::PRESETS
+        .iter()
+        .find(|(_, v)| *v == current)
+        .map_or("Custom", |(label, _)| *label);
+    let mut row = div().flex().flex_wrap().gap(px(8.));
+    for (id, (name, v)) in [
+        "stage-dry",
+        "stage-clean",
+        "stage-studio",
+        "stage-radio",
+        "stage-robot",
+    ]
+    .into_iter()
+    .zip(VoiceSettings::PRESETS)
+    {
+        row = row.child(button(
+            Button::ghost(name).selected(v == current),
+            id,
+            SideEffect::SetVoice(v),
+            focus,
+        ));
+    }
+    let description = if live {
+        if state.settings.audio_output_device.is_some() {
+            "Sending processed audio to your selected output."
+        } else {
+            "Meter only. Choose a destination to send audio."
+        }
+    } else {
+        "Choose a voice preset, then start the microphone in Audio."
+    };
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .p(px(24.))
+        .bg(SHELL.stage)
+        .rounded_lg()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(450.))
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .child(div().text_color(Accent::main()).child("PC microphone"))
+                .child(
+                    div()
+                        .font(Fonts::display())
+                        .text_size(px(28.))
+                        .text_color(Text::PRIMARY)
+                        .child(status),
+                )
+                .child(div().text_color(Text::BODY).child(description))
+                .child(super::panels_leaf::audio_vu_row(
+                    state.pc_level,
+                    live,
+                    "Processed level",
+                ))
+                .child(
+                    div()
+                        .mt(px(10.))
+                        .text_color(Text::MUTED)
+                        .child(format!("Voice preset · {preset}")),
+                )
+                .child(row),
+        )
+        .into_any_element()
+}
+
 pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
     let Some(input) = view.inputs.as_ref() else {
         return div().into_any_element();
@@ -297,6 +381,29 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
         }
         bar = bar.child(div().flex_1());
     }
+    #[cfg(windows)]
+    if view.state.mic_phase != super::state::MicPhase::Off {
+        bar = bar.child(button(
+            Button::danger("Stop mic"),
+            "stop-pc-mic",
+            SideEffect::StartPcMic(false),
+            focus,
+        ));
+    }
+    #[cfg(windows)]
+    if view.inputs.is_some() {
+        let audio = view.tab == super::Tab::Audio;
+        bar = bar.child(button(
+            Button::ghost(if audio { "Video" } else { "Audio" }),
+            "local-audio-tab",
+            SideEffect::SetTab(if audio {
+                super::Tab::Publish
+            } else {
+                super::Tab::Audio
+            }),
+            focus,
+        ));
+    }
     bar = bar.child(button(
         Button::ghost("Appearance").selected(view.appearance_open),
         "appearance",
@@ -383,7 +490,7 @@ pub fn output_panel(
                 .line_height(px(22.))
                 .text_color(Text::BODY)
                 .child(if live {
-                    "Choose CamWisp Camera in your video app. Audio stays off."
+                    "Choose CamWisp Camera in your video app. Manage your microphone in Audio."
                 } else if preview_only {
                     "Only you can see the preview. Turn output on to send video to CamWisp Camera."
                 } else {

@@ -116,6 +116,7 @@ impl Controller {
     ) -> bool {
         match e {
             SideEffect::UseAndroid if self.local && self.session.is_none() => {
+                rt.pc_mic(false);
                 self.local = false;
                 self.devices.clear();
                 let _ = rt.input_slots.compare_exchange(
@@ -152,6 +153,7 @@ impl Controller {
                     rt.bump_state_version();
                     return true;
                 }
+                rt.pc_mic(false);
                 self.local = true;
                 rt.disarm_pairing();
                 rt.stop_track_devices();
@@ -232,6 +234,12 @@ impl Controller {
                     s.runtime.reset_auto_framing();
                 }
             }
+            SideEffect::SetTab(_)
+            | SideEffect::SelectPcInput(_)
+            | SideEffect::SetMicEcho(_)
+            | SideEffect::StartPcMic(_)
+            | SideEffect::SetVoice(_)
+            | SideEffect::SetAudioOutputDevice(_) => return false,
             SideEffect::SetHandGestures(_)
             | SideEffect::SetGestureMode(_)
             | SideEffect::SetAutoFraming(_)

@@ -10,6 +10,18 @@ fn main() {
         return;
     }
 
+    #[cfg(windows)]
+    {
+        println!("cargo:rerun-if-changed=src/microphone.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .file("src/microphone.cpp")
+            .compile("cw_mic");
+        for lib in ["wmcodecdspuuid", "strmiids", "ole32", "uuid"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
     let manifest_dir = match env::var("CARGO_MANIFEST_DIR") {
         Ok(dir) => PathBuf::from(dir),
         Err(_) => return,

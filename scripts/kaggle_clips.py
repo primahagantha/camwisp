@@ -18,13 +18,17 @@ with zipfile.ZipFile(sys.argv[1]) as z:
             if len(clips[key]) == 30:
                 groups[label].append(key)
         for label, keys in groups.items():
-            assert len(keys) >= 5
+            limit = int(sys.argv[2]) if len(sys.argv) > 2 else 5
+            if len(sys.argv) > 3 and label not in sys.argv[3:]:
+                continue
+            limit = min(len(keys), limit)
+            assert limit > 0
             path = Path("target") / f"clips-{split}-{label}.bgra"
             with path.open("wb") as out:
-                for key in keys[:5]:
+                for key in keys[:limit]:
                     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "image2pipe", "-vcodec", "png",
                                     "-i", "-", "-vf", "scale=256:256:force_original_aspect_ratio=decrease,pad=256:256:(ow-iw)/2:(oh-ih)/2",
                                     "-pix_fmt", "bgra", "-f", "rawvideo", "-"],
                                    input=b"".join(z.read(n) for n in sorted(clips[key])), stdout=out, check=True)
-            assert path.stat().st_size == 150 * 256 * 256 * 4
+            assert path.stat().st_size == limit * 30 * 256 * 256 * 4
             print(path,keys[0],flush=True)

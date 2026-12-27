@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.8.0] — Performance (unreleased)
 
+- Choose phone audio or the Windows communications microphone. Start PC capture explicitly, with optional Windows echo cancellation. Closing the window stops the PC mic.
+- Retrain the voice gate on Speech Commands and add a motion classifier for open-palm holds. Studio 16 allows a short startup interval to avoid accidental activation.
 - Separate Audio and Studio controls. Process mono audio locally with optional voice presets, speech-aware attenuation and room tail reduction.
 - Carry fractional audio timestamps across drift corrections. Process large LUT frames in parallel.
 - Try D3D11 H.264 decoding on Windows with CAMWISP_D3D11=1. OpenH264 remains the default.

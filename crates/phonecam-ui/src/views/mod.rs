@@ -267,6 +267,8 @@ impl AppView {
             .iter()
             .any(|n| n.code == FailureCode::NoDevice)
             && !state.has_device()
+            && self.inputs.is_none()
+            && !matches!(self.tab, Tab::Audio | Tab::Studio)
         {
             self.tab = Tab::Setup;
         }
@@ -840,6 +842,11 @@ impl Render for AppView {
                             )),
                     )
                     .into_any_element()
+            } else if self.tab == Tab::Audio
+                && self.preview_image.is_none()
+                && (self.inputs.is_some() || self.state.pc_input)
+            {
+                studio::mic_stage(&self.state, &mut focus_ctx)
             } else if self.inputs.is_some() {
                 studio::stage(self, &mut focus_ctx)
             } else {
@@ -911,6 +918,16 @@ impl Render for AppView {
             };
             let rail_el = if self.focus_preview || self.sidebar_hidden {
                 None
+            } else if self.inputs.is_some() && self.tab == Tab::Audio {
+                Some(
+                    gpui::div()
+                        .id("local-audio")
+                        .w(px(340.))
+                        .overflow_y_scroll()
+                        .flex_shrink_0()
+                        .child(panels::audio_panel(&self.state, Some(&mut focus_ctx), true))
+                        .into_any_element(),
+                )
             } else if let Some(input) = &self.inputs {
                 input
                     .selected

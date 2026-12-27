@@ -946,7 +946,7 @@ pub fn rail_with_ui(
             ),
         ],
         Tab::Capture => vec![capture_panel_with_ui(state, ui, callbacks, focus)],
-        Tab::Audio => vec![audio_panel(state, focus)],
+        Tab::Audio => vec![audio_panel(state, focus, false)],
         Tab::Studio => vec![studio_panel(state, ui, callbacks, focus)],
         Tab::Publish => vec![publish_panel_with_focus(state, focus)],
         Tab::Diagnostics => vec![diagnostics_panel_with_ui(state, callbacks, focus)],
@@ -5433,12 +5433,95 @@ pub fn studio_panel(
 
     panel.children(children).into_element()
 }
-fn audio_panel(state: &AppState, mut focus: Option<&mut FocusContext<'_>>) -> AnyElement {
+pub(super) fn audio_panel(
+    state: &AppState,
+    mut focus: Option<&mut FocusContext<'_>>,
+    local: bool,
+) -> AnyElement {
     use phonecam_media::voice::VoiceSettings;
     let mut children = Vec::new();
     let panel = Panel::new("Audio");
-    let audio_stream_enabled = state.settings.stream_audio;
-    let audio_level = state.audio_level.clamp(0.0, 1.0);
+    use super::state::MicPhase;
+    let pc = local || state.pc_input;
+    #[cfg(windows)]
+    let busy = state.mic_phase != MicPhase::Off;
+    let audio_stream_enabled = if pc {
+        state.mic_phase == MicPhase::Live
+    } else {
+        state.settings.stream_audio
+    };
+    let audio_level = if pc {
+        state.pc_level
+    } else {
+        state.audio_level
+    }
+    .clamp(0., 1.);
+    #[cfg(windows)]
+    {
+        let mut source = div().flex().flex_col().gap(px(10.));
+        if !local {
+            source = source.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(pill_button_compact(
+                        "mic-phone",
+                        "Phone",
+                        !pc,
+                        busy,
+                        focus.as_deref_mut(),
+                        |_, _| push_effect(SideEffect::SelectPcInput(false)),
+                    ))
+                    .child(pill_button_compact(
+                        "mic-pc",
+                        "PC microphone",
+                        pc,
+                        busy,
+                        focus.as_deref_mut(),
+                        |_, _| push_effect(SideEffect::SelectPcInput(true)),
+                    )),
+            );
+        }
+        if pc {
+            source = source.child(prose(
+                "Uses the Windows communications microphone. Closing this window stops capture.",
+            ));
+            if !busy {
+                source = source.child(
+                    Toggle::new("Echo cancellation", state.mic_echo)
+                        .id("mic-echo")
+                        .focus_with(focus.as_deref_mut(), "mic-echo")
+                        .detail(Some("Use the Windows speaker reference"))
+                        .on_change(|v, _, _| push_effect(SideEffect::SetMicEcho(v)))
+                        .into_element(),
+                );
+            }
+            let text = match state.mic_phase {
+                MicPhase::Off => "Start microphone",
+                MicPhase::Starting => "Cancel start",
+                MicPhase::Live => "Stop microphone",
+                MicPhase::Stopping => "Stopping…",
+            };
+            source = source.child(
+                Button::new(text)
+                    .id("mic-start")
+                    .disabled(state.mic_phase == MicPhase::Stopping)
+                    .focus_with(focus.as_deref_mut(), "mic-start")
+                    .on_click(move |_, _| push_effect(SideEffect::StartPcMic(!busy)))
+                    .into_element(),
+            );
+            if let Some(error) = &state.mic_error {
+                source = source.child(div().text_color(Status::DANGER_TEXT).child(error.clone()));
+            }
+        }
+        if pc && state.settings.audio_output_device.is_some() {
+            source = source.child(prose(
+                "Playback is enabled. Use headphones or a virtual cable to avoid feedback.",
+            ));
+        }
+        children.push(section("Audio input", vec![source.into_any_element()]));
+    }
     let selected_audio_out = state
         .settings
         .audio_output_device
@@ -5470,8 +5553,9 @@ fn audio_panel(state: &AppState, mut focus: Option<&mut FocusContext<'_>>) -> An
         .min_w(px(0.0))
         .flex()
         .flex_col()
-        .gap(px(Space::SM))
-        .child(
+        .gap(px(Space::SM));
+    if !pc {
+        audio_content = audio_content.child(
             Toggle::new("Stream phone microphone", audio_stream_enabled)
                 .id("labs-audio-monitor")
                 .focus_with(focus.as_deref_mut(), "labs-audio-monitor")
@@ -5487,8 +5571,11 @@ fn audio_panel(state: &AppState, mut focus: Option<&mut FocusContext<'_>>) -> An
                 .on_change(|enabled, _window, _cx| push_effect(SideEffect::SetAudioStream(enabled)))
                 .into_element(),
         );
+    }
     if audio_stream_enabled {
         audio_content = audio_content.child(audio_vu_row(audio_level, true, "Processed level"));
+    }
+    if audio_stream_enabled && !pc {
         let sync_label = match sync_offset_ms {
             Some(ms) => format!("{ms:+} ms"),
             None => format!("{} ms", crate::theme::EMPTY_VALUE),
@@ -5541,7 +5628,7 @@ fn audio_panel(state: &AppState, mut focus: Option<&mut FocusContext<'_>>) -> An
         );
     }
     audio_content = audio_content.child(prose(
-        "To use your phone as a mic in Zoom, Discord, or OBS: install VB-Audio Virtual Cable (or Voicemeeter), pick its Input below, then select its Output as your microphone in that app.",
+        "For calls, select CABLE Input here and CABLE Output in your call app. Requires a virtual audio cable.",
     ));
 
     let mut device_rows = div()
@@ -7970,6 +8057,27 @@ mod tests {
     }
 
     #[test]
+    fn pc_microphone_panel_handles_transitions_and_errors() {
+        use super::super::state::MicPhase;
+        for phase in [
+            MicPhase::Off,
+            MicPhase::Starting,
+            MicPhase::Live,
+            MicPhase::Stopping,
+        ] {
+            for local in [true, false] {
+                let state = AppState {
+                    mic_phase: phase,
+                    pc_input: true,
+                    pc_level: 0.95,
+                    mic_error: (phase == MicPhase::Off).then(|| "Access denied".into()),
+                    ..Default::default()
+                };
+                let _ = audio_panel(&state, None, local);
+            }
+        }
+    }
+    #[test]
     fn audio_panel_handles_all_presets_and_routes() {
         let mut state = AppState::default();
         for (_, voice) in phonecam_media::voice::VoiceSettings::PRESETS {
@@ -7983,7 +8091,7 @@ mod tests {
                 for active in [true, false] {
                     state.settings.stream_audio = active;
                     state.audio_sync_offset_ms = Some(-123);
-                    let _ = audio_panel(&state, None);
+                    let _ = audio_panel(&state, None, false);
                 }
             }
         }

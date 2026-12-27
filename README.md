@@ -37,7 +37,11 @@ Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** retu
 
 ### Performance preview (1.8.0 source only)
 
-Try **Audio** (Ctrl+5) for microphone routing, noise and room tail reduction, EQ and voice presets. **Studio** (Ctrl+6) groups color and vision controls. See [test results and hardware decode instructions](docs/performance-1.8.md).
+**Use your phone for video and your PC microphone for audio.** Open **Audio** (Ctrl+5), choose Phone or PC microphone and check the level before your call. On Windows, try echo cancellation for the PC mic. Select a voice preset or adjust noise reduction, room tails, bass, presence and gain. Processed audio still requires a virtual cable for calling apps.
+
+[![Audio tab with PC microphone, five presets and a level meter](assets/camwisp-audio-preview.png)](assets/camwisp-audio-preview.png)
+
+**Studio** (Ctrl+6) groups color and vision controls. The preview also includes optional D3D11 H.264 decoding, parallel LUT processing and an updated speech detector. [Setup, benchmarks and test limits](docs/performance-1.8.md).
 
 ### Vision Studio 1.7.0 (experimental)
 

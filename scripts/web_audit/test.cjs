@@ -1,0 +1,103 @@
+// Offline browser smoke and automated WCAG checks. See docs/performance-1.8.md.
+const {chromium} = require('playwright');
+const axe = require('axe-core');
+const assert = require('node:assert/strict');
+const {resolve} = require('node:path');
+const {pathToFileURL} = require('node:url');
+
+async function audit(page, description) {
+  const result = await page.evaluate(async () => {
+    const {violations, incomplete} = await axe.run(document, {
+      runOnly: {type:'tag', values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}
+    });
+    return {violations: violations.map(rule => [rule.id, rule.nodes.map(n => n.target)]),
+            manual: incomplete.map(rule => [rule.id,rule.nodes.map(n=>n.target)])};
+  });
+  console.log(description, JSON.stringify(result));
+  if (result.violations.length) process.exitCode = 1;
+}
+
+async function run(browser, file, width) {
+  const page = await browser.newPage({viewport:{width,height:900}, reducedMotion:'reduce'});
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route(/^https?:/, route => route.abort());
+  await page.route('**/website/assets/*',route=>{
+    const name = new URL(route.request().url()).pathname.split('/').pop();
+    return route.fulfill({path:resolve('assets',name)});
+  });
+  await page.goto(pathToFileURL(resolve('website',file)).href);
+  await page.addScriptTag({content:axe.source});
+  page.setDefaultTimeout(3500);
+  const id = name => page.locator('#'+name);
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),file+' overflow '+width);
+  await page.locator('img').evaluateAll(images => Promise.all(images.map(el => {el.loading="eager";return el.decode();})));
+  await audit(page,file+' '+width);
+  if(width < 400){
+    const region=page.locator(file==='index.html'?'.table-wrap':'#getting-started pre');
+    await region.focus();
+    if(await region.evaluate(el => el.scrollWidth>el.clientWidth)){
+    await region.press('ArrowRight');
+    await page.waitForFunction(sel=>document.querySelector(sel).scrollLeft>0,file==='index.html'?'.table-wrap':'#getting-started pre',{timeout:1500});
+  }
+  }
+  const mobile = id('mobile-menu-toggle');
+  if (await mobile.isVisible()) {
+    await mobile.press('Enter');
+    assert.equal(await mobile.getAttribute('aria-expanded'),'true');
+    await page.keyboard.press('Escape');
+    assert.equal(await mobile.getAttribute('aria-expanded'),'false');
+  }
+  if (file==='index.html') {
+    const menu=id('hero-download-toggle');
+    await menu.click();
+    assert(await id('hero-download-menu').isVisible());
+    await menu.press('ArrowDown');
+    assert(await page.locator('#hero-download-menu a:focus').count());
+    await page.keyboard.press('Escape');
+    assert(await menu.evaluate(el => el===document.activeElement));
+    for(const name of ['screen','grade']) {
+      for(const radio of await page.locator('input[name="'+name+'"]').all()){
+        await radio.locator('..').click();
+        assert(await radio.isChecked());
+      }
+    }
+    await id('strength').press('ArrowLeft');
+    assert.equal(await id('strength').inputValue(),'99');
+    for (const action of ['lock','zoom','halo','pointer']){
+      const button=id('demo-'+action);
+      await button.press('Enter');
+      assert.equal(await button.getAttribute('aria-pressed'),'true');
+    }
+    await id('demo-reset').click();
+    assert.equal(await page.locator('#gesture-demo [aria-pressed=true]').count(),0);
+    for(const tab of await page.getByRole('tab').all()){
+      await tab.click();
+      assert.equal(await tab.getAttribute('aria-selected'),'true');
+      assert(await id(await tab.getAttribute('aria-controls')).isVisible());
+    }
+    await page.keyboard.press('Home');
+    assert.equal(await id('tab-luts').getAttribute('aria-selected'),'true');
+    await id('performance').scrollIntoViewIfNeeded();
+    await page.locator('#performance img').evaluate(el=>el.decode());
+    if(process.env.CAMWISP_SHOTS) await id('performance').screenshot({path:'target/preview-'+width+'.png'});
+  } else {
+    for(const summary of await page.locator('details > summary').all()){
+      const open=await summary.evaluate(s=>s.parentElement.open);
+      await summary.press('Enter');
+      assert.equal(await summary.evaluate(s=>s.parentElement.open),!open);
+    }
+  }
+  await audit(page,file+' after interaction '+width);
+  assert.deepEqual(errors,[]);
+  await page.close();
+}
+
+(async()=>{
+  const browser=await chromium.launch({channel:process.env.CAMWISP_BROWSER || 'chrome'});
+  try{
+    for(const width of [320,390,768,1440]) {
+      for(const file of ['index.html','docs.html']) await run(browser,file,width);
+    }
+  }finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

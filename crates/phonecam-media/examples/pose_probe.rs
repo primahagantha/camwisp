@@ -1,4 +1,4 @@
-//! Offline single-frame or --clips (30 frames at simulated 15 fps) diagnostic, training or camera I/O.
+//! Offline single-frame or --clips (30 frames at simulated 15 fps) diagnostic without camera I/O.
 use phonecam_media::{GestureMode, LocalVisionEngine, VisionConfig};
 use std::{collections::BTreeMap, io::Read, path::PathBuf};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -22,6 +22,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if size == 0 || !size.is_multiple_of(frame.len() as u64) {
             return Err("Expected complete BGRA frames".into());
         }
+        let mut trace = if clips && std::env::var_os("CAMWISP_TRACE_POSE").is_some() {
+            Some(std::io::BufWriter::new(std::fs::File::create(
+                path.with_extension("motion.csv"),
+            )?))
+        } else {
+            None
+        };
         let mut counts = BTreeMap::new();
         if clips && !size.is_multiple_of(30 * frame.len() as u64) {
             return Err("Incomplete clip".into());
@@ -40,6 +47,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 face,
                 if clips { 67 } else { 33 },
             );
+            if let Some(out) = trace.as_mut() {
+                use std::io::Write;
+                let e = res.event;
+                writeln!(
+                    out,
+                    "{i},{:?},{},{},{},{}",
+                    e.gesture, e.center_x, e.center_y, e.confidence, e.triggered
+                )?;
+            }
             if res.event.triggered {
                 *triggers
                     .entry(res.event.gesture.display_name())
