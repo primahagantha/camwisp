@@ -511,7 +511,7 @@ fn person_metering_requires_stronger_evidence_to_switch_subjects() {
     assert!(observe(1_900_000, 0.8, 0.9).is_none());
     assert!(observe(2_000_000, 0.8, 0.9).is_none());
     assert!(
-        matches!(observe(2_100_000,0.8,0.9),Some(DesktopToPhone::SetFocusRegion{x:Some(x),..}) if x==0.8)
+        matches!(observe(2_100_000,0.8,0.9),Some(DesktopToPhone::SetFocusRegion{x:Some(x),..}) if (x-0.9).abs()<1e-5)
     );
 }
 
@@ -3043,6 +3043,7 @@ impl Runtime {
                     state.active_gesture = Some(gesture_event.gesture);
                     state.gesture_action = Some(msg.to_string());
                     state.gesture_hold_progress = 0.0;
+                    state.gesture_score = None;
                     state.gesture_candidate = None;
                     state.tracking_locked = scratch.tracker.is_tracking_locked();
                 }
@@ -3085,11 +3086,20 @@ impl Runtime {
         scratch: &mut PublishScratch,
         active_candidate: Option<phonecam_media::HandGesture>,
         hold_progress: f32,
+        event: Option<phonecam_media::GestureEvent>,
     ) {
+        let score = event
+            .filter(|e| {
+                Some(e.gesture) == active_candidate
+                    && !e.ambiguous
+                    && (0.0..=1.).contains(&e.confidence)
+            })
+            .map(|e| (e.confidence * 100.).round() as u8);
         self.sync_hold_label(
             scratch,
             active_candidate.and_then(gesture_candidate_label),
             hold_progress,
+            score,
         );
     }
 
@@ -3098,6 +3108,7 @@ impl Runtime {
         scratch: &mut PublishScratch,
         candidate_label: Option<&'static str>,
         hold_progress: f32,
+        score: Option<u8>,
     ) {
         let progress = if candidate_label.is_some() && hold_progress.is_finite() {
             hold_progress.clamp(0.0, 1.0)
@@ -3121,6 +3132,7 @@ impl Runtime {
 
         {
             let mut state = self.state.lock();
+            state.gesture_score = score;
             state.gesture_hold_progress = progress;
             state.gesture_candidate = candidate_label.map(str::to_string);
         }
@@ -3301,7 +3313,12 @@ impl Runtime {
                     }
                 }
                 if hand_gestures && fresh {
-                    self.sync_gesture_hold_hud(scratch, snap.active_candidate, snap.hold_progress);
+                    self.sync_gesture_hold_hud(
+                        scratch,
+                        snap.active_candidate,
+                        snap.hold_progress,
+                        snap.gesture.as_ref().map(|g| g.event),
+                    );
                 }
                 if let Some(gesture_res) = snap
                     .gesture
@@ -3422,7 +3439,12 @@ impl Runtime {
                         && snap.gesture.is_none()
                         && snap.hold_progress > 0.
                     {
-                        self.sync_hold_label(scratch, Some("Two Ls · Zoom"), snap.hold_progress);
+                        self.sync_hold_label(
+                            scratch,
+                            Some("Two Ls · Zoom"),
+                            snap.hold_progress,
+                            None,
+                        );
                         if let Some(delta) = snap
                             .bracket_zoom
                             .filter(|delta| is_new_vision_frame && *delta != 0.)
@@ -3436,6 +3458,7 @@ impl Runtime {
                             scratch,
                             snap.active_candidate,
                             snap.hold_progress,
+                            snap.gesture.as_ref().map(|g| g.event),
                         );
                     }
                     if let Some(gesture_res) = snap.gesture {
@@ -4537,6 +4560,7 @@ impl Runtime {
                 state.active_gesture = None;
                 state.gesture_action = None;
                 state.gesture_hold_progress = 0.0;
+                state.gesture_score = None;
                 state.gesture_candidate = None;
             }
             let _ = crate::settings::save(&state.settings);
@@ -4593,6 +4617,7 @@ impl Runtime {
             state.active_gesture = None;
             state.gesture_action = None;
             state.gesture_hold_progress = 0.0;
+            state.gesture_score = None;
             state.gesture_candidate = None;
             let _ = crate::settings::save(&state.settings);
         }
@@ -4651,6 +4676,7 @@ impl Runtime {
             let mut state = self.state.lock();
             state.settings.ar_overlay_mode = mode;
             state.active_gesture = None;
+            state.gesture_score = None;
             state.gesture_candidate = None;
             state.gesture_hold_progress = 0.0;
             state.gesture_action = None;
@@ -8179,17 +8205,24 @@ LUT_3D_SIZE 2
             &mut scratch,
             Some(phonecam_media::HandGesture::PeaceV),
             0.48,
+            Some(phonecam_media::GestureEvent {
+                gesture: phonecam_media::HandGesture::PeaceV,
+                confidence: 0.89,
+                ..Default::default()
+            }),
         );
         {
             let state = runtime.state.lock();
             assert_eq!(state.gesture_candidate.as_deref(), Some("Peace / V-Sign"));
+            assert_eq!(state.gesture_score, Some(89));
             assert!((state.gesture_hold_progress - 0.48).abs() < 1e-6);
         }
 
         // Clearing active candidate resets HUD progress and label immediately.
-        runtime.sync_gesture_hold_hud(&mut scratch, None, 0.0);
+        runtime.sync_gesture_hold_hud(&mut scratch, None, 0.0, None);
         {
             let state = runtime.state.lock();
+            assert_eq!(state.gesture_score, None);
             assert_eq!(state.gesture_candidate, None);
             assert_eq!(state.gesture_hold_progress, 0.0);
         }

@@ -844,7 +844,19 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
                             .text_size(px(Type::TWO_XS))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(Text::PRIMARY)
-                            .child(format!("Hold {candidate}: {held_secs:.1}s / 0.5s")),
+                            .child(format!("Hold {candidate}")),
+                    )
+                    .child(
+                        div()
+                            .font(numeric_font(Fonts::SANS))
+                            .text_size(px(Type::TWO_XS))
+                            .text_color(Text::PRIMARY)
+                            .child(match state.gesture_score {
+                                Some(score) => {
+                                    format!("{held_secs:.1}s / 0.5s  ·  Match {score}/100")
+                                }
+                                None => format!("{held_secs:.1}s / 0.5s"),
+                            }),
                     )
                     .child(
                         div()
