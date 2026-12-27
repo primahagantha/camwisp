@@ -56,6 +56,7 @@ pub enum StageContent {
 pub enum EmptyAction {
     WaitingForService,
     RetryUsb(Option<String>),
+    CancelStart,
     StartStreaming {
         enabled: bool,
         title: Option<String>,
@@ -120,12 +121,15 @@ pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent 
 
     let usb_waiting = state.core.as_ref().is_some_and(|c| c.usb.forwarding)
         && (!has_device || state.phase() == "reconnecting");
+    let starting = has_device && state.phase() == "connecting" && !summary.attention;
     let title = if !connected {
         "Starting CamWisp"
     } else if usb_waiting {
         "Waiting for CamWisp on your phone"
     } else if state.phase() == "reconnecting" {
         "Reconnecting to your phone"
+    } else if starting {
+        "Starting camera"
     } else if has_device {
         "Ready to stream"
     } else {
@@ -138,8 +142,10 @@ pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent 
         "Unlock your phone and tap Connect in CamWisp. If no prompt appears, retry USB or update the Android app."
     } else if state.phase() == "reconnecting" {
         "Open CamWisp on your phone and check that both devices are on the same network."
+    } else if starting {
+        "Waiting for the first frame. Keep CamWisp open on your phone."
     } else if has_device {
-        "Your phone is connected and ready to stream."
+        "Start the camera to check your framing, rotation and mirror settings."
     } else {
         "Scan the QR code with CamWisp on your phone, or plug in a USB cable."
     };
@@ -148,6 +154,8 @@ pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent 
         EmptyAction::WaitingForService
     } else if usb_waiting {
         EmptyAction::RetryUsb(state.active_forwarding_serial.clone())
+    } else if starting {
+        EmptyAction::CancelStart
     } else if has_device {
         EmptyAction::StartStreaming {
             enabled: connected,
@@ -163,7 +171,7 @@ pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent 
 
     let output_note = has_device.then(|| {
         let mut note = format!(
-            "{} x {}",
+            "Output  {} x {}",
             state.settings.output_width, state.settings.output_height
         );
         if state.settings.output_mirror {
@@ -291,20 +299,17 @@ pub fn portrait_aware_picture_with_eco(
     src_h: u32,
     eco_mode: bool,
 ) -> AnyElement {
-    if eco_mode {
-        return div()
-            .flex_1()
-            .min_h(px(0.0))
-            .child(
-                gpui::img(image)
-                    .w_full()
-                    .h_full()
-                    .object_fit(gpui::ObjectFit::Contain),
-            )
-            .into_any_element();
-    }
-    let Some((pip_w, pip_h)) = pip_rect_frac(src_w, src_h) else {
-        // Fast path, unchanged from before this feature.
+    picture_with_fit(image, src_w, src_h, eco_mode)
+}
+
+/// Fit is the default. The optional crop is display-only and never affects the framebus.
+pub(super) fn picture_with_fit(
+    image: std::sync::Arc<gpui::RenderImage>,
+    src_w: u32,
+    src_h: u32,
+    fit: bool,
+) -> AnyElement {
+    let Some((pip_w, pip_h)) = pip_rect_frac(src_w, src_h).filter(|_| !fit) else {
         return div()
             .flex_1()
             .min_h(px(0.0))
@@ -316,7 +321,6 @@ pub fn portrait_aware_picture_with_eco(
             )
             .into_any_element();
     };
-
     let main_img = gpui::img(image.clone())
         .w_full()
         .h_full()
@@ -657,6 +661,10 @@ fn empty_body(content: &StageContent, mut focus: Option<&mut FocusContext<'_>>) 
             .mt(px(Space::SECTION))
             .child(chip("Waiting for local service", Tone::Warn))
             .into_any_element(),
+        EmptyAction::CancelStart => div().mt(px(Space::SECTION)).child(
+            Button::new("Cancel start").id("stage-cancel-start").focus_with(focus, "stage-cancel-start")
+                .on_click(|_,_|push_effect(SideEffect::StopStream)).into_any_element()
+        ).into_any_element(),
         EmptyAction::RetryUsb(serial) => {
             let serial = serial.clone();
             div().mt(px(Space::SECTION)).flex().flex_row().flex_wrap().gap(px(Space::LG)).justify_center()
@@ -1062,7 +1070,7 @@ pub(crate) fn hud_latency_color(ms: f64) -> gpui::Hsla {
 /// full-bleed live preview stage.
 pub fn live_studio_hud(
     state: &AppState,
-    _focus_preview: bool,
+    crop: Option<(bool, Box<dyn Fn(&mut gpui::Window, &mut gpui::App)>)>,
     mut focus: Option<&mut FocusContext<'_>>,
 ) -> AnyElement {
     let preview_failed = state.has_notice(crate::views::state::FailureCode::DecoderFailed)
@@ -1186,13 +1194,35 @@ pub fn live_studio_hud(
         ))
         .child(hud_btn(
             "hud-rotate",
-            "90°",
+            "Rotate 90°",
             "Rotate 90° clockwise",
             state.settings.output_rotation != 0,
             false,
-            focus,
+            focus.as_deref_mut(),
             Box::new(move |_w, _cx| push_effect(SideEffect::SetRotation(next_rot))),
         ));
+    if let Some((cropped, toggle)) = crop {
+        bar = bar.child(hud_btn(
+            "hud-fit",
+            if cropped { "Fit frame" } else { "Fill preview" },
+            "Change the preview crop only. Your camera output stays the same.",
+            cropped,
+            false,
+            focus.as_deref_mut(),
+            toggle,
+        ));
+    }
+    if state.settings.preview_enabled {
+        bar = bar.child(hud_btn(
+            "hud-fullscreen",
+            "Full screen",
+            "Full screen (F11). Press Esc to return.",
+            false,
+            false,
+            focus,
+            Box::new(|_, _| push_effect(SideEffect::ToggleFocusPreview)),
+        ));
+    }
 
     if !metric_els.is_empty() {
         bar = bar
@@ -1218,10 +1248,9 @@ pub fn live_studio_hud(
     }
 
     div()
-        .absolute()
-        .bottom(px(12.0))
-        .left(px(0.0))
-        .right(px(0.0))
+        .w_full()
+        .flex_shrink_0()
+        .py(px(Space::MD))
         .flex()
         .flex_row()
         .justify_center()
@@ -1467,6 +1496,19 @@ mod tests {
                 matches!(stage_content(&state,0), StageContent::Empty{action:EmptyAction::RetryUsb(Some(id)),..} if id=="test-device")
             );
         }
+    }
+
+    #[test]
+    fn connecting_camera_offers_cancel_instead_of_a_duplicate_start() {
+        let mut state = state_with_device();
+        state.core.as_mut().unwrap().phase = phonecam_protocol::StreamPhase::Connecting;
+        assert!(matches!(
+            stage_content(&state, 0),
+            StageContent::Empty {
+                action: EmptyAction::CancelStart,
+                ..
+            }
+        ));
     }
 
     #[test]

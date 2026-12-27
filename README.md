@@ -27,6 +27,11 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 Start at 720p30. Higher frame rates depend on the encoder, Windows camera backend and receiving app. For phone audio in a call use a separate route such as VB-Cable. Linux support, hand gestures, face tracking and background replacement are experimental.
 
+> [!NOTE]
+> **Linux needs real-world testing.** CI builds and tests the code, but we haven't tested a full camera session on Linux hardware yet. Please [report your results](https://github.com/primahagantha/camwisp/issues/new) with your distribution, CPU architecture, connection type and video app. Leave out pairing codes, logs with secrets and personal footage.
+>
+> **Desktop ARM support is coming soon.** Native ARM desktop builds are planned. Android ARM devices already have an APK.
+
 ### Windows webcam input (experimental)
 
 Open the Windows desktop app and choose **Start camera** beside a webcam or a virtual camera such as NVIDIA Broadcast. Select **CamWisp Camera** in the receiving app. **Stop camera** returns to the input list. To use Android, choose **Connect phone**. When switching from Android, disconnect the phone and select **Switch input**. Windows inputs are video-only and require a compatible Media Foundation source.

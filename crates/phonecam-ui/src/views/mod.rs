@@ -41,6 +41,7 @@ pub struct AppView {
     pub draft_font: String,
     pub fonts: Vec<String>,
     pub focus_preview: bool,
+    pub crop_preview: bool,
     /// Top-bar Preferences drawer open/closed state (UI-local).
     pub show_preferences: bool,
     /// Software Updates modal open/closed state (UI-local).
@@ -103,6 +104,7 @@ impl AppView {
             draft_font: "Inter".into(),
             fonts: Vec::new(),
             focus_preview: false,
+            crop_preview: false,
             show_preferences: false,
             show_updates: false,
             usb_help_expanded: false,
@@ -173,7 +175,9 @@ impl AppView {
         if self.inputs.is_some() || self.appearance_open {
             return;
         }
-        if self.state.has_camera_picture() {
+        if self.state.has_camera_picture()
+            || (self.state.has_device() && self.state.phase() == "connecting")
+        {
             push_effect(SideEffect::StopStream);
         } else if self.state.has_device() {
             push_effect(SideEffect::StartStream);
@@ -492,7 +496,10 @@ impl Render for AppView {
                 &self.state.settings.interface_font,
             )
         }
-        if self.focus_preview && self.preview_image.is_none() {
+        if self.focus_preview
+            && (self.preview_image.is_none()
+                || (!self.state.has_camera_picture() && !self.state.pc_input))
+        {
             self.fullscreen(window);
         }
         // GPUI re-rendering is driven on demand via cx.notify() when new frames or state updates arrive,
@@ -852,6 +859,7 @@ impl Render for AppView {
             } else {
                 match &content {
                     StageContent::Picture => {
+                        let mut can_crop = false;
                         let picture: gpui::AnyElement = if !self.state.settings.preview_enabled {
                             preview::preview_off_card_with_action(
                                 Some(on_open_preferences),
@@ -859,11 +867,7 @@ impl Render for AppView {
                             )
                         } else {
                             match &self.preview_image {
-                                // Display-only portrait handling (F-6): the same
-                                // texture is centre-cropped to 16:9 with a PiP
-                                // inset when narrower than target; the virtual
-                                // camera feed is untouched. Dimensions come from
-                                // the texture itself, so no new state is needed.
+                                // Fit the complete sensor image by default. Cropping is local and opt-in.
                                 Some(image) => {
                                     let (frame_w, frame_h) = if image.frame_count() > 0 {
                                         let size = image.size(0);
@@ -871,11 +875,14 @@ impl Render for AppView {
                                     } else {
                                         (0, 0)
                                     };
-                                    preview::portrait_aware_picture_with_eco(
+                                    can_crop = !self.state.settings.preview_eco_mode
+                                        && preview::portrait_center_crop(frame_w, frame_h)
+                                            .is_some();
+                                    preview::picture_with_fit(
                                         image.clone(),
                                         frame_w,
                                         frame_h,
-                                        self.state.settings.preview_eco_mode,
+                                        !can_crop || !self.crop_preview,
                                     )
                                 }
                                 None => preview::preview_waiting_card_with_focus(
@@ -900,7 +907,20 @@ impl Render for AppView {
                             .child(preview::stage_gesture_feedback(&self.state))
                             .child(preview::live_studio_hud(
                                 &self.state,
-                                self.focus_preview,
+                                if can_crop {
+                                    let view = view.clone();
+                                    Some((
+                                        self.crop_preview,
+                                        Box::new(move |_, app| {
+                                            view.update(app, |this, cx| {
+                                                this.crop_preview = !this.crop_preview;
+                                                cx.notify();
+                                            });
+                                        }),
+                                    ))
+                                } else {
+                                    None
+                                },
                                 Some(&mut focus_ctx),
                             ))
                             .into_any_element()
@@ -1227,6 +1247,10 @@ mod tests {
         view.set_state(state);
         view.toggle_stream();
         assert_eq!(drain_effects(), vec![SideEffect::StartStream]);
+
+        view.state.core.as_mut().unwrap().phase = phonecam_protocol::StreamPhase::Connecting;
+        view.toggle_stream();
+        assert_eq!(drain_effects(), vec![SideEffect::StopStream]);
 
         view.state.preview_without_output = true;
         view.toggle_stream();

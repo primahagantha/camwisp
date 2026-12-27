@@ -8566,8 +8566,9 @@ mod tests {
             },
             ..Default::default()
         });
-        let _hud = crate::views::preview::live_studio_hud(&state, false, None);
-        let _hud_focus = crate::views::preview::live_studio_hud(&state, true, None);
+        let _hud = crate::views::preview::live_studio_hud(&state, None, None);
+        let _hud_focus =
+            crate::views::preview::live_studio_hud(&state, Some((true, Box::new(|_, _| {}))), None);
     }
 
     #[test]
