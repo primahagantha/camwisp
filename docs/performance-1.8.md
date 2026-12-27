@@ -1,6 +1,10 @@
-# CamWisp 1.8.0 performance preview
+# CamWisp 1.8.0 Performance
 
-This source build has a closed release gate. The latest published installer is [Vision Studio 1.7.0](https://github.com/primahagantha/camwisp/releases/tag/v1.7.0).
+## Physical USB checks
+
+A separate Android 15 debug package streamed 1280×720 H.264 from both cameras to an isolated Windows receiver. No microphone or virtual camera output was enabled. The front-camera run delivered 472 preview frames. The ONNX CPU pipeline produced face detections, hand candidates and segmentation masks. No gesture command fired during this run. At the end of each effect phase the privacy cover was active. Some USB attempts disconnected before the first frame. Check framing and lighting, set the correct output rotation and try fewer simultaneous effects if the video is covered. Keep privacy protection enabled when your surroundings must stay hidden.
+
+The rear camera accepted a manual focus command. Returning to automatic mode was requested, but optical focus and sharpness were not measured. Front cameras may be fixed focus. Automated preview tests cover resizing and transform updates. They do not establish flicker-free operation, accuracy across devices or fine hair quality.
 
 ## Controls
 

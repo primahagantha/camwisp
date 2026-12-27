@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.8.0] — Performance (unreleased)
+## [1.8.0] — Performance
+
+- Avoid redundant Android preview buffer sizing and transforms during recomposition. The change does not address all camera or lighting flicker.
+- Improve Studio 16 hold timing near the frame edges and delay fist commands at startup. The experimental XY checkpoint stays out of distributed builds.
+- Validate keyboard activation, forced colors, enlarged text and Android tab navigation. Manual accessibility checks remain open.
 
 - Choose phone audio or the Windows communications microphone. Start PC capture explicitly, with optional Windows echo cancellation. Closing the window stops the PC mic.
 - Retrain the voice gate on Speech Commands and add a motion classifier for open-palm holds. Studio 16 allows a short startup interval to avoid accidental activation.

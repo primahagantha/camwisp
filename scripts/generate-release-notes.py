@@ -144,6 +144,15 @@ def generate_markdown(version, commits):
         md.append("- Conflicting hand commands cancel the hold. Brief face loss keeps framing without reusing stale focus. Background edges react to repeated mask changes. Decorative AR hides when tracked hands cover the eyes or nose.")
         md.append("### Validation limits")
         md.append("Vision tests used synthetic inputs. Real gesture accuracy, fine hair, autofocus on physical lenses, USB upgrades, multi-user Windows sessions, live calls, screen readers and the user study remain unverified. The camera input is still Android.\n")
+    if version.lstrip("v") == "1.8.0":
+        md.append("### Performance and Studio")
+        md.append("- Use Android video with phone audio or a Windows communications microphone. Open Audio (Ctrl+5) to start capture, select a voice preset and adjust noise reduction. PC echo cancellation depends on Windows hardware and drivers. A virtual cable is still required for processed call audio.")
+        md.append("- Studio (Ctrl+6) includes revised gesture timing. Hardware H.264 decode is opt-in on supported Windows systems. OpenH264 remains the default.")
+        md.append("- Android avoids resizing the preview buffer on unchanged UI updates. This addresses one potential source of flicker.")
+        md.append("### What we tested")
+        md.append("- USB video reached the desktop preview on one Android 15 phone at 1280×720. Tests used an isolated debug app and an in-memory receiver. The signed upgrade and end-to-end calling apps still need validation.")
+        md.append("- Gesture control, person focus, AR and backgrounds remain experimental. In one front-camera run, hand candidates did not trigger a command and the privacy cover engaged during background effects. Reliable optical focus, edge quality, preview flicker and accuracy across devices are unverified.")
+        md.append("- The experimental landmark checkpoint stays outside the release. See [test methods and results](https://github.com/primahagantha/camwisp/blob/v1.8.0/docs/performance-1.8.md).\n")
     raw_ver = version.lstrip('v')
     md.append("[Windows and Android screenshots](https://github.com/primahagantha/camwisp#readme)\n")
     # Highlights / Summary table

@@ -56,14 +56,71 @@ internal fun parseStreamDimensions(resolution: String?): Pair<Int, Int> {
     }
 }
 
-private class PreviewParamsHolder(
-    var streamWidth: Int,
-    var streamHeight: Int,
-    var orientationDegrees: Int,
-    var displayRotationDegrees: Int,
-    var mirror: Boolean,
-    var scaleMode: PreviewScaleMode,
+internal data class PreviewGeometry(
+    val streamWidth: Int,
+    val streamHeight: Int,
+    val orientationDegrees: Int,
+    val displayRotationDegrees: Int,
+    val mirror: Boolean,
+    val scaleMode: PreviewScaleMode,
 )
+
+internal class PreviewGeometryCache {
+    private var applied: PreviewGeometry? = null
+    private var width = 0
+    private var height = 0
+
+    fun invalidate() { applied = null }
+
+    fun update(
+        geometry: PreviewGeometry,
+        viewWidth: Int,
+        viewHeight: Int,
+        resize: (Int, Int) -> Unit,
+        transform: () -> Unit,
+    ) {
+        if (viewWidth <= 0 || viewHeight <= 0) return
+        val previous = applied
+        if (previous == geometry && width == viewWidth && height == viewHeight) return
+        if (previous?.streamWidth != geometry.streamWidth || previous.streamHeight != geometry.streamHeight) {
+            resize(geometry.streamWidth, geometry.streamHeight)
+        }
+        transform()
+        applied = geometry
+        width = viewWidth
+        height = viewHeight
+    }
+}
+
+private class PreviewBinding(var params: PreviewGeometry) {
+    val geometry = PreviewGeometryCache()
+    var surface: Surface? = null
+
+    fun detach(notify: (Surface?) -> Unit) {
+        val old = surface ?: return
+        surface = null
+        geometry.invalidate()
+        try { notify(null) } finally { old.release() }
+    }
+
+    fun applyTo(view: TextureView, texture: SurfaceTexture, width: Int, height: Int) {
+        val p = params
+        geometry.update(p, width, height, texture::setDefaultBufferSize) {
+            view.setTransform(
+                previewTransform(
+                    sensorOrientation = p.orientationDegrees,
+                    displayRotationDegrees = p.displayRotationDegrees,
+                    mirror = p.mirror,
+                    viewWidth = width,
+                    viewHeight = height,
+                    bufferWidth = p.streamWidth,
+                    bufferHeight = p.streamHeight,
+                    scaleMode = p.scaleMode,
+                ),
+            )
+        }
+    }
+}
 
 /**
  * The on-screen viewfinder monitor.
@@ -127,22 +184,10 @@ fun CameraPreview(
     }
     val safeAspect = if (aspectRatio > 0f && aspectRatio.isFinite()) aspectRatio else derivedAspect
 
-    val params = remember {
-        PreviewParamsHolder(
-            streamWidth = safeBufferWidth,
-            streamHeight = safeBufferHeight,
-            orientationDegrees = orientationDegrees,
-            displayRotationDegrees = displayRotationDegrees,
-            mirror = mirror,
-            scaleMode = scaleMode,
-        )
-    }
-    params.streamWidth = safeBufferWidth
-    params.streamHeight = safeBufferHeight
-    params.orientationDegrees = orientationDegrees
-    params.displayRotationDegrees = displayRotationDegrees
-    params.mirror = mirror
-    params.scaleMode = scaleMode
+    val params = PreviewGeometry(
+        safeBufferWidth, safeBufferHeight, orientationDegrees, displayRotationDegrees, mirror, scaleMode,
+    )
+    val binding = remember { PreviewBinding(params) }
 
     val stageModifier = if (isLandscape) {
         modifier
@@ -177,7 +222,6 @@ fun CameraPreview(
         AndroidView(
             modifier = Modifier.matchParentSize(),
             factory = { viewContext ->
-                var currentSurface: Surface? = null
                 TextureView(viewContext).apply {
                     // Allow obsidian stage background (#06080C) to show cleanly
                     // around FitCenter frames (e.g., portrait sensor or 4:3 stream).
@@ -188,22 +232,11 @@ fun CameraPreview(
                             width: Int,
                             height: Int,
                         ) {
-                            texture.setDefaultBufferSize(params.streamWidth, params.streamHeight)
-                            setTransform(
-                                previewTransform(
-                                    sensorOrientation = params.orientationDegrees,
-                                    displayRotationDegrees = params.displayRotationDegrees,
-                                    mirror = params.mirror,
-                                    viewWidth = width,
-                                    viewHeight = height,
-                                    bufferWidth = params.streamWidth,
-                                    bufferHeight = params.streamHeight,
-                                    scaleMode = params.scaleMode,
-                                ),
-                            )
-                            runCatching { currentSurface?.release() }
+                            binding.geometry.invalidate()
+                            binding.applyTo(this@apply, texture, width, height)
                             val surf = Surface(texture)
-                            currentSurface = surf
+                            binding.surface?.release()
+                            binding.surface = surf
                             onSurfaceAvailable(surf)
                         }
 
@@ -212,25 +245,11 @@ fun CameraPreview(
                             width: Int,
                             height: Int,
                         ) {
-                            texture.setDefaultBufferSize(params.streamWidth, params.streamHeight)
-                            setTransform(
-                                previewTransform(
-                                    sensorOrientation = params.orientationDegrees,
-                                    displayRotationDegrees = params.displayRotationDegrees,
-                                    mirror = params.mirror,
-                                    viewWidth = width,
-                                    viewHeight = height,
-                                    bufferWidth = params.streamWidth,
-                                    bufferHeight = params.streamHeight,
-                                    scaleMode = params.scaleMode,
-                                ),
-                            )
+                            binding.applyTo(this@apply, texture, width, height)
                         }
 
                         override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                            onSurfaceAvailable(null)
-                            runCatching { currentSurface?.release() }
-                            currentSurface = null
+                            binding.detach(onSurfaceAvailable)
                             return true
                         }
 
@@ -239,30 +258,16 @@ fun CameraPreview(
                 }
             },
             update = { view ->
-                if (view.isAvailable) {
-                    view.surfaceTexture?.setDefaultBufferSize(params.streamWidth, params.streamHeight)
-                }
-                if (view.width > 0 && view.height > 0) {
-                    view.setTransform(
-                        previewTransform(
-                            sensorOrientation = params.orientationDegrees,
-                            displayRotationDegrees = params.displayRotationDegrees,
-                            mirror = params.mirror,
-                            viewWidth = view.width,
-                            viewHeight = view.height,
-                            bufferWidth = params.streamWidth,
-                            bufferHeight = params.streamHeight,
-                            scaleMode = params.scaleMode,
-                        ),
-                    )
-                }
+                // Status and bitrate updates must not renegotiate the camera buffer.
+                binding.params = params
+                view.surfaceTexture?.let { binding.applyTo(view, it, view.width, view.height) }
             },
         )
         overlay()
     }
 
     DisposableEffect(Unit) {
-        onDispose { onSurfaceAvailable(null) }
+        onDispose { binding.detach(onSurfaceAvailable) }
     }
 }
 
