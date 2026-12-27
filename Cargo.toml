@@ -93,3 +93,6 @@ panic = "abort"
 
 [patch.crates-io]
 xattr = { path = "patches/xattr" }
+# Keep Linux GPUI's portal and keyring dependencies on maintained zbus.
+ashpd = { path = "patches/ashpd" }
+oo7 = { path = "patches/oo7" }

@@ -1,0 +1,17 @@
+[package]
+name = "ashpd"
+version = "0.11.2"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[lib]
+path = "lib.rs"
+
+[features]
+async-std = ["upstream/async-io"]
+wayland = ["upstream/wayland"]
+
+[dependencies]
+upstream = { package = "ashpd", version = "0.14.3", default-features = false, features = ["settings", "file_chooser", "open_uri"] }
+url = "2"
