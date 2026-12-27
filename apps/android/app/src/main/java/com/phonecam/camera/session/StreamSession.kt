@@ -1660,6 +1660,8 @@ class StreamSession(
         )
     }
 
+    private val hardwareAvc by lazy { H264Encoder.queryHardwareAvcCodecs() }
+
     private fun applyVideoSelection(
         resolution: String,
         fps: Int?,
@@ -1703,7 +1705,7 @@ class StreamSession(
             supportsNormalAe60 = camera.supportsNormalAe60ForResolution(cameraId, resolution, sizes),
             resolutionMaxFps = camera.resolutionMaxFps(cameraId),
             normalAe60Sizes = camera.normalAe60Sizes(cameraId),
-        )
+        ).forRealtimeEncoder(_state.value.qualityMode, hardwareAvc.isNotEmpty(), sizes)
         val actualParsed = _state.value.actualResolution?.let {
             VideoPreset.parseResolution(it)
         }
@@ -1985,7 +1987,7 @@ class StreamSession(
 
                 val hasValidPreview = _state.value.previewEnabled && previewSurface?.isValid == true
                 val targetAndroidSize = android.util.Size(rawResolved.width, rawResolved.height)
-                val resolved = if (
+                val sensorPlan = if (
                     rawResolved.fps >= 60 &&
                     !camera.supportsNormalAe60(cameraId, targetAndroidSize) &&
                     !camera.canAttemptHighSpeed60(cameraId, targetAndroidSize, hasValidPreview)
@@ -2003,6 +2005,7 @@ class StreamSession(
                     rawResolved
                 }
 
+                val resolved = sensorPlan.forRealtimeEncoder(_state.value.qualityMode, hardwareAvc.isNotEmpty(), sizes)
                 val h264 = H264Encoder(
                     width = resolved.width,
                     height = resolved.height,
@@ -2423,3 +2426,22 @@ internal fun snapOrientationDegrees(angle: Int): Int? {
 internal fun SessionState.isDuplicateStartupVideo(resolution: String, fps: Int?, bitrate: Int?): Boolean =
     phase == SessionState.Phase.CONNECTING && requestedResolution == resolution &&
         requestedFps == fps && requestedBitrate == bitrate
+
+/** Bound CPU encoding latency in Auto. Manual requests and hardware keep their negotiated shape. */
+internal fun ResolvedVideoConfig.forRealtimeEncoder(
+    mode: String,
+    hardware: Boolean,
+    supported: List<Pair<Int, Int>>,
+): ResolvedVideoConfig {
+    if (mode != "auto" || hardware || width < 1280 || height < 720 ||
+        (1280 to 720) !in supported || (width == 1280 && height == 720 && fps <= 30)
+    ) return this
+    val rate = minOf(fps, 30)
+    return copy(
+        width = 1280, height = 720, fps = rate,
+        bitrate = minOf(bitrate, 4_000_000),
+        substituted = true,
+        fpsMode = if (rate == fps) ResolvedVideoConfig.FPS_MODE_NORMAL_AE else ResolvedVideoConfig.FPS_MODE_FALLBACK,
+        notice = "Auto uses 720p at $rate fps to reduce software encoder delay. Select Manual for full resolution.",
+    )
+}

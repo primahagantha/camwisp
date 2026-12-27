@@ -1,9 +1,11 @@
 ---
 name: phonecam-dev
-description: Developer skill reference for AI agents and human contributors to build, test, package, and debug PhoneCam across desktop and Android.
+description: Developer skill reference for AI agents and human contributors to build, test, package, and debug CamWisp across desktop and Android.
 ---
 
-# PhoneCam Developer Skill Guide
+# CamWisp Developer Skill Guide
+
+Start with AGENTS.md, especially 1.16. Use offline tests first. For media changes run the scalar transform comparison, gesture hold/release tests, loopback end_to_end and native CTest. Check the Android software fallback and manual selection in StartupVideoTest. Run scripts/test_preview_latency.py before interpreting a lab run. Record the selected codec, negotiated resolution, p50/p95 and missing scenarios per version. Never invoke device scripts without scoped permission. Verify both release-gate.json and the published stable download target.
 
 This skill guide provides a comprehensive reference of commands, workflows, and diagnostic procedures for building, testing, packaging, and debugging the PhoneCam ecosystem across desktop and Android platforms.
 

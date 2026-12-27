@@ -34,6 +34,23 @@ async function run(browser, file, width) {
       if (button) window.activated.add(button);
     }, true);
   });
+  if (file==='open.html') {
+    const links = await page.locator('a').evaluateAll(items=>items.map(a=>a.getAttribute('href')));
+    assert.deepEqual(links, [
+      'intent://open#Intent;scheme=camwisp;package=com.phonecam.camera;S.browser_fallback_url=https%3A%2F%2Fgithub.com%2Fprimahagantha%2Fcamwisp%2Freleases%2Flatest;end',
+      'https://github.com/primahagantha/camwisp/releases/latest'
+    ]);
+    await page.locator('img').evaluate(el=>el.decode());
+    assert.equal(await page.locator('script').count(),0);
+    await page.evaluate(axe.source);
+    for (const size of [100,200]) {
+      await page.evaluate(s=>document.documentElement.style.fontSize=s+'%',size);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),file+' overflow '+width);
+      await audit(page,file+' '+width+' '+size+'%');
+    }
+    await page.close();
+    return;
+  }
   await page.addScriptTag({content:axe.source});
   page.setDefaultTimeout(3500);
   const id = name => page.locator('#'+name);
@@ -131,7 +148,7 @@ async function run(browser, file, width) {
   const browser=await chromium.launch({channel:process.env.CAMWISP_BROWSER || 'chrome'});
   try{
     for(const width of [320,390,768,1440]) {
-      for(const file of ['index.html','docs.html']) await run(browser,file,width);
+      for(const file of ['open.html','index.html','docs.html']) await run(browser,file,width);
     }
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

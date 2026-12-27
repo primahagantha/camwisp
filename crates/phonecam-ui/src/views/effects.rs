@@ -115,6 +115,7 @@ pub enum SideEffect {
     InstallPhoneApp,
     ToggleAlwaysOnTop,
     SelectPairingNetwork(usize),
+    ToggleInstallQr,
     CopyPairingPayload,
     ToggleAbout,
     SetAutoUpdateCheck(bool),

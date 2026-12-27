@@ -5,8 +5,8 @@
 !include "LogicLib.nsh"
 
 Name "CamWisp"
-OutFile "..\dist\installer\PhoneCam-Setup-1.8.0.exe"
-InstallDir "$PROGRAMFILES64\PhoneCam"
+OutFile "..\dist\installer\PhoneCam-Setup-1.8.1.exe"
+InstallDir "$PROGRAMFILES64\CamWisp"
 InstallDirRegKey HKLM "Software\PhoneCam" "Install_Dir"
 RequestExecutionLevel admin
 
@@ -63,7 +63,9 @@ Section "CamWisp Core (required)" SecCore
   File "..\dist\unpacked\PhoneCamDirectShowCam.dll"
   File "..\dist\unpacked\phonecam-vcam-register.exe"
   File "..\assets\camwisp.ico"
-  File "..\dist\unpacked\PhoneCam.apk"
+!ifndef CAMWISP_LOCAL_DESKTOP_ONLY
+  File /oname=CamWisp.apk "..\dist\unpacked\PhoneCam.apk"
+!endif
 
   ; Install local offline AI vision models and ONNX Runtime DirectML (if staged)
   SetOutPath "$INSTDIR\models"
@@ -104,7 +106,7 @@ Section "CamWisp Core (required)" SecCore
 
   ; Write uninstaller and Add/Remove Programs entry
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayName" "CamWisp"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayVersion" "1.8.0"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayVersion" "1.8.1"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "Publisher" "CamWisp"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayIcon" "$INSTDIR\camwisp.ico"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "UninstallString" '"$INSTDIR\uninstall.exe"'
@@ -195,6 +197,7 @@ Section "Uninstall"
   Delete "$INSTDIR\AdbWinUsbApi.dll"
   Delete "$INSTDIR\camwisp.ico"
   Delete "$INSTDIR\icon.ico"
+  Delete "$INSTDIR\CamWisp.apk"
   Delete "$INSTDIR\PhoneCam.apk"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

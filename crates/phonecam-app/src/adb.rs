@@ -165,6 +165,9 @@ impl Adb {
                 }
             }
 
+            if let Some(root) = std::env::var_os("ProgramFiles") {
+                system_candidates.push(PathBuf::from(root).join("CamWisp").join(ADB_EXE));
+            }
             system_candidates.push(PathBuf::from(r"C:\Program Files\PhoneCam").join(ADB_EXE));
             system_candidates.push(PathBuf::from(r"C:\platform-tools").join(ADB_EXE));
         }

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.8.1] — Unreleased
+
+- Skip outdated preview transforms and accelerate quarter turns on supported CPUs.
+- Prefer Android surface AVC hardware. Auto can select 720p30 when only software encoding is available. [Preview timings](docs/performance-1.8.1.md).
+- Show a mirror-safe standby symbol before live video. Ignore invalid gesture evidence.
+- Add an optional public Android camera QR alongside private offline pairing.
+- Use CamWisp folders on fresh installs. Preserve existing profiles, driver contracts and upgrade registration.
+
 ## [1.8.0] — Performance
 
 - Confirm USB requests on Android and retry an open tunnel from Windows. A repeated Start command keeps a healthy camera session open.

@@ -242,6 +242,24 @@ bool TestStalenessFallback3000Ms() {
   std::vector<uint8_t> placeholder;
   phonecam::vcam::GenerateDisconnectedNV12(320, 180, &placeholder);
   CHECK(placeholder.size() == Nv12Size(320, 180));
+  const auto original = placeholder;
+  phonecam::vcam::GenerateDisconnectedNV12(320, 180, &placeholder);
+  CHECK(placeholder == original);
+  for (uint32_t w : {2u, 318u, 320u, 720u, 1920u}) {
+    const uint32_t h = w == 720 ? 1280u : 180u;
+    phonecam::vcam::GenerateDisconnectedNV12(w, h, &placeholder);
+    CHECK(placeholder.size() == Nv12Size(w, h));
+    for (size_t i = 0; i < w*h; ++i) {
+      CHECK(placeholder[i] >= 16 && placeholder[i] <= 235);
+      CHECK(placeholder[i] == placeholder[i/w*w+w-1-i%w]);
+    }
+    for (size_t i = w*h; i < placeholder.size(); i += 2) {
+      const size_t other = i/w*w + w - 2 - i%w;
+      CHECK(placeholder[i] == placeholder[other] && placeholder[i+1] == placeholder[other+1]);
+    }
+  }
+  phonecam::vcam::GenerateDisconnectedNV12(319,180,&placeholder);
+  CHECK(placeholder.empty());
   return true;
 }
 

@@ -243,13 +243,18 @@ impl Registrar {
         } else {
             None
         };
-        Self::locate_with_roots(
-            exe_dir,
-            cwd.as_deref(),
-            &[PathBuf::from(
-                r"C:\Program Files\PhoneCam\phonecam-vcam-register.exe",
-            )],
-        )
+        let mut paths = Vec::new();
+        if let Some(root) = std::env::var_os("ProgramFiles") {
+            paths.push(
+                PathBuf::from(root)
+                    .join("CamWisp")
+                    .join("phonecam-vcam-register.exe"),
+            );
+        }
+        paths.push(PathBuf::from(
+            r"C:\Program Files\PhoneCam\phonecam-vcam-register.exe",
+        ));
+        Self::locate_with_roots(exe_dir, cwd.as_deref(), &paths)
     }
 
     fn locate_with_roots(

@@ -57,7 +57,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=1.8.0" />
+  <link rel="stylesheet" href="styles.css?v=1.8.0-2" />
   <script src="app.js?v=1.8.0" defer></script>
 </head>
 <body>
@@ -268,6 +268,27 @@
             <img loading="lazy" src="assets/camwisp-audio-preview.png" width="1096" height="759" alt="Open full screenshot of the Audio tab with PC microphone selected, the level meter and five voice presets">
           </a>
           <figcaption>Windows desktop preview with microphone capture off.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="section" id="timing" aria-labelledby="timing-title">
+      <div class="container timing-grid">
+        <div>
+          <h2 class="section-title" id="timing-title">How quickly does the preview catch up?</h2>
+          <p class="section-subtitle">In a 1.8.1 preview build, Auto chose 720p when the phone had to encode video in software. At 1080p, the median frame was already over 800 ms old when it left the encoder.</p>
+          <a href="https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md">Read the method and limits</a>
+        </div>
+        <figure>
+          <figcaption>Median video timestamp to desktop preview</figcaption>
+          <table>
+            <thead><tr><th scope="col">Link</th><th scope="col">1080p</th><th scope="col">Auto 720p</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">USB</th><td>904 ms</td><td>133 ms</td></tr>
+              <tr><th scope="row">Wi-Fi</th><td>863 ms</td><td>133 ms</td></tr>
+            </tbody>
+          </table>
+          <p>One Android front camera, 30 fps, one short run per setting. Times exclude screen refresh. Results vary by phone and network.</p>
         </figure>
       </div>
     </section>

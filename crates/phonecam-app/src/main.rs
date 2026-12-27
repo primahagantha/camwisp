@@ -365,7 +365,7 @@ fn start_ui_pump(
             let current_version = runtime.state_version.load(Ordering::Relaxed);
             let state_changed = current_version != last_state_version;
             let frame = if visible {
-                runtime.frames.lock().take()
+                runtime.take_preview()
             } else {
                 if let Some(discarded) = runtime.frames.lock().take() {
                     runtime.return_buffer(discarded.bgra);
@@ -1025,6 +1025,13 @@ fn apply_effect(
                 }
             }
             runtime.bump_state_version();
+        }
+        SideEffect::ToggleInstallQr => {
+            view.update(cx, |app, cx| {
+                app.install_qr = !app.install_qr;
+                cx.notify();
+            })
+            .ok();
         }
         SideEffect::SelectPairingNetwork(index) => {
             view.update(cx, |app, cx| {

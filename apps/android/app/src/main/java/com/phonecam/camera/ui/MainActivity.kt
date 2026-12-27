@@ -171,7 +171,8 @@ class MainActivity : ComponentActivity() {
     private fun acceptUsbRequest(request: Intent) {
         // An exported activity can be launched by any app. Only show a prompt.
         // Never accept an external host, credentials or a request to start capture.
-        usbRequest = usbConnectPort(request.action, request.getIntExtra("port", 0))
+        if (request.data != null || request.action != "com.phonecam.camera.action.REQUEST_USB") return
+        if (usbRequest == null) usbRequest = usbConnectPort(request.action, request.getIntExtra("port", 0))
     }
 
     override fun onNewIntent(intent: Intent) {

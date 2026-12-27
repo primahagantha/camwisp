@@ -1,22 +1,8 @@
-/**
- * Generates NV12 placeholder frames and test patterns for the PhoneCam virtual camera.
- *
- * Used when:
- * 1. The phone is disconnected, stale, or reconnecting (PRD §16).
- * 2. PHONECAM_VCAM_TEST_PATTERN=1 is set for offline testing without hardware.
- * 3. Before the first live frame has been received from the shared memory bus.
- *
- * The disconnected frame carries **readable text**, because the consumer is a
- * video application showing it to a person: an unlabelled rectangle reads as a
- * broken camera, while "Device not connected" reads as a state. Text is drawn
- * with a built-in 5x7 bitmap font so this stays dependency-free — pulling in
- * DirectWrite or GDI would mean initialising a graphics stack inside the Frame
- * Server process just to draw two lines.
- */
-
+// CamWisp virtual camera standby and diagnostic patterns.
 #pragma once
 
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <vector>
 #include <algorithm>
@@ -38,135 +24,6 @@ inline constexpr YuvColor kColorMagenta = {106, 202, 222};
 inline constexpr YuvColor kColorRed     = { 81,  90, 240};
 inline constexpr YuvColor kColorBlue    = { 41, 240, 110};
 inline constexpr YuvColor kColorBlack   = { 16, 128, 128};
-
-// Disconnected placeholder palette. Neutral chroma throughout: a tinted
-// background looks like a colour-cast bug, and the point of this frame is to
-// look deliberate.
-inline constexpr YuvColor kColorBackground = { 22, 128, 128};  // near-black
-inline constexpr YuvColor kColorCardBorder = { 48, 128, 128};  // faint outline
-inline constexpr YuvColor kColorTextBright = {235, 128, 128};  // white
-inline constexpr YuvColor kColorTextDim    = {140, 128, 128};  // grey
-
-/**
- * A 5x7 bitmap font, uppercase plus the punctuation the placeholders need.
- *
- * Each glyph is five column bytes; bit 0 is the top row. Only the characters
- * actually used are included, so there is no unused table to maintain.
- */
-namespace font5x7 {
-
-struct Glyph {
-  char character;
-  uint8_t columns[5];
-};
-
-inline constexpr Glyph kGlyphs[] = {
-    {' ', {0x00, 0x00, 0x00, 0x00, 0x00}},
-    {'-', {0x08, 0x08, 0x08, 0x08, 0x08}},
-    {'.', {0x00, 0x60, 0x60, 0x00, 0x00}},
-    {':', {0x00, 0x36, 0x36, 0x00, 0x00}},
-    {'0', {0x3E, 0x51, 0x49, 0x45, 0x3E}},
-    {'1', {0x00, 0x42, 0x7F, 0x40, 0x00}},
-    {'2', {0x42, 0x61, 0x51, 0x49, 0x46}},
-    {'3', {0x21, 0x41, 0x45, 0x4B, 0x31}},
-    {'4', {0x18, 0x14, 0x12, 0x7F, 0x10}},
-    {'5', {0x27, 0x45, 0x45, 0x45, 0x39}},
-    {'6', {0x3C, 0x4A, 0x49, 0x49, 0x30}},
-    {'7', {0x01, 0x71, 0x09, 0x05, 0x03}},
-    {'8', {0x36, 0x49, 0x49, 0x49, 0x36}},
-    {'9', {0x06, 0x49, 0x49, 0x29, 0x1E}},
-    {'A', {0x7E, 0x11, 0x11, 0x11, 0x7E}},
-    {'B', {0x7F, 0x49, 0x49, 0x49, 0x36}},
-    {'C', {0x3E, 0x41, 0x41, 0x41, 0x22}},
-    {'D', {0x7F, 0x41, 0x41, 0x22, 0x1C}},
-    {'E', {0x7F, 0x49, 0x49, 0x49, 0x41}},
-    {'F', {0x7F, 0x09, 0x09, 0x09, 0x01}},
-    {'G', {0x3E, 0x41, 0x49, 0x49, 0x7A}},
-    {'H', {0x7F, 0x08, 0x08, 0x08, 0x7F}},
-    {'I', {0x00, 0x41, 0x7F, 0x41, 0x00}},
-    {'J', {0x20, 0x40, 0x41, 0x3F, 0x01}},
-    {'K', {0x7F, 0x08, 0x14, 0x22, 0x41}},
-    {'L', {0x7F, 0x40, 0x40, 0x40, 0x40}},
-    {'M', {0x7F, 0x02, 0x0C, 0x02, 0x7F}},
-    {'N', {0x7F, 0x04, 0x08, 0x10, 0x7F}},
-    {'O', {0x3E, 0x41, 0x41, 0x41, 0x3E}},
-    {'P', {0x7F, 0x09, 0x09, 0x09, 0x06}},
-    {'Q', {0x3E, 0x41, 0x51, 0x21, 0x5E}},
-    {'R', {0x7F, 0x09, 0x19, 0x29, 0x46}},
-    {'S', {0x46, 0x49, 0x49, 0x49, 0x31}},
-    {'T', {0x01, 0x01, 0x7F, 0x01, 0x01}},
-    {'U', {0x3F, 0x40, 0x40, 0x40, 0x3F}},
-    {'V', {0x1F, 0x20, 0x40, 0x20, 0x1F}},
-    {'W', {0x3F, 0x40, 0x38, 0x40, 0x3F}},
-    {'X', {0x63, 0x14, 0x08, 0x14, 0x63}},
-    {'Y', {0x07, 0x08, 0x70, 0x08, 0x07}},
-    {'Z', {0x61, 0x51, 0x49, 0x45, 0x43}},
-};
-
-inline const uint8_t* Find(char character) {
-  // Uppercase the input so callers can pass mixed-case strings.
-  if (character >= 'a' && character <= 'z') character = static_cast<char>(character - 'a' + 'A');
-  for (const Glyph& glyph : kGlyphs) {
-    if (glyph.character == character) return glyph.columns;
-  }
-  return kGlyphs[0].columns;  // space
-}
-
-}  // namespace font5x7
-
-/// Width in pixels of `text` drawn at `scale`, with one blank column between glyphs.
-inline uint32_t TextWidth(const char* text, uint32_t scale) {
-  const uint32_t length = static_cast<uint32_t>(std::strlen(text));
-  if (length == 0) return 0;
-  // 5 columns plus 1 spacing per glyph, minus the trailing spacing.
-  return (length * 6 - 1) * scale;
-}
-
-inline uint32_t TextHeight(uint32_t scale) { return 7 * scale; }
-
-/**
- * Draws `text` into the Y plane, writing neutral chroma so the glyphs are
- * white/grey rather than tinted by whatever is behind them.
- */
-inline void DrawText(uint8_t* yPlane, uint8_t* uvPlane, uint32_t width, uint32_t height,
-                     uint32_t x, uint32_t y, uint32_t scale, const char* text, YuvColor color) {
-  uint32_t cursor = x;
-
-  for (const char* p = text; *p != '\0'; ++p) {
-    const uint8_t* columns = font5x7::Find(*p);
-
-    for (uint32_t column = 0; column < 5; ++column) {
-      const uint8_t bits = columns[column];
-      for (uint32_t row = 0; row < 7; ++row) {
-        if ((bits & (1u << row)) == 0) continue;
-
-        for (uint32_t dy = 0; dy < scale; ++dy) {
-          for (uint32_t dx = 0; dx < scale; ++dx) {
-            const uint32_t px = cursor + column * scale + dx;
-            const uint32_t py = y + row * scale + dy;
-            if (px >= width || py >= height) continue;
-
-            yPlane[static_cast<size_t>(py) * width + px] = color.y;
-            // NV12 chroma is subsampled 2x2, so one sample covers this pixel.
-            const size_t uvIndex = static_cast<size_t>(py / 2) * width + (px / 2) * 2;
-            uvPlane[uvIndex + 0] = color.u;
-            uvPlane[uvIndex + 1] = color.v;
-          }
-        }
-      }
-    }
-
-    cursor += 6 * scale;
-  }
-}
-
-/// Draws `text` horizontally centred on a `width`-wide frame.
-inline void DrawTextCentered(uint8_t* yPlane, uint8_t* uvPlane, uint32_t width, uint32_t height,
-                             uint32_t y, uint32_t scale, const char* text, YuvColor color) {
-  const uint32_t textWidth = TextWidth(text, scale);
-  const uint32_t x = textWidth < width ? (width - textWidth) / 2 : 0;
-  DrawText(yPlane, uvPlane, width, height, x, y, scale, text, color);
-}
 
 /**
  * Fills an NV12 buffer with SMPTE-style 8-color test bars.
@@ -207,40 +64,69 @@ inline void GenerateColorBarsNV12(uint32_t width, uint32_t height, std::vector<u
   }
 }
 
-/**
- * Fills an NV12 buffer with the "device not connected" frame.
- *
- * The text is what makes this useful: a consumer showing this frame to a person
- * must say *why* there is no picture. It also names the fix, because the frame
- * may be the only thing the user is looking at.
- */
+// The consumer can mirror video independently. Use a symmetric phone,
+// paused aperture and viewfinder instead of text that can appear backwards.
+// Both drivers cache this frame. No font, file or GPU access in Frame Server.
 inline void GenerateDisconnectedNV12(uint32_t width, uint32_t height, std::vector<uint8_t>* out) {
-  const size_t ySize = static_cast<size_t>(width) * height;
-  const size_t uvSize = ySize / 2;
-  out->resize(ySize + uvSize);
-
-  uint8_t* yPlane = out->data();
-  uint8_t* uvPlane = out->data() + ySize;
-
-  std::memset(yPlane, kColorBackground.y, ySize);
-  std::memset(uvPlane, 128, uvSize);
-
-  // Scale the type to the frame so the message is legible at every supported
-  // resolution instead of only at 1080p.
-  const uint32_t scale = std::max<uint32_t>(1, height / 260);
-  const uint32_t titleHeight = TextHeight(scale * 2);
-  const uint32_t lineHeight = TextHeight(scale);
-  const uint32_t gap = scale * 10;
-
-  const uint32_t blockHeight = titleHeight + gap + lineHeight + gap / 2 + lineHeight;
-  uint32_t y = height > blockHeight ? (height - blockHeight) / 2 : 0;
-
-  DrawTextCentered(yPlane, uvPlane, width, height, y, scale * 2, "PHONECAM", kColorTextBright);
-  y += titleHeight + gap;
-  DrawTextCentered(yPlane, uvPlane, width, height, y, scale, "DEVICE NOT CONNECTED", kColorTextBright);
-  y += lineHeight + gap / 2;
-  DrawTextCentered(yPlane, uvPlane, width, height, y, scale,
-                   "OPEN PHONECAM ON YOUR PHONE", kColorTextDim);
+  if (!out) return;
+  if (!width || !height || ((width | height) & 1u) || width > 8192 || height > 8192) {
+    out->clear();
+    return;
+  }
+  const size_t size = static_cast<size_t>(width) * height;
+  out->resize(size + size / 2);
+  const float scale = static_cast<float>(std::min(width, height));
+  const float aa = 1.0f / scale;
+  auto saturate = [](float a) { return std::clamp(a, 0.0f, 1.0f); };
+  auto box = [](float x, float y, float w, float h, float radius) {
+    const float u = std::abs(x) - w + radius, v = std::abs(y) - h + radius;
+    const float a = std::max(u, 0.f), b = std::max(v, 0.f);
+    return std::sqrt(a*a + b*b) + std::min(std::max(u,v), 0.f) - radius;
+  };
+  for (uint32_t row = 0; row < height; ++row) {
+    const float y = (row + .5f - height * .5f) / scale;
+    for (uint32_t col = 0; col < width/2; ++col) {
+      const float x = std::abs(col + .5f - width * .5f) / scale;
+      const float r2 = x*x + y*y;
+      const float glow = 1.f / (1.f + 14.f*r2);
+      const float wave = y - .32f + .28f*x*x;
+      float luma = 21.f + 21.f*glow + 7.f/(1.f+900.f*wave*wave);
+      float u = 132.f+5.f*glow, v = 126.f-13.f*glow;
+      auto paint = [&](float d, float light, float cb, float cr) {
+        const float a = saturate(.5f - d/aa);
+        luma += a*(light-luma);
+        u += a*(cb-u);
+        v += a*(cr-v);
+      };
+      if (x < .32f && std::abs(y) < .32f) {
+        const float r = std::sqrt(r2);
+        const float ring = std::abs(r-.254f);
+        paint(std::max(ring-.0016f, .202f-std::max(x,std::abs(y))), 74,133,104);
+        const float bracket = box(x,y,.229f,.159f,.033f);
+        paint(std::max(std::abs(bracket)-.0025f, .100f-std::abs(y)), 134,134,104);
+        const float body = box(x,y,.104f,.193f,.029f);
+        paint(body, 105.f-340.f*y, 134,110);
+        paint(body+.0045f, 25.f+18.f*saturate(.5f-3.f*y), 134,123);
+        paint(box(x,y+.169f,.020f,.003f,.003f), 95,130,123);
+        paint(box(x,y-.168f,.032f,.002f,.002f), 132,129,124);
+        paint(r-.126f, 90.f-400.f*y, 132,115);
+        paint(r-.122f, 27,130,125);
+        paint(r-.114f, 47.f+42.f*saturate(-9.f*y), 138,111);
+        paint(r-.103f, 24,132,122);
+        paint(r-.093f, 135.f-500.f*y, 136,78);
+        paint(r-.088f, 31.f+48.f*saturate(1.f-r/.088f), 139,99);
+        paint(box(x-.021f,y,.009f,.036f,.004f), 230,128,125);
+      }
+      const auto byte = [](float value) { return static_cast<uint8_t>(value+.5f); };
+      const size_t base = static_cast<size_t>(row)*width;
+      (*out)[base+col] = (*out)[base+width-1-col] = byte(luma);
+      if ((row & 1u)==0 && (col & 1u)==0) {
+        const size_t uv = size + static_cast<size_t>(row/2)*width;
+        (*out)[uv+col] = (*out)[uv+width-2-col] = byte(u);
+        (*out)[uv+col+1] = (*out)[uv+width-1-col] = byte(v);
+      }
+    }
+  }
 }
 
 }  // namespace phonecam::vcam

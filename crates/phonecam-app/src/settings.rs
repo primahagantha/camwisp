@@ -52,9 +52,34 @@ pub fn data_dir() -> PathBuf {
     if let Some(env_dir) = std::env::var_os("PHONECAM_DATA_DIR").filter(|s| !s.is_empty()) {
         return PathBuf::from(env_dir);
     }
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("PhoneCam")
+    profile_directory(&dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))
+}
+
+// No moves or merges. The legacy profile contains the device's private
+// identity and must remain authoritative across updates and rollbacks.
+fn profile_directory(root: &std::path::Path) -> PathBuf {
+    let old = root.join("PhoneCam");
+    if old.try_exists().unwrap_or(true) {
+        old
+    } else {
+        root.join("CamWisp")
+    }
+}
+
+#[test]
+fn profile_directory_preserves_existing_pairings_and_brands_fresh_installs() {
+    let root = tempfile::tempdir().unwrap();
+    let new = root.path().join("CamWisp");
+    assert_eq!(profile_directory(root.path()), new);
+    let old = root.path().join("PhoneCam");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("devices.json"), b"sentinel").unwrap();
+    std::fs::create_dir(&new).unwrap();
+    assert_eq!(profile_directory(root.path()), old);
+    assert_eq!(
+        std::fs::read(old.join("devices.json")).unwrap(),
+        b"sentinel"
+    );
 }
 
 /// Where the settings live, beside the platform's app-data directory.

@@ -430,12 +430,17 @@ pub fn pairing_stage_with_context(
         return div().into_any_element();
     };
 
-    let title = if *expired {
+    let install = payload == OPEN_APP_URL;
+    let title = if install {
+        "Open or install CamWisp"
+    } else if *expired {
         "Pairing code expired"
     } else {
         "Scan QR code with CamWisp"
     };
-    let sub = if *expired {
+    let sub = if install {
+        "Scan with your phone’s camera".to_string()
+    } else if *expired {
         "Codes work once and last five minutes.".to_string()
     } else {
         match expires_in_ms {
@@ -585,7 +590,16 @@ pub fn pairing_stage_with_context(
         ));
     }
 
-    let copy_btn = (!*expired && !payload.is_empty()).then(|| {
+    let switch = Button::new(if install {
+        "Back to pairing"
+    } else {
+        "Use phone camera"
+    })
+    .id("pairing-open-app")
+    .focus_with(focus.as_deref_mut(), "pairing-open-app")
+    .on_click(|_, _| push_effect(SideEffect::ToggleInstallQr))
+    .into_any_element();
+    let copy_btn = (!install && !*expired && !payload.is_empty()).then(|| {
         Button::new("Copy Pairing Code")
             .id("pairing-copy-code")
             .focus_with(focus.as_deref_mut(), "pairing-copy-code")
@@ -623,6 +637,7 @@ pub fn pairing_stage_with_context(
             .flex_wrap()
             .justify_center()
             .gap(px(Space::LG))
+            .child(switch)
             .children(copy_btn)
             .child(primary_btn),
     );
@@ -1267,7 +1282,7 @@ pub fn qr_pixels(payload: &str, size: usize) -> Option<(Vec<u8>, usize, usize)> 
 
     // Guard the payload first: a malformed one means the core has a bug, and a
     // QR of garbage would waste the user's time.
-    if !is_well_formed_payload(payload) {
+    if payload != OPEN_APP_URL && !is_well_formed_payload(payload) {
         return None;
     }
 
@@ -1460,10 +1475,40 @@ pub fn preview_waiting_card_with_focus(
         .into_any_element()
 }
 
+// This public URL must never include a LAN address, token, pin or device ID.
+const OPEN_APP_URL: &str = "https://primahagantha.github.io/camwisp/open.html";
+
+pub(super) fn install_stage() -> StageContent {
+    StageContent::Pairing {
+        payload: OPEN_APP_URL.to_owned(),
+        expires_in_ms: None,
+        expired: false,
+        networks: vec![],
+        selected: 0,
+        no_phone_broadcasting: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::views::state::Settings;
+
+    #[test]
+    fn public_qr_never_contains_private_pairing_fields() {
+        let StageContent::Pairing {
+            payload, networks, ..
+        } = install_stage()
+        else {
+            panic!()
+        };
+        assert_eq!(payload, "https://primahagantha.github.io/camwisp/open.html");
+        assert!(networks.is_empty());
+        assert!(qr_pixels(&payload, 264).is_some());
+        for suffix in ["?token=x", "#data", "/redirect"] {
+            assert!(qr_pixels(&format!("{payload}{suffix}"), 264).is_none());
+        }
+    }
 
     fn state_with_device() -> AppState {
         let mut state = AppState::default();

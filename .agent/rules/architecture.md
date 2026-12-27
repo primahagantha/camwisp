@@ -1,6 +1,6 @@
 # Architecture Invariants & Rules
 
-This document specifies the non-negotiable architectural invariants and system boundaries of PhoneCam. Any modification or addition to this codebase must adhere strictly to these principles.
+This document specifies the non-negotiable architectural invariants and system boundaries of CamWisp. Follow AGENTS.md section 1.16 for upgrade compatibility, lab permissions and release evidence. External launch links may open the app only. Keep the local pairing scanner, TLS identity and existing device data independent of browser navigation. Any modification or addition to this codebase must adhere strictly to these principles.
 
 ---
 

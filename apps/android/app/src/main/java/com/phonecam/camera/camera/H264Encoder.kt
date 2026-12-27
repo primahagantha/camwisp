@@ -360,9 +360,11 @@ class H264Encoder(
                         !info.name.startsWith("OMX.google.", ignoreCase = true) &&
                             !info.name.startsWith("c2.android.", ignoreCase = true)
                     }
-                    info.isEncoder &&
-                        info.supportedTypes.any { it.equals(MIME, ignoreCase = true) } &&
-                        isHw
+                    isHw && runCatching {
+                        info.isEncoder && info.supportedTypes.any { it.equals(MIME, ignoreCase = true) } &&
+                            MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface in
+                            info.getCapabilitiesForType(MIME).colorFormats
+                    }.getOrDefault(false)
                 }
                 .map { it.name }
                 .distinct()
@@ -371,7 +373,7 @@ class H264Encoder(
         /**
          * Builds the ordered encoder fallback plan:
          * 1. Hardware: for each shape (`target@fps` -> `1280x720@fps` -> `target@30` -> `1280x720@30` -> `854x480@30` -> `640x480@30`),
-         *    exhaust `null` (platform default) and ALL [hardwareCodecs] before shrinking resolution!
+         *    try [hardwareCodecs] first. The platform default may select a CPU encoder.
          * 2. Software (`c2.android.avc.encoder`, then `OMX.google.h264.encoder`) only after all HW attempts fail.
          */
         internal fun buildEncodePlan(
@@ -401,10 +403,17 @@ class H264Encoder(
                 }
             }.distinctBy { Triple(it.width, it.height, it.fps) }
 
-            val hwPool = (listOf<String?>(null) + hardwareCodecs.filter {
-                it != "c2.android.avc.encoder" && it != "OMX.google.h264.encoder"
-            }).distinct()
             val swPool = listOf("c2.android.avc.encoder", "OMX.google.h264.encoder")
+            // createEncoderByType can select the software codec even on phones
+            // that expose hardware AVC. Retain it as a fallback for each shape.
+            val hwPool = buildList<String?> {
+                addAll(
+                    hardwareCodecs.filterNot { name ->
+                        name.isBlank() || swPool.any { it.equals(name, ignoreCase = true) }
+                    }.distinct(),
+                )
+                add(null)
+            }
             return buildList {
                 for (shape in shapes) {
                     for (codecName in hwPool) {

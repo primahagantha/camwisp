@@ -73,6 +73,7 @@ pub struct AppView {
     auto_armed_first_run: bool,
     /// Which network's code the user picked, when the PC is on several.
     pub pairing_network: usize,
+    pub install_qr: bool,
     /// The one image handle for the picture.
     ///
     /// Reused across frames: a fresh texture 30 times a second is wasted
@@ -119,6 +120,7 @@ impl AppView {
             forget_confirm: state::ForgetConfirm::new(),
             auto_armed_first_run: false,
             pairing_network: 0,
+            install_qr: false,
             preview_image: None,
             previous_preview_image: None,
             qr_image: None,
@@ -509,7 +511,13 @@ impl Render for AppView {
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
 
-        let content = preview::stage_content(&self.state, self.pairing_network);
+        let mut content = preview::stage_content(&self.state, self.pairing_network);
+        if !matches!(content, StageContent::Pairing { .. }) {
+            self.install_qr = false;
+        }
+        if self.install_qr {
+            content = preview::install_stage();
+        }
         if let StageContent::Pairing { payload, .. } = &content {
             if !payload.is_empty() {
                 self.ensure_qr(payload, Some(window));

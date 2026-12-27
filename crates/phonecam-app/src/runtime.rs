@@ -46,6 +46,10 @@ pub use crate::adb::local_ipv4_addresses;
 
 /// A decoded picture, ready for the window.
 pub struct Frame {
+    /// Encoder presentation timestamp, in the phone clock domain.
+    pub pts_us: u64,
+    pub rotation: u32,
+    pub mirror: bool,
     pub bgra: Vec<u8>,
     pub width: u32,
     pub height: u32,
@@ -405,6 +409,7 @@ pub struct PublishScratch {
     pub preview_eco_buf: Vec<u8>,
     /// Desktop `now_us()` of the last preview frame pushed into `self.frames`.
     pub last_preview_push_us: i64,
+    last_preview_transform: Option<(u32, bool)>,
     /// Cached resized virtual-background BGRA buffer synced to `Runtime::bg_image_gen`.
     pub cached_bg_bgra: Vec<u8>,
     pub cached_bg_dims: (u32, u32),
@@ -642,6 +647,7 @@ impl Default for PublishScratch {
             matte_unrotated: Vec::new(),
             preview_eco_buf: Vec::new(),
             last_preview_push_us: 0,
+            last_preview_transform: None,
             cached_bg_bgra: Vec::new(),
             cached_bg_dims: (0, 0),
             cached_bg_gen: 0,
@@ -1386,6 +1392,18 @@ impl Runtime {
         }
     }
 
+    /// Discard a pending image rendered before the last rotation or flip.
+    pub fn take_preview(&self) -> Option<Frame> {
+        let frame = self.frames.lock().take()?;
+        if frame.rotation != self.output_rotation.load(Ordering::Relaxed)
+            || frame.mirror != self.output_mirror.load(Ordering::Relaxed)
+        {
+            self.return_buffer(frame.bgra);
+            return None;
+        }
+        Some(frame)
+    }
+
     /// Returns a consumed preview buffer back to the recycling pool.
     pub fn return_buffer(&self, mut buffer: Vec<u8>) {
         buffer.clear();
@@ -1722,14 +1740,7 @@ impl Runtime {
     ) -> Result<std::path::PathBuf, std::io::Error> {
         let path = match custom_path {
             Some(p) => p.to_path_buf(),
-            None => dirs::data_dir()
-                .unwrap_or_else(|| {
-                    std::path::PathBuf::from(
-                        std::env::var("APPDATA").unwrap_or_else(|_| ".".into()),
-                    )
-                })
-                .join("PhoneCam")
-                .join("diagnostics.txt"),
+            None => crate::settings::data_dir().join("diagnostics.txt"),
         };
 
         if let Some(parent) = path.parent() {
@@ -3911,6 +3922,22 @@ impl Runtime {
             }
         }
 
+        // The framebus has already been serviced. Throttle Eco before doing
+        // a full-resolution transpose, but never defer the first new orientation.
+        let eco_preview = self.preview_eco_mode.load(Ordering::Relaxed);
+        let dims = if matches!(rotation, 90 | 270) {
+            (planes.height, planes.width)
+        } else {
+            (planes.width, planes.height)
+        };
+        if eco_preview
+            && scratch.last_size == Some(dims)
+            && scratch.last_preview_transform == Some((rotation, mirror))
+            && now.saturating_sub(scratch.last_preview_push_us) < 33_000
+        {
+            return;
+        }
+        scratch.last_preview_transform = Some((rotation, mirror));
         let needs_transform = mirror || rotation != 0;
         let (pub_width, pub_height) = if needs_transform {
             if scratch.transformed.capacity() < needed {
@@ -3939,12 +3966,7 @@ impl Runtime {
             (planes.width, planes.height)
         };
 
-        let eco_preview = self.preview_eco_mode.load(Ordering::Relaxed);
-        let skip_eco_frame = eco_preview
-            && scratch.last_size == Some((pub_width, pub_height))
-            && now.saturating_sub(scratch.last_preview_push_us) < 33_000;
-
-        if !skip_eco_frame {
+        {
             scratch.last_preview_push_us = now;
             let (frame_buf, frame_w, frame_h) = if eco_preview && pub_width.max(pub_height) > 960 {
                 let (ew, eh) = downscale_bgra_max_edge(
@@ -3960,6 +3982,9 @@ impl Runtime {
             };
 
             let previous = self.frames.lock().replace(Frame {
+                pts_us,
+                rotation,
+                mirror,
                 bgra: frame_buf,
                 width: frame_w,
                 height: frame_h,
@@ -3980,9 +4005,14 @@ impl Runtime {
 
         // Report real full stream resolution (not Eco-scaled preview dims).
         if scratch.last_size != Some((pub_width, pub_height)) {
+            // A quarter turn changes dimensions but leaves the byte count unchanged.
+            if scratch.last_size.is_some_and(|(w, h)| {
+                u64::from(w) * u64::from(h) != u64::from(pub_width) * u64::from(pub_height)
+            }) {
+                self.spare_buffers.lock().clear();
+            }
             scratch.last_size = Some((pub_width, pub_height));
             self.state.lock().frame_size = Some((pub_width, pub_height));
-            self.spare_buffers.lock().clear();
             self.bump_state_version();
         }
     }
@@ -6302,10 +6332,14 @@ impl Runtime {
             return;
         };
         let serial = self.active_usb_serial.lock().clone();
-        let Some(path) = std::env::current_exe()
-            .ok()
-            .map(|p| p.with_file_name("PhoneCam.apk"))
-        else {
+        let Some(path) = std::env::current_exe().ok().map(|p| {
+            let current = p.with_file_name("CamWisp.apk");
+            if current.is_file() {
+                current
+            } else {
+                p.with_file_name("PhoneCam.apk")
+            }
+        }) else {
             self.log_error("install_apk_failed", "Cannot locate the bundled APK.");
             return;
         };
@@ -7526,6 +7560,34 @@ mod tests {
                 let _ = std::fs::remove_file(&settings_path);
             }
         }
+    }
+
+    #[test]
+    fn preview_mirror_and_rotation_bypass_eco_throttle_and_reject_old_geometry() {
+        let settings = phonecam_ui::views::state::Settings {
+            vcam_enabled: false,
+            preview_enabled: true,
+            preview_eco_mode: true,
+            ..Default::default()
+        };
+        let rt = Runtime::new(&settings);
+        let frame = phonecam_media::DecodedFrame::new(4, 2, vec![128; 12], 123);
+        let mut scratch = PublishScratch::default();
+        rt.publish(frame.clone(), &mut scratch);
+        rt.state.lock().settings.output_mirror = !settings.output_mirror;
+        rt.bump_state_version();
+        assert!(rt.take_preview().is_none());
+        scratch.last_preview_push_us = i64::MAX;
+        rt.publish(frame.clone(), &mut scratch);
+        assert_eq!(rt.take_preview().unwrap().pts_us, 123);
+        rt.state.lock().settings.output_rotation = 90;
+        rt.bump_state_version();
+        rt.return_buffer(Vec::with_capacity(128));
+        scratch.last_preview_push_us = i64::MAX;
+        rt.publish(frame, &mut scratch);
+        let image = rt.take_preview().unwrap();
+        assert_eq!((image.width, image.height), (2, 4));
+        assert!(rt.take_preview().is_none());
     }
 
     #[test]

@@ -1283,7 +1283,66 @@ fn transform_u32_fast(src: &[u32], dst: &mut [u32], w: usize, h: usize, mirror: 
         }
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    if matches!(rot, 90 | 270)
+        && w.is_multiple_of(4)
+        && h.is_multiple_of(4)
+        && std::arch::is_x86_feature_detected!("avx2")
+    {
+        // SAFETY: CPU supports AVX2, lengths were checked by the caller,
+        // and both dimensions consist of complete four-pixel tiles.
+        unsafe {
+            transpose_quarter_turn(src, dst, w, h, mirror, rot);
+        }
+        return;
+    }
     transform_pixels(src, dst, w, h, mirror, rot);
+}
+
+/// Transpose four BGRA pixels at once. Mirroring is in output coordinates.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn transpose_quarter_turn(
+    src: &[u32],
+    dst: &mut [u32],
+    w: usize,
+    h: usize,
+    mirror: bool,
+    rot: u32,
+) {
+    use std::arch::x86_64::*;
+    let reverse = (rot == 90) != mirror;
+    for tile in (0..w).step_by(32) {
+        for y in (0..h).step_by(4) {
+            let dx = if reverse { h - y - 4 } else { y };
+            for x in (tile..(tile + 32).min(w)).step_by(4) {
+                // SAFETY: every row starts within its four-row tile and x+4<=w.
+                // Output has w rows of h pixels and dx+4<=h. Unaligned loads
+                // and stores accept any u32 alignment. Slices cannot overlap.
+                unsafe {
+                    let load =
+                        |row: usize| _mm_loadu_si128(src.as_ptr().add((y + row) * w + x).cast());
+                    let [a, b, c, d] = if reverse {
+                        [load(3), load(2), load(1), load(0)]
+                    } else {
+                        [load(0), load(1), load(2), load(3)]
+                    };
+                    let (ab, cd) = (_mm_unpacklo_epi32(a, b), _mm_unpacklo_epi32(c, d));
+                    let (ef, gh) = (_mm_unpackhi_epi32(a, b), _mm_unpackhi_epi32(c, d));
+                    let rows = [
+                        _mm_unpacklo_epi64(ab, cd),
+                        _mm_unpackhi_epi64(ab, cd),
+                        _mm_unpacklo_epi64(ef, gh),
+                        _mm_unpackhi_epi64(ef, gh),
+                    ];
+                    for (i, pixels) in rows.into_iter().enumerate() {
+                        let dy = if rot == 90 { x + i } else { w - 1 - x - i };
+                        _mm_storeu_si128(dst.as_mut_ptr().add(dy * h + dx).cast(), pixels);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1852,6 +1911,22 @@ mod tests {
         for i in 0..(w * h / 4) {
             assert_eq!(nv12[w * h + i * 2], u_data[i], "U mismatch at {i}");
             assert_eq!(nv12[w * h + i * 2 + 1], v_data[i], "V mismatch at {i}");
+        }
+    }
+
+    #[test]
+    fn quarter_turn_matches_scalar_for_complete_tiles_tails_and_mirror() {
+        for (w, h) in [(4, 4), (36, 12), (12, 68), (7, 5), (1280, 720)] {
+            let src: Vec<u32> = (0..w * h).map(|v| v as u32).collect();
+            let mut dst = vec![0; w * h];
+            let mut expected = dst.clone();
+            for rotation in [90, 270] {
+                for mirror in [true, false] {
+                    transform_pixels(&src, &mut expected, w, h, mirror, rotation);
+                    transform_u32_fast(&src, &mut dst, w, h, mirror, rotation);
+                    assert_eq!(dst, expected);
+                }
+            }
         }
     }
 

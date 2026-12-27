@@ -19,6 +19,12 @@ Mount your phone once. Change focus, switch lenses and frame your shot from the 
 
 Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android camera controls](assets/camwisp-android-camera.png).
 
+### 1.8.1 preview · local testing
+
+If your picture trails your movements, try **Auto**. On one phone using software AVC, median video timestamp to desktop preview was 133 ms at 720p over both USB and Wi-Fi. At 1080p the same phone measured 904 ms and 863 ms respectively. Manual resolution remains available. [See the setup, p95 and limits](docs/performance-1.8.1.md).
+
+The pairing screen now offers **Use phone camera** to open CamWisp or find it on GitHub. Return to **Back to pairing** and scan inside CamWisp to connect. The public QR carries no pairing data. The private QR works offline.
+
 ## First call
 
 1. Install the Windows x64 desktop app and register the virtual camera. Install the companion APK on Android 10 or later. TLS 1.3 is required.

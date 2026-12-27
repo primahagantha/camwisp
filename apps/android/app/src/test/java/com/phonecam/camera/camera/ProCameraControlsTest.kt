@@ -535,6 +535,18 @@ class ProCameraControlsTest {
     }
 
     @Test
+    fun `hardware preference excludes software aliases and duplicates before the default`() {
+        val plan = H264Encoder.buildEncodePlan(
+            1920, 1080, 30, 4_000_000,
+            hardwareCodecs = listOf("c2.android.avc.encoder", "vendor.avc", "vendor.avc", "OMX.google.h264.encoder"),
+        )
+        assertEquals("vendor.avc", plan[0].codecName)
+        assertNull(plan[1].codecName)
+        assertEquals("vendor.avc", plan[2].codecName)
+        assertTrue(plan[2].height < plan[1].height)
+    }
+
+    @Test
     fun `H264Encoder exhausts all hardware 1080p codecs before dropping to 720p and scans all NALs for SPS`() {
         val plan = H264Encoder.buildEncodePlan(
             width = 1920,
@@ -543,11 +555,11 @@ class ProCameraControlsTest {
             bitrate = 8_000_000,
             hardwareCodecs = listOf("c2.mtk.avc.encoder", "OMX.MTK.VIDEO.ENCODER.AVC"),
         )
-        assertEquals(null, plan[0].codecName)
+        assertEquals("c2.mtk.avc.encoder", plan[0].codecName)
         assertEquals(1920 to 1080, plan[0].width to plan[0].height)
-        assertEquals("c2.mtk.avc.encoder", plan[1].codecName)
+        assertEquals("OMX.MTK.VIDEO.ENCODER.AVC", plan[1].codecName)
         assertEquals(1920 to 1080, plan[1].width to plan[1].height)
-        assertEquals("OMX.MTK.VIDEO.ENCODER.AVC", plan[2].codecName)
+        assertNull(plan[2].codecName)
         assertEquals(1920 to 1080, plan[2].width to plan[2].height)
         assertEquals(1280 to 720, plan[3].width to plan[3].height)
 

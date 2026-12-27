@@ -1897,6 +1897,15 @@ impl GestureDetector {
         min_conf: f32,
         dt_ms: u32,
     ) -> GestureEvent {
+        // Invalid landmarks are missing evidence, never a held pose or a release.
+        if [best_conf, best_cx, best_cy, min_conf]
+            .iter()
+            .any(|value| !(0.0..=1.0).contains(value))
+        {
+            self.interrupt_hold();
+            self.release_ms = 0;
+            return GestureEvent::default();
+        }
         // 5. Wall-clock temporal stabilizer + Release-to-Rearm state machine (1 pose -> 1 action)
         let hold_dt_ms = if dt_ms > MAX_OBSERVATION_GAP_MS {
             // A missing interval proves neither a sustained pose nor a neutral hand.
@@ -5302,6 +5311,26 @@ mod tests {
     fn detector_new_defaults_to_core_three() {
         let det = GestureDetector::new();
         assert_eq!(det.mode(), GestureMode::CoreThree);
+    }
+
+    #[test]
+    fn invalid_landmarks_cannot_confirm_or_rearm_a_pose() {
+        for bad in [f32::NAN, f32::INFINITY, -0.1, 1.1] {
+            let mut d = GestureDetector::with_mode(GestureMode::CoreThree);
+            for _ in 0..4 {
+                d.advance_temporal_state(HandGesture::OpenPalm, 1., 0.4, 0.3, false, 0.6, 100);
+            }
+            assert!(
+                !d.advance_temporal_state(HandGesture::OpenPalm, 1., bad, 0.3, false, 0.6, 100)
+                    .triggered
+            );
+            assert_eq!(d.hold_progress(), 0.);
+            d.require_release();
+            for _ in 0..20 {
+                d.advance_temporal_state(HandGesture::None, bad, 0.4, 0.3, false, 0.6, 100);
+            }
+            assert!(matches!(d.phase, GesturePhase::WaitingForRelease));
+        }
     }
 
     #[test]
