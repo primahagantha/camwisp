@@ -17,3 +17,7 @@ Open Studio with Ctrl+6 for LUTs, backgrounds and vision. Gesture controls are e
 - Run `python scripts/kaggle_clips.py target/gesture-recognition-180.zip` with [Gesture Recognition](https://www.kaggle.com/datasets/imsparsh/gesture-recognition) and FFmpeg. Pass the local models directory, then --clips followed by the resulting file paths to `cargo run -p phonecam-media --example pose_probe --`. The first five complete clips per class per split give 1,500 frames at simulated 15 fps. The static hold detector fired on swipes 3 → 0 times on train, 5 → 4 on validation. Stop palm events changed from 4 → 3 on train and 3 → 3 on validation. Validation also produced one fist on stop and one thumbs-up on thumbs-down. This adjusts hold logic only. It does not retrain landmark models or measure Studio 16 command accuracy.
 
 Raw datasets stay outside the repository. No phone, device bridge or physical microphone is needed for these checks.
+
+## Desktop keyboard smoke test
+
+On a graphical desktop run `cargo run -p phonecam-app --example ui_only -- --compact --smoke`. Require the final PASS line. The example opens an isolated GPUI view, activates the six tab shortcuts and checks individual Enter events against the expected action for each tab, audio routes, voice presets, strength and EQ options, LUTs, vignette, appearance and sidebar controls. It drains actions without forwarding them to the production runtime. This does not verify actual device changes, pointer hit boxes, screen reader labels or focus traversal order.

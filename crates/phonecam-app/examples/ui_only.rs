@@ -32,7 +32,7 @@ fn main() {
                 |_, cx| {
                     cx.new(|cx| {
                         let mut view = AppView::new();
-                        if !std::env::args().any(|a| a == "--phone") {
+                        if !std::env::args().any(|a| a == "--phone" || a == "--smoke") {
                             view.inputs = Some(phonecam_ui::views::studio::Inputs {
                                 names: vec![
                                     "Integrated Camera".into(),
@@ -127,6 +127,9 @@ fn main() {
             })
             .expect("set CamWisp icon");
         cx.activate(true);
+        if std::env::args().any(|s| s == "--smoke") {
+            smoke(cx, window);
+        }
         if std::env::args().any(|s| s == "--fullscreen") {
             window
                 .update(cx, |app, w, cx| {
@@ -136,4 +139,106 @@ fn main() {
                 .expect("fullscreen simulation");
         }
     });
+}
+
+// Send inputs only to this example's GPUI window. Never forward effects to the runtime.
+fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
+    use gpui::{AnyWindowHandle, Keystroke};
+    use phonecam_ui::{SideEffect, Tab};
+    use std::time::Duration;
+    let handle = AnyWindowHandle::from(window);
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(Duration::from_millis(1000))
+            .await;
+        for tab in Tab::ALL {
+            let index = tab.index();
+            let key = format!("ctrl-{}", index + 1);
+            handle
+                .update(cx, |_, w, cx| {
+                    w.dispatch_keystroke(Keystroke::parse(&key).unwrap(), cx);
+                })
+                .unwrap();
+            cx.background_executor()
+                .timer(Duration::from_millis(160))
+                .await;
+            let actual = window.read_with(cx, |v, _| v.tab).unwrap();
+            assert_eq!(actual, tab, "shortcut {key}");
+            let target = Tab::ALL[(index + 1) % Tab::ALL.len()];
+            let mut check = |id: &str, expected: SideEffect| {
+                window
+                    .update(cx, |v, w, _| {
+                        assert!(v.focus_control(id, w), "missing {id}")
+                    })
+                    .unwrap();
+                handle
+                    .update(cx, |_, w, cx| {
+                        w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
+                        let actions = phonecam_ui::drain_effects();
+                        assert_eq!(actions, vec![expected], "{id}");
+                    })
+                    .unwrap();
+            };
+            check(
+                &format!("tab-{}", target.index()),
+                SideEffect::SetTab(target),
+            );
+            if tab == Tab::Audio {
+                use phonecam_media::voice::VoiceSettings;
+                for (label, config) in VoiceSettings::PRESETS {
+                    check(&format!("voice-{label}"), SideEffect::SetVoice(config));
+                }
+                for i in 0..5 {
+                    for value in if i < 2 {
+                        [0, 25, 50, 75, 100]
+                    } else {
+                        [-6, -3, 0, 3, 6]
+                    } {
+                        let mut cfg = VoiceSettings::default();
+                        match i {
+                            0 => cfg.noise = value as u8,
+                            1 => cfg.room = value as u8,
+                            2 => cfg.bass = value,
+                            3 => cfg.presence = value,
+                            _ => cfg.gain = value,
+                        }
+                        check(&format!("voice-{i}-{value}"), SideEffect::SetVoice(cfg));
+                    }
+                }
+                check(
+                    "voice-modulation",
+                    SideEffect::SetVoice(VoiceSettings {
+                        robot: true,
+                        ..Default::default()
+                    }),
+                );
+                check(
+                    "audio-out-default",
+                    SideEffect::SetAudioOutputDevice(Some("default".into())),
+                );
+                check(
+                    "audio-out-monitor-only",
+                    SideEffect::SetAudioOutputDevice(None),
+                );
+                check("labs-audio-monitor", SideEffect::SetAudioStream(true));
+            } else if tab == Tab::Studio {
+                for &preset in phonecam_media::LutPreset::all() {
+                    check(
+                        &format!("lut-{}", preset.display_name()),
+                        SideEffect::SetLutFilter(preset),
+                    );
+                }
+                check("lut-studio-vignette", SideEffect::SetVignette(true));
+            } else if tab == Tab::Setup {
+                check("appearance", SideEffect::ToggleAppearance);
+                check("toggle-panel", SideEffect::ToggleSidebar);
+            }
+            println!("{key} -> {actual:?}, activation -> {target:?}");
+        }
+        println!(
+            "PASS: tab shortcuts, keyboard activation, audio routing, voice, LUTs and toolbar"
+        );
+        cx.update(|cx| cx.quit()).unwrap();
+    })
+    .detach();
 }

@@ -193,6 +193,16 @@ impl AppView {
         self.tab = tab;
     }
 
+    /// Move keyboard focus to a rendered control by its stable accessibility ID.
+    pub fn focus_control(&self, id: &str, window: &mut gpui::Window) -> bool {
+        if let Some(handle) = self.focus_handles.get(id) {
+            window.focus(handle);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Cycles focus inside the topmost modal, if one is open.
     ///
     /// Returns `true` when a modal owns the Tab key, so the caller must not
