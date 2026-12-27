@@ -40,14 +40,17 @@ async function run(browser, file, width) {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),file+' overflow '+width);
   await page.locator('img').evaluateAll(images => Promise.all(images.map(el => {el.loading="eager";return el.decode();})));
   await audit(page,file+' '+width);
-  if(width < 400){
-    const region=page.locator(file==='index.html'?'.table-wrap':'#getting-started pre');
-    await region.focus();
-    if(await region.evaluate(el => el.scrollWidth>el.clientWidth)){
-    await region.press('ArrowRight');
-    await page.waitForFunction(sel=>document.querySelector(sel).scrollLeft>0,file==='index.html'?'.table-wrap':'#getting-started pre',{timeout:1500});
+  async function checkScrollableRegions() {
+    for (const region of await page.locator('.table-wrap, pre').all()) {
+      if (!await region.evaluate(el => el.scrollWidth > el.clientWidth)) continue;
+      assert.equal(await region.getAttribute('tabindex'), '0');
+      assert(await region.getAttribute('aria-label'));
+      await region.focus();
+      await region.press('ArrowRight');
+      await page.waitForFunction(el => el.scrollLeft > 0, await region.elementHandle(), {timeout:1500});
+    }
   }
-  }
+  await checkScrollableRegions();
   const mobile = id('mobile-menu-toggle');
   if (await mobile.isVisible()) {
     await mobile.press('Enter');
@@ -118,6 +121,7 @@ async function run(browser, file, width) {
   await page.emulateMedia({forcedColors:'active'});
   await page.addStyleTag({content:'html {font-size:200% !important}'});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),file+' scaled overflow '+width);
+  await checkScrollableRegions();
   await audit(page,file+' forced colors and 200% root font '+width);
   assert.deepEqual(errors,[]);
   await page.close();
