@@ -1535,6 +1535,40 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn publisher_exclusion_across_processes() {
+        const KEY: &str = "CAMWISP_FRAMEBUS_TEST_PARENT";
+        let parent = std::env::var(KEY).ok().map(|v| v.parse::<u32>().unwrap());
+        let id = parent.unwrap_or_else(std::process::id);
+        let path = std::env::temp_dir().join(format!("camwisp-lock-{id}.shm"));
+        let name = path.to_str().unwrap();
+        if parent.is_some() {
+            let result = FrameWriter::open_at(name, 128, 96);
+            assert!(
+                matches!(result,Err(WriterError::Open(reason)) if reason.contains("Another session"))
+            );
+            println!("writer contention observed");
+            return;
+        }
+        let writer = FrameWriter::open_at(name, 64, 48).unwrap();
+        let reader = crate::FrameReader::open(name).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["publisher_exclusion_across_processes", "--nocapture"])
+            .env(KEY, id.to_string())
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("writer contention observed"));
+        assert_eq!(reader.header_snapshot().width, 64);
+        drop(writer);
+        let replacement = FrameWriter::open_at(name, 128, 96).unwrap();
+        assert_eq!(reader.header_snapshot().width, 128);
+        drop(replacement);
+        drop(reader);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn publish_with_matches_publish_and_tracks_luma() {
         let dir = std::env::temp_dir();
         let unique = format!(
