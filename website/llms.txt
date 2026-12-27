@@ -5,12 +5,12 @@
 ## Setup and compatibility
 
 - [Setup guide](https://primahagantha.github.io/camwisp/docs.html) covers pairing and Windows virtual camera setup.
-- [Compatibility data](https://primahagantha.github.io/camwisp/compatibility.json) describes CamWisp 1.7.0. Gesture controls and background replacement are experimental.
+- [Compatibility data](https://primahagantha.github.io/camwisp/compatibility.json) describes CamWisp 1.8.0. Gesture controls and background replacement are experimental.
 - [Published releases](https://github.com/primahagantha/camwisp/releases/latest) identify available binaries and checksums. Use the Windows installer and universal Android APK from the same release.
 - [Source and license](https://github.com/primahagantha/camwisp) includes build instructions and known limitations.
 
 Use the release notes for version-specific claims. Linux support is experimental. There is no iOS or macOS client. Microphone routing on Windows requires a separate virtual audio cable.
 
-## Source preview · 1.8.0
+## CamWisp 1.8.0 Performance
 
-[Audio and performance preview](https://primahagantha.github.io/camwisp/#performance) is available in source only. The Audio tab selects phone audio or the default Windows communications microphone. Windows echo cancellation applies to the PC input. Hardware H.264 decoding is opt-in. These features are absent from the 1.7.0 installer.
+[Microphone setup](https://primahagantha.github.io/camwisp/docs.html#audio-input) covers Android audio and the Windows communications microphone. Echo cancellation is optional for PC input. Hardware H.264 decoding is opt-in. [Test results](https://github.com/primahagantha/camwisp/blob/v1.8.0/docs/performance-1.8.md) include device limitations.

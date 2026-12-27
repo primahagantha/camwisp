@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.8.0] — Performance
 
+- Confirm USB requests on Android and retry an open tunnel from Windows. A repeated Start command keeps a healthy camera session open.
+- Show the local picture even when virtual camera output is unavailable. Fit the full frame by default and move rotate, mirror and full screen controls below it.
+- Bound the desktop receive buffer pool and skip stale effects work when video falls behind. A brief pause at startup is still possible.
+- Use the full landscape selfie model input for portrait masks. Check edges before a call. Gesture recognition and optical focus still need device-specific testing.
+
 - Avoid redundant Android preview buffer sizing and transforms during recomposition. The change does not address all camera or lighting flicker.
 - Improve Studio 16 hold timing near the frame edges and delay fist commands at startup. The experimental XY checkpoint stays out of distributed builds.
 - Validate keyboard activation, forced colors, enlarged text and Android tab navigation. Manual accessibility checks remain open.

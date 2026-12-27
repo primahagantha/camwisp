@@ -32,8 +32,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=1.7.0" />
-  <script src="app.js?v=1.7.0" defer></script>
+  <link rel="stylesheet" href="styles.css?v=1.8.0" />
+  <script src="app.js?v=1.8.0" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -55,7 +55,7 @@
 
       <div class="header-actions">
         <a href="index.html#download" class="version-badge">
-          <span class="mono" id="nav-version-text">v1.7.0</span>
+          <span class="mono" id="nav-version-text">v1.8.0</span>
         </a>
         <a class="btn btn-secondary btn-sm" href="https://github.com/primahagantha/camwisp" target="_blank" rel="noopener noreferrer">
           GitHub
@@ -113,7 +113,7 @@
       <details lang="id">
         <summary>Panduan singkat dalam Bahasa Indonesia</summary>
         <p>Gunakan Android 10 atau lebih baru dengan TLS 1.3. Pasang aplikasi Windows dan APK dari rilis resmi yang sama.</p>
-        <p>Wi-Fi: pindai QR pada PC di jaringan yang sama, cocokkan kode, lalu setujui di PC. USB: gunakan kabel data, aktifkan USB debugging dan izinkan hanya PC sendiri. Jika tanda tangan APK berbeda, hentikan pembaruan agar data tetap aman.</p>
+        <p>Wi-Fi: pindai QR pada PC di jaringan yang sama, cocokkan kode, lalu setujui di PC. USB: gunakan kabel data, aktifkan USB debugging dan izinkan hanya PC sendiri. Pilih Connect via USB di komputer dan ketuk Hubungkan di HP. Jika tertulis Preview only, aktifkan kamera virtual di Output. Jika tanda tangan APK berbeda, hentikan pembaruan agar data tetap aman.</p>
         <p>Pilih CamWisp Camera di aplikasi rapat. Gerakkan tangan dan pastikan gambar di aplikasi rapat ikut bergerak.</p>
       </details>
       <section class="docs-section" id="getting-started">
@@ -138,12 +138,12 @@
 
         <h3>Verify Downloads (SHA-256)</h3>
         <p>Windows releases are currently unsigned on GitHub Releases. Verify integrity against <code>SHA256SUMS.txt</code> from the release page:</p>
-        <pre tabindex="0" role="region" aria-label="Verify download checksums"><code>Get-FileHash .\CamWisp-Setup-1.7.0.exe -Algorithm SHA256
-Get-FileHash .\CamWisp-v1.7.0-windows-x64.zip -Algorithm SHA256</code></pre>
+        <pre tabindex="0" role="region" aria-label="Verify download checksums"><code>Get-FileHash .\CamWisp-Setup-1.8.0.exe -Algorithm SHA256
+Get-FileHash .\CamWisp-v1.8.0-windows-x64.zip -Algorithm SHA256</code></pre>
 
         <h3>3. Connect &amp; Go Live</h3>
         <ul>
-          <li><strong>USB</strong>: Connect a data cable, enable USB debugging, unlock your phone and authorize this PC. CamWisp automatically bridges <code>adb reverse tcp:48721 tcp:48721</code>.</li>
+          <li><strong>USB</strong>: Connect a data cable, enable USB debugging, unlock your phone and authorize this PC. Choose <strong>Connect via USB</strong> on the desktop and confirm on your phone. If the prompt does not appear, update both apps and choose <strong>Retry USB</strong>. A tunnel only forwards the connection. Select <strong>Start Streaming</strong> once. If you see <strong>Preview only</strong>, enable the virtual camera under Output before joining a call.</li>
           <li><strong>Wi-Fi</strong>: Keep PC and phone on the same LAN and scan the desktop QR code from the Android app. Verify the request code and approve it on the desktop.</li>
           <li>Select <strong>CamWisp Camera</strong> in OBS Studio, Zoom, Discord, Microsoft Teams, or Google Meet. Move your hand and check the receiving preview.</li>
         </ul>
@@ -151,8 +151,11 @@ Get-FileHash .\CamWisp-v1.7.0-windows-x64.zip -Algorithm SHA256</code></pre>
 
       <section class="docs-section" id="features-guide">
         <h2>Features &amp; Studio Controls</h2>
+        <h3 id="audio-input">Choose a microphone</h3>
+        <p>Press <kbd>Ctrl+5</kbd> for Audio. Choose Phone or PC microphone. On Windows, select your communications input in Sound settings. Choose echo cancellation before starting the PC microphone. Use Meter only to check the level without playback. Route processed sound through a virtual audio cable for calls.</p>
         <h3 id="vision-controls">Present from a fixed camera</h3>
-        <p>In CamWisp 1.7.0, leave Face Tracking off and enable <strong>Focus on person</strong>. On supported phones, a stable face sets the focus area. Turn on <strong>Meter face exposure</strong> if your face looks dark. Manual focus pauses both controls. On a fixed-focus lens, move the phone farther away.</p>
+        <p>Leave Face Tracking off and enable <strong>Focus on person</strong>. On supported phones, a stable face sets the focus area. Turn on <strong>Meter face exposure</strong> if your face looks dark. Manual focus pauses both controls. On a fixed-focus lens, move the phone farther away.</p>
+        <p>Open Studio with <kbd>Ctrl+6</kbd>. Rotate the output until your face is upright. Try one effect at a time if the privacy cover appears. Gesture commands, autofocus and background edges depend on lighting, lens support and available processing time.</p>
         <p>For a group, enable Face Tracking and Multi-Face. The crop can include everyone. The local face model selects one person for focus. Without that model, automatic group metering is unavailable.</p>
         <h3>Practice a gesture</h3>
         <p>Hold an open palm, V sign or shaka away from your face. V switches zoom and shaka restores the wider view. An open palm locks or unlocks Face Tracking. Lower your hand between commands.</p>

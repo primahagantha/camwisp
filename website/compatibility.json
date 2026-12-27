@@ -3,7 +3,7 @@
   "product": "CamWisp",
   "previousName": "PhoneCam",
   "channel": "stable",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "windowsExecutable": "camwisp.exe",
   "cameraName": "CamWisp Camera",
   "experimentalControls": {
@@ -36,7 +36,7 @@
   ],
   "limitations": [
     "Camera modes depend on handset, encoder, CPU and receiving app. No guaranteed frame rate or latency.",
-    "No built-in virtual microphone. Use separate routing for phone audio.",
+    "No built-in virtual microphone. Use a virtual cable for processed phone or PC microphone audio.",
     "No iOS or macOS support. Linux is experimental.",
     "Background replacement and gestures are experimental. Do not rely on masking for confidentiality.",
     "Released versions may have older names and pairing steps."

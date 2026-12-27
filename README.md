@@ -10,7 +10,7 @@ Mount your phone once. Change focus, switch lenses and frame your shot from the 
 
 [Get both apps](https://github.com/primahagantha/camwisp/releases/latest) · [Setup and recovery](https://primahagantha.github.io/camwisp/docs.html) · [Build from source](#building-from-source)
 
-**1.7.0** · Formerly PhoneCam. See the [changes and known limits](CHANGELOG.md).
+**1.8.0** · Formerly PhoneCam. See the [changes and known limits](CHANGELOG.md).
 
 <p align="center">
   <a href="assets/camwisp-desktop.png"><img src="assets/camwisp-desktop.png" width="66%" alt="CamWisp Windows camera settings and pairing controls"></a>
@@ -22,8 +22,8 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 ## First call
 
 1. Install the Windows x64 desktop app and register the virtual camera. Install the companion APK on Android 10 or later. TLS 1.3 is required.
-2. On Wi-Fi, scan the desktop QR and approve the matching code on your PC. For USB, use a data cable, enable USB debugging and authorize only your own computer.
-3. Select **CamWisp Camera** in the receiving app. Move your hand and verify that the picture changes there.
+2. On Wi-Fi, scan the desktop QR and approve the matching code on your PC. For USB, use a data cable, enable USB debugging and authorize only your own computer. Choose **Connect via USB**, then tap **Connect** on the phone. If the prompt is missing, update both apps and choose **Retry USB**.
+3. Select **Start Streaming** once. If the desktop says **Preview only**, enable the virtual camera under **Output**. Select **CamWisp Camera** in the receiving app. Move your hand and verify that the picture changes there.
 
 Start at 720p30. Higher frame rates depend on the encoder, Windows camera backend and receiving app. For phone audio in a call use a separate route such as VB-Cable. Linux support, hand gestures, face tracking and background replacement are experimental.
 
@@ -40,15 +40,15 @@ Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** retu
 
  CamWisp requests NV12 first, then YUY2. MJPEG webcams need a Windows Media Foundation decoder that can supply one of these formats. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
 
-### Performance preview (1.8.0 source only)
+### New in 1.8.0 · Performance
 
 **Use your phone for video and your PC microphone for audio.** Open **Audio** (Ctrl+5), choose Phone or PC microphone and check the level before your call. On Windows, try echo cancellation for the PC mic. Select a voice preset or adjust noise reduction, room tails, bass, presence and gain. Processed audio still requires a virtual cable for calling apps.
 
 [![Audio tab with PC microphone, five presets and a level meter](assets/camwisp-audio-preview.png)](assets/camwisp-audio-preview.png)
 
-**Studio** (Ctrl+6) groups color and vision controls. The preview also includes optional D3D11 H.264 decoding, parallel LUT processing and an updated speech detector. [Setup, benchmarks and test limits](docs/performance-1.8.md).
+**Studio** (Ctrl+6) groups color and vision controls. CamWisp also includes optional D3D11 H.264 decoding, parallel LUT processing and an updated speech detector. [Setup, benchmarks and test limits](docs/performance-1.8.md).
 
-### Vision Studio 1.7.0 (experimental)
+### Vision Studio (experimental)
 
 Select **Studio 16** in the hand gesture controls. It keeps the ten poses below and adds six commands with the local hand landmark models. Start moving before the static pose triggers, then hold the end position for confirmation. Move at least 14% of the source width or height. Directions use the unmirrored source. Lower both hands out of view between commands.
 
@@ -64,7 +64,7 @@ Presenter tracking uses position and overlap. After about 1.1 seconds without a 
 
 ### Studio 10 gesture guide
 
-Turn on **Hand gestures** to use the default Studio 10 set. Hold a pose beside your face for half a second, then lower your hand. The illustrated guide shows each finger position. On Windows webcam input, the source app controls optical zoom and focus.
+Turn on **Hand gestures** to use the default Studio 10 set. Hold a pose beside your face for at least half a second, then lower your hand. In Studio 16 allow a full second on startup. A palm near the frame edge needs an additional 200 ms. The illustrated guide shows each finger position. On Windows webcam input, the source app controls optical zoom and focus.
 
 | Pose | Action |
 | --- | --- |

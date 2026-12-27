@@ -85,4 +85,10 @@ Unlock Android and select Connect via USB on the desktop. Confirm the request on
 
 An isolated Android 15 test app and instrumented desktop received video over USB and LAN. With virtual camera output disabled, one manual USB start at 1920×1080 with 270° rotation delivered over 800 portrait preview frames. This test did not send video to a calling app. A separate 720p USB pass cycled through six LUT settings and 18 AR settings. No hand command fired. The privacy cover remained active during background processing. Switching presets does not establish tracking accuracy, lens focus, or cutout quality.
 
+### Rotation timing
+
+On one Android 15 phone over USB, a local GPUI harness requested eight right-angle changes at 1080p30, one every 45 preview frames. The elapsed time from queuing the rotation to receiving a frame with the new dimensions ranged from 25 to 45 ms in one run. The median preview interval was 38 ms and p95 was 53 ms. A 322 ms pause occurred near startup. The queue did not enter catch-up in that run. These numbers exclude display scan-out and camera capture latency. They do not establish a glass-to-glass latency or a speedup.
+
+### Portrait masks
+
 The subsequent portrait segmentation change uses the full 256 × 144 input of the landscape selfie model. In a local replay of the same six-second clip, 155 of 155 mask samples passed the basic foreground/background and age checks compared with 4 of 155 before the change, gestures off. The test repeats frames. It measures mask availability on one scene, not accuracy or privacy. Check edges and the background before joining a call.
