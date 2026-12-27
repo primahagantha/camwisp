@@ -311,7 +311,7 @@ mod tests {
             let sample = unsafe {
                 let sample = MFCreateSample()?;
                 let buffer = MFCreate2DMediaBuffer(34, 16, MFVideoFormat_YUY2.data1, false)?;
-                for (i, pair) in bytes.chunks_exact_mut(4).enumerate() {
+                for (i, pair) in bytes.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     pair.copy_from_slice(&[(i / 17) as u8, 20, 200, 180]);
                 }
                 buffer.cast::<IMF2DBuffer>()?.ContiguousCopyFrom(&bytes)?;
@@ -324,7 +324,7 @@ mod tests {
             unpack_yuy2(&bytes, &mut output, 34, 16)?;
             let mut chroma = [0; 272];
             let p = planes(&output, &mut chroma, 34, 16)?;
-            for (i, row) in p.y.chunks_exact(34).enumerate() {
+            for (i, row) in p.y.as_chunks::<34>().0.iter().enumerate() {
                 assert_eq!(row[..2], [i as u8, 200]);
             }
             assert_eq!(p.u, &[20; 136]);
