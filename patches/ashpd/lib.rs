@@ -67,7 +67,7 @@ pub mod desktop {
         }
         impl SaveFileRequest {
             pub fn current_folder(self, path: impl AsRef<Path>) -> Result<Self, Error> {
-                self.0.current_folder::<_>(Some(path)).map(Self)
+                self.0.current_folder::<&Path>(Some(path.as_ref())).map(Self)
             }
             pub fn current_name(self, name: &str) -> Self {
                 Self(self.0.current_name(name))
