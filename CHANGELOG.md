@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.7.0] — Vision Studio (unreleased)
+
+- Try Studio 16 for two V swipe directions, pinch drag, two-palm group framing, presenter selection and Android point-to-focus. Studio 10 remains the default set with recognition off until enabled.
+- Follow a selected presenter through short interruptions. Hide accessories and suspend face metering on held detections.
+- Smooth mask resampling for blur and replacement. Add a monocle, headphones, ribbon, horns, pixel shades and tiara with adjustable opacity.
+- Real camera autofocus, live motion accuracy, overlap between presenters and hair detail still need device testing. Release gate closed.
+
 ## [1.6.7] — Local candidate
 
 - Choose Android, a compatible Windows webcam or NVIDIA Broadcast in one desktop window. Pause output independently, hide the panel with Ctrl+B and toggle full-screen video with F11 or Esc.

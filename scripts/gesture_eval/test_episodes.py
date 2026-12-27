@@ -8,6 +8,15 @@ def observation(n, pose, events, duration=1000, backend="landmarks"):
 
 
 class Episodes(unittest.TestCase):
+    def test_motion_requires_studio_sixteen_and_landmarks(self):
+        row = dict(observation(1, "object_focus", "object_focus@520"), mode="studio_sixteen")
+        result = evaluate([row])["landmarks/studio_sixteen/default"]
+        self.assertEqual(len(result["untested_poses"]), 15)
+        self.assertEqual(result["recall_per_pose"]["object_focus"], 1)
+        for change in ({"backend": "silhouette"}, {"mode": "studio_ten"}):
+            with self.assertRaises(ValueError):
+                evaluate([dict(row, **change)])
+
     def test_studio_ten_distinguishes_missed_and_unobserved_poses(self):
         rows = [dict(observation(i, pose, pose + "@610"), mode="studio_ten")
                 for i, pose in enumerate(("fist", "three", "horns", "love"))]

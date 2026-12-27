@@ -27,7 +27,7 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 Start at 720p30. Higher frame rates depend on the encoder, Windows camera backend and receiving app. For phone audio in a call use a separate route such as VB-Cable. Linux support, hand gestures, face tracking and background replacement are experimental.
 
-### Windows webcam input (1.6.7 candidate)
+### Windows webcam input (development build)
 
 Open the Windows desktop app and choose **Start camera** beside a webcam or a virtual camera such as NVIDIA Broadcast. Select **CamWisp Camera** in the receiving app. **Stop camera** returns to the input list. To use Android, choose **Connect phone**. When switching from Android, disconnect the phone and select **Switch input**. Windows inputs are video-only and require a compatible Media Foundation source.
 
@@ -35,7 +35,21 @@ Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** retu
 
 This experimental mode is absent from the 1.6.6 installer. CamWisp requests NV12 first, then YUY2. MJPEG webcams need a Windows Media Foundation decoder that can supply one of these formats. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
 
-### Studio 10 gesture guide (1.6.7 candidate)
+### Vision Studio 1.7.0 (experimental development build)
+
+Select **Studio 16** in the hand gesture controls. It keeps the ten poses below and adds six commands with the local hand landmark models. Start moving before the static pose triggers, then hold the end position for confirmation. Move at least 14% of the source width or height. Directions use the unmirrored source. Lower both hands out of view between commands.
+
+| Action | Gesture |
+| --- | --- |
+| Wider / closer | Swipe a V left / right for the previous / next zoom level. |
+| Adjust zoom | Slide an OK pinch up or down. Distance sets the size of one adjustment. |
+| Group framing | Hold both palms open and apart with face tracking on. |
+| Follow a presenter | With face tracking and YuNet, raise four fingers with the thumb folded next to one face. Similar distances cancel selection. |
+| Object focus | Enable Android person focus in Auto. Point horizontally just short of the object. CamWisp requests a focus region beyond the tip for three seconds, then returns to face metering. |
+
+Presenter tracking uses position and overlap. After about 1.1 seconds without a match, automatic selection resumes. The camera decides whether it can focus at the requested point. A Windows webcam uses its driver for focus.
+
+### Studio 10 gesture guide
 
 Turn on **Hand gestures** to use the default Studio 10 set. Hold a pose beside your face for half a second, then lower your hand. The illustrated guide shows each finger position. On Windows webcam input, the source app controls optical zoom and focus.
 

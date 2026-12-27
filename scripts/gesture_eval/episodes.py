@@ -9,7 +9,8 @@ from pathlib import Path
 CORE = ("open_palm", "peace_v", "shaka_call")
 ALL = CORE + ("index_point", "pinch_ok", "thumbs_up")
 STUDIO = ALL + ("fist", "three", "horns", "love")
-MODES = {"core_three": CORE, "all_six": ALL, "studio_ten": STUDIO}
+VISION = STUDIO + ("wider", "closer", "pinch_drag", "group", "presenter", "object_focus")
+MODES = {"core_three": CORE, "all_six": ALL, "studio_ten": STUDIO, "studio_sixteen": VISION}
 FIELDS = "backend mode profile episode expected duration_ms events".split()
 
 
@@ -58,7 +59,7 @@ def summarize(rows, supported):
 
 
 def supported_poses(backend, mode):
-    if mode == "studio_ten" and backend == "silhouette":
+    if mode in ("studio_ten", "studio_sixteen") and backend == "silhouette":
         return ALL
     return MODES[mode]
 
