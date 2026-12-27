@@ -1309,7 +1309,7 @@ pub struct GestureDetector {
     release_ms: u32,
     challenger: HandGesture,
     challenger_frames: u8,
-    hand_owner: Option<usize>,
+    hand_owner: Option<(usize, f32, f32)>,
     next_event_id: u64,
     prototypes: GesturePrototypeBank,
 }
@@ -1573,6 +1573,14 @@ impl GestureDetector {
         for (index, hand) in hands.iter().enumerate() {
             // Guard all gestures when the hand overlaps the face/mouth/chin exclusion zone
             // (prevents chin-rest, glasses-adjust, and drinking false triggers).
+            let [cx, cy] = hand.lm_img_norm[9];
+            if !(0.75..=1.).contains(&hand.confidence)
+                || !(0.0..=1.).contains(&cx)
+                || !(0.0..=1.).contains(&cy)
+            {
+                any_ambiguous = true;
+                continue;
+            }
             if is_near_face_or_mouth(hand, face, face_landmarks) {
                 continue;
             }
@@ -1620,10 +1628,14 @@ impl GestureDetector {
         }
 
         if let Some(index) = owner {
-            if self.hand_owner != owner {
+            // The detector can reuse slot zero for another person's hand.
+            // Do not transfer accumulated hold time across a spatial cut.
+            if !self.hand_owner.is_some_and(|(slot, x, y)| {
+                slot == index && (x - best_cx).hypot(y - best_cy) <= 0.20
+            }) {
                 self.interrupt_hold();
             }
-            self.hand_owner = Some(index);
+            self.hand_owner = Some((index, best_cx, best_cy));
         }
         let min_conf = match self.mode {
             GestureMode::CoreThree => KP_SCORE_THRESHOLD_CORE_THREE,
@@ -1770,7 +1782,7 @@ impl GestureDetector {
             GesturePhase::WaitingForRelease => {
                 self.held_ms = 0;
                 self.dropout_grace_ms = 0;
-                if best_gesture == HandGesture::None || best_conf < min_conf {
+                if !any_ambiguous && (best_gesture == HandGesture::None || best_conf < min_conf) {
                     self.release_ms = self.release_ms.saturating_add(hold_dt_ms);
                     if self.release_ms >= RELEASE_HOLD_MS {
                         self.phase = GesturePhase::Idle;
@@ -4754,6 +4766,36 @@ mod tests {
             assert_eq!(extra_pose(&h, &feats), None);
         }
     }
+    #[test]
+    fn same_slot_cannot_transfer_hold_or_rearm_on_uncertain_landmarks() {
+        let mut det = GestureDetector::with_mode(GestureMode::StudioTen);
+        let mut h =
+            make_test_hand_keypoints(true, true, true, true, true, false, false, [0.25, 0.42]);
+        for n in 0..30 {
+            h.lm_img_norm[9][0] = if (n / 3) % 2 == 0 { 0.2 } else { 0.8 };
+            assert!(
+                !det.detect_from_keypoints_dt(&[h], None, None, 100)
+                    .triggered
+            );
+        }
+        let mut count = 0;
+        for _ in 0..8 {
+            count += det
+                .detect_from_keypoints_dt(&[h], None, None, 100)
+                .triggered as u8;
+        }
+        assert_eq!(count, 1);
+        for c in [0.1, f32::NAN, 0.96] {
+            h.confidence = c;
+            for _ in 0..22 {
+                assert!(
+                    !det.detect_from_keypoints_dt(&[h], None, None, 100)
+                        .triggered
+                );
+            }
+        }
+    }
+
     #[test]
     fn conflicting_hands_cancel_partial_hold_regardless_of_order() {
         let palm =

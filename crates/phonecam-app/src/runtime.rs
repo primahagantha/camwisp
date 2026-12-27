@@ -389,6 +389,7 @@ pub struct PublishScratch {
     pub last_published_candidate: Option<&'static str>,
     /// Timestamp (`now_us()`) of the last remote `SetFocusRegion` sent to the phone.
     pub last_af_sent_us: i64,
+    af_confirmations: u8,
     af_candidate_at_us: i64,
     af_candidate: Option<phonecam_media::FaceRect>,
     af_exposure: bool,
@@ -426,12 +427,12 @@ impl PublishScratch {
         if !enabled || !observed {
             return None;
         }
-        let threshold = if self.last_af_rect.is_some() {
-            0.52
-        } else {
-            0.65
-        };
         let Some(f) = face.filter(|f| {
+            // Hysteresis belongs to the active subject, not every face in the frame.
+            let tracking = self
+                .last_af_rect
+                .is_some_and(|(x, y, _, _)| (x - f.center_x).hypot(y - f.center_y) < 0.12);
+            let threshold = if tracking { 0.52 } else { 0.65 };
             (threshold..=1.).contains(&f.confidence)
                 && (0.04..=1.).contains(&f.width)
                 && (0.04..=1.).contains(&f.height)
@@ -450,6 +451,15 @@ impl PublishScratch {
                     && (0.6..=1.67).contains(&(p.width / f.width))
                     && (0.6..=1.67).contains(&(p.height / f.height))
             })
+        {
+            self.af_confirmations = 1;
+            return None;
+        }
+        self.af_confirmations = self.af_confirmations.saturating_add(1);
+        if self.af_confirmations < 3
+            && self
+                .last_af_rect
+                .is_some_and(|(x, y, _, _)| (x - f.center_x).hypot(y - f.center_y) >= 0.20)
         {
             return None;
         }
@@ -479,6 +489,30 @@ impl PublishScratch {
             auto_ae: ae,
         })
     }
+}
+
+#[test]
+fn person_metering_requires_stronger_evidence_to_switch_subjects() {
+    let mut s = PublishScratch::default();
+    let mut observe = |t, x, c| {
+        s.meter_subject(
+            t,
+            true,
+            true,
+            Some(phonecam_media::FaceRect::new(x, 0.4, 0.2, 0.2, c)),
+            true,
+        )
+    };
+    assert!(observe(1_000_000, 0.2, 0.9).is_none());
+    assert!(observe(1_100_000, 0.2, 0.9).is_some());
+    for i in 0..4 {
+        assert!(observe(1_500_000 + i * 100_000, 0.8, 0.6).is_none());
+    }
+    assert!(observe(1_900_000, 0.8, 0.9).is_none());
+    assert!(observe(2_000_000, 0.8, 0.9).is_none());
+    assert!(
+        matches!(observe(2_100_000,0.8,0.9),Some(DesktopToPhone::SetFocusRegion{x:Some(x),..}) if x==0.8)
+    );
 }
 
 #[test]
@@ -582,6 +616,7 @@ impl Default for PublishScratch {
             af_candidate: None,
             af_exposure: false,
             last_af_seen_us: 0,
+            af_confirmations: 0,
             af_candidate_at_us: 0,
             last_af_rect: None,
         }
@@ -2913,6 +2948,8 @@ impl Runtime {
             } else if gesture_event.gesture == phonecam_media::HandGesture::Horns {
                 self.state.lock().settings.focus_distance = None;
                 scratch.last_af_rect = None;
+                scratch.af_candidate = None;
+                scratch.af_confirmations = 0;
                 self.queue_command(DesktopToPhone::SetFocus { distance: None });
                 self.person_focus
                     .store(self.state.lock().settings.person_focus, Ordering::Release);
