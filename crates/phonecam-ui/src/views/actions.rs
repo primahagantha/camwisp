@@ -13,6 +13,8 @@ gpui::actions!(
         SelectTabCapture,
         SelectTabPublish,
         SelectTabDiagnostics,
+        SelectTabAudio,
+        SelectTabStudio,
         SelectTabStream,
         SelectTabVideo,
         TabNext,
@@ -42,10 +44,14 @@ pub fn default_keybindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-2", SelectTabCapture, None),
         KeyBinding::new("ctrl-3", SelectTabPublish, None),
         KeyBinding::new("ctrl-4", SelectTabDiagnostics, None),
+        KeyBinding::new("ctrl-5", SelectTabAudio, None),
+        KeyBinding::new("ctrl-6", SelectTabStudio, None),
         KeyBinding::new("cmd-1", SelectTabSetup, None),
         KeyBinding::new("cmd-2", SelectTabCapture, None),
         KeyBinding::new("cmd-3", SelectTabPublish, None),
         KeyBinding::new("cmd-4", SelectTabDiagnostics, None),
+        KeyBinding::new("cmd-5", SelectTabAudio, None),
+        KeyBinding::new("cmd-6", SelectTabStudio, None),
         KeyBinding::new("tab", TabNext, None),
         KeyBinding::new("shift-tab", TabPrev, None),
     ]
@@ -63,6 +69,27 @@ mod tests {
     #[test]
     fn default_keybindings_include_all_required_shortcuts() {
         let bindings = default_keybindings();
-        assert!(bindings.len() >= 9);
+        for prefix in ["ctrl", "cmd"] {
+            for (i, action) in [
+                "SelectTabSetup",
+                "SelectTabCapture",
+                "SelectTabPublish",
+                "SelectTabDiagnostics",
+                "SelectTabAudio",
+                "SelectTabStudio",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let expected =
+                    KeyBinding::new(&format!("{prefix}-{}", i + 1), SelectTabSetup, None);
+                let matched: Vec<_> = bindings
+                    .iter()
+                    .filter(|b| b.keystrokes() == expected.keystrokes())
+                    .collect();
+                assert_eq!(matched.len(), 1);
+                assert!(matched[0].action().name().ends_with(action));
+            }
+        }
     }
 }

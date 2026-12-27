@@ -14,7 +14,7 @@ pub const RING_SLOTS: usize = 8;
 /// Byte capacity of each pre-allocated PCM slot (matches `run_audio` read buffer).
 pub const SLOT_CAPACITY_BYTES: usize = 4096;
 
-/// Target A/V skew deadband in microseconds (±25 ms). Inside this window audio
+/// Target A/V skew deadband in microseconds (Â±25 ms). Inside this window audio
 /// passes through bit-exact with no sample slip or drop.
 pub const SYNC_DEADBAND_US: i64 = 25_000;
 
@@ -50,10 +50,10 @@ pub const MAX_SYNC_OFFSET_US: i64 = 1_000_000;
 /// timestamps must come from the *same* clock domain. The per-pair sample is
 /// `video_pts_us - audio_pts_us`, smoothed with an exponential moving average
 /// (alpha = 1/8, fixed-point `i64`, no heap, no float) and clamped to
-/// ±[`MAX_SYNC_OFFSET_US`].
+/// Â±[`MAX_SYNC_OFFSET_US`].
 ///
 /// Sign convention: a **positive** offset means the audio timestamps trail
-/// the video timestamps — the audio is *behind* the video (lip-sync lag).
+/// the video timestamps â€” the audio is *behind* the video (lip-sync lag).
 /// Negative means the audio is ahead of the video.
 ///
 /// Note: the phone wire format carries a 20-byte big-endian `PCMA` header with
@@ -120,14 +120,14 @@ impl SyncEstimator {
 }
 
 /// Zero-allocation jitter & drift A/V sync buffer using [`SyncEstimator`] and
-/// adaptive sample slip/drop to hold A/V skew within ±25 ms (`SYNC_DEADBAND_US`).
+/// adaptive sample slip/drop to hold A/V skew within Â±25 ms (`SYNC_DEADBAND_US`).
 ///
 /// Pre-allocates its output scratch buffer once at construction so steady-state
 /// audio processing performs zero heap allocations.
 pub struct AvSyncBuffer {
     estimator: SyncEstimator,
     sample_rate: u32,
-    sample_us: i64,
+    remainder: i64,
     compensation_us: i64,
     sample_counter: usize,
     last_sample: i16,
@@ -144,11 +144,11 @@ impl AvSyncBuffer {
         Self {
             estimator: SyncEstimator::new(),
             sample_rate: rate,
-            sample_us: (1_000_000_i64 / i64::from(rate)).max(1),
+            remainder: 0,
             compensation_us: 0,
             sample_counter: 0,
             last_sample: 0,
-            scratch: Vec::with_capacity(SLOT_CAPACITY_BYTES * 2),
+            scratch: Vec::with_capacity(phonecam_protocol::MAX_AUDIO_PAYLOAD * 2),
         }
     }
 
@@ -160,13 +160,14 @@ impl AvSyncBuffer {
         };
         if rate != self.sample_rate {
             self.sample_rate = rate;
-            self.sample_us = (1_000_000_i64 / i64::from(rate)).max(1);
+            self.reset();
         }
     }
 
     pub fn reset(&mut self) {
         self.estimator.reset();
         self.compensation_us = 0;
+        self.remainder = 0;
         self.sample_counter = 0;
         self.last_sample = 0;
         self.scratch.clear();
@@ -175,6 +176,15 @@ impl AvSyncBuffer {
     /// Current smoothed A/V offset in milliseconds (positive = audio behind video).
     pub fn offset_ms(&self) -> Option<i32> {
         self.estimator.offset_ms()
+    }
+
+    // Carry fractional microseconds across packets (48 kHz = 20 + 5/6 us).
+    fn compensate(&mut self, samples: i64) {
+        let rate = i64::from(self.sample_rate);
+        let total = self.remainder + samples * 1_000_000;
+        self.remainder = total % rate;
+        self.compensation_us =
+            (self.compensation_us + total / rate).clamp(-MAX_COMPENSATION_US, MAX_COMPENSATION_US);
     }
 
     /// Processes an incoming 16-bit LE mono PCM packet aligned against `video_pts_us`
@@ -188,7 +198,7 @@ impl AvSyncBuffer {
         video_pts_us: Option<i64>,
         audio_pts_us: Option<i64>,
         discontinuity: bool,
-    ) -> (&[u8], Option<i32>) {
+    ) -> (&mut [u8], Option<i32>) {
         if discontinuity {
             self.reset();
         }
@@ -196,12 +206,12 @@ impl AvSyncBuffer {
         self.scratch.clear();
         let aligned_len = pcm.len() & !1;
         if aligned_len == 0 {
-            return (&self.scratch, self.estimator.offset_ms());
+            return (&mut self.scratch, self.estimator.offset_ms());
         }
 
         let Some((v_pts, a_pts)) = video_pts_us.zip(audio_pts_us) else {
             self.scratch.extend_from_slice(&pcm[..aligned_len]);
-            return (&self.scratch, self.estimator.offset_ms());
+            return (&mut self.scratch, self.estimator.offset_ms());
         };
 
         let effective_audio_pts = a_pts.saturating_add(self.compensation_us);
@@ -209,11 +219,11 @@ impl AvSyncBuffer {
         let skew_us = i64::from(offset_ms) * 1000;
 
         if skew_us.abs() <= SYNC_DEADBAND_US {
-            // Inside ±25 ms deadband: bit-exact passthrough.
+            // Inside Â±25 ms deadband: bit-exact passthrough.
             let last_idx = aligned_len - 2;
             self.last_sample = i16::from_le_bytes([pcm[last_idx], pcm[last_idx + 1]]);
             self.scratch.extend_from_slice(&pcm[..aligned_len]);
-            return (&self.scratch, Some(offset_ms));
+            return (&mut self.scratch, Some(offset_ms));
         }
 
         if skew_us > HARD_DROP_THRESHOLD_US {
@@ -221,10 +231,7 @@ impl AvSyncBuffer {
             let sample_count = aligned_len / 2;
             let drop_samples = (sample_count / 2).max(1);
             let keep_start = drop_samples * 2;
-            self.compensation_us = self
-                .compensation_us
-                .saturating_add((drop_samples as i64) * self.sample_us)
-                .clamp(-MAX_COMPENSATION_US, MAX_COMPENSATION_US);
+            self.compensate(drop_samples as i64);
             self.scratch
                 .extend_from_slice(&pcm[keep_start..aligned_len]);
             if self.scratch.len() >= 2 {
@@ -232,7 +239,7 @@ impl AvSyncBuffer {
                 self.last_sample =
                     i16::from_le_bytes([self.scratch[last_idx], self.scratch[last_idx + 1]]);
             }
-            return (&self.scratch, Some(offset_ms));
+            return (&mut self.scratch, Some(offset_ms));
         }
 
         // Smooth adaptive sample slip/drop (1 sample per SLIP_STRIDE_SAMPLES).
@@ -243,10 +250,7 @@ impl AvSyncBuffer {
             let at_slip_point = self.sample_counter % SLIP_STRIDE_SAMPLES == 0;
 
             if drop_mode && at_slip_point {
-                self.compensation_us = self
-                    .compensation_us
-                    .saturating_add(self.sample_us)
-                    .clamp(-MAX_COMPENSATION_US, MAX_COMPENSATION_US);
+                self.compensate(1);
                 self.last_sample = sample;
                 continue;
             }
@@ -255,17 +259,14 @@ impl AvSyncBuffer {
                 // Insert linearly interpolated sample to gently slow playback without clicks.
                 let interp = ((i32::from(self.last_sample) + i32::from(sample)) / 2) as i16;
                 self.scratch.extend_from_slice(&interp.to_le_bytes());
-                self.compensation_us = self
-                    .compensation_us
-                    .saturating_sub(self.sample_us)
-                    .clamp(-MAX_COMPENSATION_US, MAX_COMPENSATION_US);
+                self.compensate(-1);
             }
 
             self.scratch.extend_from_slice(pair);
             self.last_sample = sample;
         }
 
-        (&self.scratch, Some(offset_ms))
+        (&mut self.scratch, Some(offset_ms))
     }
 }
 
@@ -644,6 +645,31 @@ pub use platform::{list_output_devices, WaveOutPlayer};
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn av_sync_max_payload_with_insertions_does_not_reallocate() {
+        let mut sync = super::AvSyncBuffer::new(48000);
+        let capacity = sync.scratch.capacity();
+        let pcm = vec![0; phonecam_protocol::MAX_AUDIO_PAYLOAD];
+        let (adjusted, _) = sync.process(&pcm, Some(100000), Some(200000), false);
+        assert!(adjusted.len() > pcm.len());
+        assert_eq!(sync.scratch.capacity(), capacity);
+    }
+    #[test]
+    fn av_sync_preserves_fractional_time_and_resets_on_rate_change() {
+        for rate in [16000, 48000] {
+            let mut sync = super::AvSyncBuffer::new(rate);
+            for _ in 0..rate / 2 {
+                sync.compensate(1);
+            }
+            assert_eq!(sync.compensation_us, 500000);
+            sync.compensate(-i64::from(rate / 2));
+            assert_eq!(sync.compensation_us, 0);
+            sync.compensate(1);
+            sync.set_sample_rate(44100);
+            assert_eq!((sync.compensation_us, sync.remainder), (0, 0));
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -781,7 +807,7 @@ mod tests {
 
     #[test]
     fn av_sync_buffer_passthrough_within_deadband_and_converges_skew() {
-        // 1. Inside ±25 ms deadband: output is bit-exact.
+        // 1. Inside Â±25 ms deadband: output is bit-exact.
         let mut buf = AvSyncBuffer::new(48_000);
         let mut pcm = Vec::with_capacity(2048);
         for i in 0..1024_i16 {
@@ -791,7 +817,7 @@ mod tests {
         assert_eq!(out, pcm.as_slice());
         assert_eq!(offset, Some(10));
 
-        // 2. Sustained +60 ms lag (audio behind video): adaptive drop brings skew within ±25 ms.
+        // 2. Sustained +60 ms lag (audio behind video): adaptive drop brings skew within Â±25 ms.
         let mut lag_buf = AvSyncBuffer::new(48_000);
         let mut v_pts = 1_060_000_i64;
         let mut a_pts = 1_000_000_i64;
@@ -805,10 +831,10 @@ mod tests {
         }
         assert!(
             last_offset.abs() <= 25,
-            "lag skew should converge within ±25 ms, got {last_offset} ms"
+            "lag skew should converge within Â±25 ms, got {last_offset} ms"
         );
 
-        // 3. Sustained -60 ms lead (audio ahead of video): adaptive slip brings skew within ±25 ms.
+        // 3. Sustained -60 ms lead (audio ahead of video): adaptive slip brings skew within Â±25 ms.
         let mut lead_buf = AvSyncBuffer::new(48_000);
         v_pts = 1_000_000;
         a_pts = 1_060_000;
@@ -821,7 +847,7 @@ mod tests {
         }
         assert!(
             last_offset.abs() <= 25,
-            "lead skew should converge within ±25 ms, got {last_offset} ms"
+            "lead skew should converge within Â±25 ms, got {last_offset} ms"
         );
 
         // 4. Discontinuity resets compensation & estimator.

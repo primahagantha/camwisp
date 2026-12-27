@@ -10,7 +10,7 @@ Mount your phone once. Change focus, switch lenses and frame your shot from the 
 
 [Get both apps](https://github.com/primahagantha/camwisp/releases/latest) · [Setup and recovery](https://primahagantha.github.io/camwisp/docs.html) · [Build from source](#building-from-source)
 
-**1.6.6** · Formerly PhoneCam. See the [changes and known limits](CHANGELOG.md).
+**1.7.0** · Formerly PhoneCam. See the [changes and known limits](CHANGELOG.md).
 
 <p align="center">
   <a href="assets/camwisp-desktop.png"><img src="assets/camwisp-desktop.png" width="66%" alt="CamWisp Windows camera settings and pairing controls"></a>
@@ -27,15 +27,19 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 Start at 720p30. Higher frame rates depend on the encoder, Windows camera backend and receiving app. For phone audio in a call use a separate route such as VB-Cable. Linux support, hand gestures, face tracking and background replacement are experimental.
 
-### Windows webcam input (development build)
+### Windows webcam input (experimental)
 
 Open the Windows desktop app and choose **Start camera** beside a webcam or a virtual camera such as NVIDIA Broadcast. Select **CamWisp Camera** in the receiving app. **Stop camera** returns to the input list. To use Android, choose **Connect phone**. When switching from Android, disconnect the phone and select **Switch input**. Windows inputs are video-only and require a compatible Media Foundation source.
 
-Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** returns to the studio. **Appearance** previews an accent color and interface font before saving. These controls are in the source build after 1.6.6.
+Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** returns to the studio. **Appearance** previews an accent color and interface font before saving.
 
-This experimental mode is absent from the 1.6.6 installer. CamWisp requests NV12 first, then YUY2. MJPEG webcams need a Windows Media Foundation decoder that can supply one of these formats. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
+ CamWisp requests NV12 first, then YUY2. MJPEG webcams need a Windows Media Foundation decoder that can supply one of these formats. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
 
-### Vision Studio 1.7.0 (experimental development build)
+### Performance preview (1.8.0 source only)
+
+Try **Audio** (Ctrl+5) for microphone routing, noise and room tail reduction, EQ and voice presets. **Studio** (Ctrl+6) groups color and vision controls. See [test results and hardware decode instructions](docs/performance-1.8.md).
+
+### Vision Studio 1.7.0 (experimental)
 
 Select **Studio 16** in the hand gesture controls. It keeps the ten poses below and adds six commands with the local hand landmark models. Start moving before the static pose triggers, then hold the end position for confirmation. Move at least 14% of the source width or height. Directions use the unmirrored source. Lower both hands out of view between commands.
 
@@ -67,7 +71,7 @@ Turn on **Hand gestures** to use the default Studio 10 set. Hold a pose beside y
 
 The last four poses require the local hand landmark models. Studio 10 reads the full incoming frame before zoom. You can signal outside the visible crop if your hand is still inside the source camera view. Lower the source camera zoom first if necessary. The pointer effect pauses commands. Existing profiles retain their chosen set.
 
-### Setup and updates in development builds
+### Setup and updates
 
 Wi-Fi and Windows cameras work without ADB. For a USB phone, select **Android USB tools** during installation or use your installed platform tools. **Check USB** starts a manual check. Automatic USB monitoring is off by default, including after upgrading from 1.6.6. Re-enable it in Setup if desired.
 

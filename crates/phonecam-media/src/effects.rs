@@ -888,6 +888,35 @@ unsafe fn apply_lut_sse2(
 ///
 /// Channel order: `[B, G, R, A]`. Alpha is preserved untouched.
 pub fn apply_lut_with_strength(bgra: &mut [u8], lut: &Lut3D, strength: f32) {
+    use rayon::prelude::*;
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    if bgra.len() >= 1280 * 720 * 4 && strength > 0.001 {
+        if let Some(pool) =
+            POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().ok())
+        {
+            pool.install(|| {
+                bgra.par_chunks_mut(65536)
+                    .for_each(|pixels| apply_serial(pixels, lut, strength))
+            });
+            return;
+        }
+    }
+    apply_serial(bgra, lut, strength)
+}
+
+#[test]
+fn parallel_lut_matches_serial_including_tail() {
+    let mut a: Vec<_> = (0..1280 * 720 * 4 + 12).map(|i| (i * 131) as u8).collect();
+    let mut b = a.clone();
+    let lut = Lut3D::from_preset(LutPreset::WarmStudio);
+    for strength in [0., 0.4, 1.] {
+        apply_serial(&mut a, lut, strength);
+        apply_lut_with_strength(&mut b, lut, strength);
+        assert!(a == b);
+    }
+}
+
+fn apply_serial(bgra: &mut [u8], lut: &Lut3D, strength: f32) {
     let s = strength.clamp(0.0, 1.0);
     if s <= 0.001 || lut.table_q6_bgra.len() != LUT_3D_ENTRIES {
         return;

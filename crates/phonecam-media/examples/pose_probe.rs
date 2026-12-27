@@ -1,4 +1,4 @@
-//! Offline single-frame diagnostic. No hold simulation, training or camera I/O.
+//! Offline single-frame or --clips (30 frames at simulated 15 fps) diagnostic, training or camera I/O.
 use phonecam_media::{GestureMode, LocalVisionEngine, VisionConfig};
 use std::{collections::BTreeMap, io::Read, path::PathBuf};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -11,7 +11,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         gesture_mode: GestureMode::StudioSixteen,
         ..Default::default()
     });
-    let mut frame = vec![0; 384 * 384 * 4];
+    let mut args = args.peekable();
+    let clips = args.next_if(|v| v == "--clips").is_some();
+    let side = if clips { 256 } else { 384 };
+    let mut frame = vec![0; side * side * 4];
     for input in args {
         let path = PathBuf::from(input);
         let mut file = std::fs::File::open(&path)?;
@@ -20,11 +23,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("Expected complete BGRA frames".into());
         }
         let mut counts = BTreeMap::new();
-        for _ in 0..size / frame.len() as u64 {
+        if clips && !size.is_multiple_of(30 * frame.len() as u64) {
+            return Err("Incomplete clip".into());
+        }
+        let mut triggers = BTreeMap::new();
+        for i in 0..size / frame.len() as u64 {
             file.read_exact(&mut frame)?;
-            engine.reset();
-            let face = engine.detect_face_upright(&frame, 384, 384);
-            let res = engine.detect_gesture_upright(&frame, 384, 384, face, 33);
+            if !clips || i % 30 == 0 {
+                engine.reset();
+            }
+            let face = engine.detect_face_upright(&frame, side, side);
+            let res = engine.detect_gesture_upright(
+                &frame,
+                side,
+                side,
+                face,
+                if clips { 67 } else { 33 },
+            );
+            if res.event.triggered {
+                *triggers
+                    .entry(res.event.gesture.display_name())
+                    .or_insert(0usize) += 1;
+            }
             if !engine.has_hand_models() || !engine.has_face_model() {
                 return Err("Missing hand or face models".into());
             }
@@ -33,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .or_insert(0usize) += 1;
         }
         println!(
-            "{} {counts:?}",
+            "{} {counts:?} triggers={triggers:?}",
             path.file_stem().unwrap_or_default().to_string_lossy()
         );
     }

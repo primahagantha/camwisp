@@ -11,11 +11,8 @@
 //! installed. The output is I420, which is NV12's planar sibling — the frame bus
 //! wants NV12, so the interleave happens once, at publish time.
 //!
-//! On Windows, [`H264Decoder::new`] also probes D3D11VA H.264 capability once
-//! ([`probe_hw_decode`]) and logs the selected backend. That probe is
-//! capability data only — hardware decode is not wired into the planar
-//! [`YuvPlanes`] output yet, so the single decode always runs on openh264
-//! (see [`select_decoder_backend`]).
+//! Windows callers may opt into D3D11 decode. Only a verified decoder texture
+//! switches the reported backend. An error drops the unit and requires a new IDR.
 
 #![allow(
     clippy::manual_checked_ops,
@@ -30,6 +27,8 @@
 )]
 
 mod brackets;
+#[cfg(windows)]
+mod mf_decode;
 mod studio;
 pub use studio::StudioAction;
 pub mod effects;
@@ -37,6 +36,7 @@ pub mod face_detect;
 pub mod gesture;
 pub mod ml_vision;
 pub mod sps;
+pub mod voice;
 
 pub use effects::{
     apply_ar_overlay_with_landmarks, apply_background_effect_with_matte, apply_lut,
@@ -114,52 +114,18 @@ impl HwDecodeProbe {
 
 /// Which decoder implementation actually decodes the stream.
 ///
-/// Invariant (AGENTS §1.2): exactly one backend decodes a given stream,
-/// exactly once. There is no mixed hardware/software stream and no frame is
-/// ever decoded twice.
+/// One backend per access unit. Recovery discards the failed unit and waits for an IDR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecoderBackend {
     /// In-process openh264 decode producing planar I420 [`YuvPlanes`].
     OpenH264Software,
-    /// D3D11VA/Media Foundation hardware decode. Reserved for the hardware
-    /// path; no code path selects it yet (see [`select_decoder_backend`]).
+    /// Confirmed D3D11 decoder texture.
     HardwareD3d11Va,
 }
 
-/// Whether a hardware decode path is wired into `decode_and_process`.
-///
-/// Currently `false` — deliverable is probe + selection + fallback, not a
-/// claimed hardware decode. Blockers, concretely:
-///
-/// - `decode_and_process` hands the caller borrowed CPU planes from
-///   openh264's `YUVSource` for the duration of one callback. A D3D11VA
-///   decoder produces `ID3D11Texture2D` decode surfaces, not CPU slices, so
-///   surfacing the same borrowed [`YuvPlanes`] needs a staging-texture
-///   copy/`Map` owned by the decoder (pre-allocated at size change, §4.1).
-/// - The Media Foundation H.264 MFT is an async COM transform: feeding it
-///   needs `MFStartup` + COM init on the decoding thread, an
-///   `IMFAsyncCallback` event loop (`ProcessInput`/`ProcessOutput` alone do
-///   not drive it), a D3D11 device manager, and input media types built from
-///   the SPS (profile/level/frame size). Direct `ID3D11VideoDecoder` needs
-///   the same surfaces plus per-slice DXVA picture-parameter buffers.
-/// - The repository has no real H.264 test bitstream fixture to prove a
-///   first hardware-decoded frame end-to-end (only synthetic malformed NALs
-///   in unit tests), so a hardware path could not be honestly verified here.
-const HARDWARE_DECODE_WIRED: bool = false;
-
-/// Pure probe -> backend selection.
-///
-/// Returns [`DecoderBackend::HardwareD3d11Va`] only when a hardware path is
-/// actually wired (`HARDWARE_DECODE_WIRED`) *and* the probe reports D3D11VA
-/// H.264/NV12 capability. Until then every probe — capable or not — selects
-/// the openh264 software backend, so a capable machine is reported via
-/// [`HwDecodeProbe::is_capable`] but never misreported as hardware-decoding.
-pub fn select_decoder_backend(probe: &HwDecodeProbe) -> DecoderBackend {
-    if HARDWARE_DECODE_WIRED && probe.is_capable() {
-        DecoderBackend::HardwareD3d11Va
-    } else {
-        DecoderBackend::OpenH264Software
-    }
+/// A capability probe alone cannot prove hardware output.
+pub fn select_decoder_backend(_probe: &HwDecodeProbe) -> DecoderBackend {
+    DecoderBackend::OpenH264Software
 }
 
 /// Probes D3D11VA H.264 decode capability on this machine.
@@ -889,13 +855,15 @@ fn scan_access_unit_flags(data: &[u8]) -> (bool, bool) {
 
 /// A streaming H.264 decoder.
 ///
-/// Decodes exactly once per stream via the backend chosen once at
-/// construction ([`H264Decoder::backend`]); the D3D11VA probe result that
-/// informed the choice is retained for status reporting
+/// Decodes each access unit once. The capability probe is retained for status reporting
 /// ([`H264Decoder::hw_probe`]) but no hardware decode is claimed unless the
 /// backend itself is [`DecoderBackend::HardwareD3d11Va`].
 pub struct H264Decoder {
     inner: Decoder,
+    #[cfg(windows)]
+    hardware: Option<mf_decode::Hardware>,
+    prefer_gpu: bool,
+    wait_idr: bool,
     /// SPS/PPS held from the last codec-config packet or keyframe.
     parameter_sets: Vec<u8>,
     /// The size the decoder is currently producing, if anything has decoded.
@@ -904,8 +872,7 @@ pub struct H264Decoder {
     combined_buf: Vec<u8>,
     /// True after decoder init/reset/parameter-set update until a frame decodes.
     needs_parameter_sets: bool,
-    /// Backend selected at construction; fixed for the decoder's lifetime so
-    /// a stream is never half hardware-decoded and half software-decoded.
+    /// Backend confirmed by the latest output since initialization or reset.
     backend: DecoderBackend,
     /// D3D11VA capability probe taken at construction (cold path only).
     hw_probe: HwDecodeProbe,
@@ -957,6 +924,10 @@ impl H264Decoder {
         );
         Ok(Self {
             inner,
+            #[cfg(windows)]
+            hardware: None,
+            prefer_gpu: false,
+            wait_idr: false,
             parameter_sets: Vec::new(),
             dimensions: None,
             combined_buf: Vec::new(),
@@ -966,8 +937,13 @@ impl H264Decoder {
         })
     }
 
-    /// The backend actually decoding this stream (chosen once in
-    /// [`H264Decoder::new`]; see [`select_decoder_backend`]).
+    /// Opt in before submitting the first unit. Capability alone never changes the label.
+    pub fn prefer_hardware(&mut self, enabled: bool) {
+        self.prefer_gpu = enabled && self.hw_probe.is_capable();
+    }
+    pub fn needs_idr(&self) -> bool {
+        self.wait_idr
+    }
     pub fn backend(&self) -> DecoderBackend {
         self.backend
     }
@@ -1063,6 +1039,39 @@ impl H264Decoder {
             access_unit
         };
 
+        if self.wait_idr && !has_idr {
+            return Err(DecodeError::NoPicture);
+        }
+        self.wait_idr = false;
+        #[cfg(windows)]
+        if self.prefer_gpu {
+            if let Some(dims) = self.dimensions {
+                if self.hardware.as_ref().is_none_or(|h| h.dims != dims) {
+                    self.hardware = mf_decode::Hardware::open(dims);
+                    self.backend = DecoderBackend::OpenH264Software;
+                }
+                if let Some(hw) = &mut self.hardware {
+                    match hw.decode(input, pts_us) {
+                        Ok((planes, stamp)) => {
+                            if self.backend != DecoderBackend::HardwareD3d11Va {
+                                tracing::info!("D3D11 H.264 decoder produced a GPU frame");
+                            }
+                            self.backend = DecoderBackend::HardwareD3d11Va;
+                            self.needs_parameter_sets = false;
+                            return Ok(f(planes, stamp));
+                        }
+                        Err(DecodeError::NoPicture) => return Err(DecodeError::NoPicture),
+                        Err(err) => {
+                            self.prefer_gpu = false;
+                            self.wait_idr = true;
+                            self.reset();
+                            return Err(err);
+                        }
+                    }
+                }
+                self.prefer_gpu = false;
+            }
+        }
         let yuv = self
             .inner
             .decode(input)
@@ -1170,10 +1179,13 @@ impl H264Decoder {
 
     /// Drops the current picture state so the next keyframe re-syncs.
     ///
-    /// The backend and hardware probe are intentionally retained: selection
-    /// happens once at construction, so a reset never re-probes, never
-    /// switches backend mid-stream, and never re-decodes anything.
+    /// Retain device capabilities but discard all pending GPU surfaces and output status.
     pub fn reset(&mut self) {
+        #[cfg(windows)]
+        {
+            self.hardware = None;
+        }
+        self.backend = DecoderBackend::OpenH264Software;
         self.needs_parameter_sets = true;
         if let Ok(mut fresh) = Self::build_low_latency_decoder() {
             if !self.parameter_sets.is_empty() {
@@ -1475,12 +1487,9 @@ mod tests {
         );
     }
 
-    /// Pins the honest current status: hardware decode is probe-only, so even
-    /// a fully capable synthetic probe must still select the openh264 backend
-    /// that actually runs. Flip together with `HARDWARE_DECODE_WIRED` when a
-    /// hardware path is genuinely wired into `decode_and_process`.
+    /// A probe is not evidence of decoded output.
     #[test]
-    fn hw_selection_stays_openh264_even_when_probe_capable_probe_only() {
+    fn capability_alone_does_not_report_gpu_output() {
         let probe = capable_probe();
         assert!(probe.is_capable());
         assert_eq!(
@@ -1489,6 +1498,31 @@ mod tests {
         );
     }
 
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires Windows GPU and a 320x240 red Annex-B IDR fixture"]
+    fn d3d11_red_frame() {
+        let data = std::fs::read(std::env::var_os("CAMWISP_TEST_IDR").unwrap()).unwrap();
+        let mut d = H264Decoder::new().unwrap();
+        println!("{:?}", d.hw_probe());
+        d.prefer_hardware(true);
+        let mut frames = 0;
+        for i in 1..=12 {
+            let result = d.decode_and_process(&data, i * 33333, |p, t| {
+                assert_eq!((p.width, p.height), (320, 240));
+                assert!(p.y[0].abs_diff(81) < 5 && p.u[0].abs_diff(90) < 5 && p.v[0] > 230);
+                assert!(t > 0 && t <= i * 33333);
+                frames += 1;
+            });
+            assert!(
+                matches!(result, Ok(()) | Err(DecodeError::NoPicture)),
+                "{result:?}"
+            );
+        }
+        println!("decoded={frames} backend={:?}", d.backend());
+        assert!(frames >= 8);
+        assert_eq!(d.backend(), DecoderBackend::HardwareD3d11Va);
+    }
     #[test]
     fn decoder_reports_openh264_backend_and_stored_probe() {
         let decoder = H264Decoder::new().unwrap();

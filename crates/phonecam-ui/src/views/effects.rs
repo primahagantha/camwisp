@@ -93,6 +93,7 @@ pub enum SideEffect {
     SetAutoConnectUsb(bool),
     SetMinimizeToTray(bool),
     SetAudioStream(bool),
+    SetVoice(phonecam_media::voice::VoiceSettings),
     SetAudioOutputDevice(Option<String>),
     SetAutoStartStream(bool),
     SetAutoRotate(bool),
@@ -118,17 +119,26 @@ pub enum SideEffect {
     OpenExternalUrl(String),
 }
 
-/// The four destinations in the rail, in the order the job happens.
+/// Stable keyboard and scroll indices for the six destinations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Setup,
     Capture,
     Publish,
     Diagnostics,
+    Audio,
+    Studio,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Setup, Tab::Capture, Tab::Publish, Tab::Diagnostics];
+    pub const ALL: [Tab; 6] = [
+        Tab::Setup,
+        Tab::Capture,
+        Tab::Publish,
+        Tab::Diagnostics,
+        Tab::Audio,
+        Tab::Studio,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -136,14 +146,18 @@ impl Tab {
             Self::Capture => "Camera",
             Self::Publish => "Output",
             Self::Diagnostics => "System",
+            Self::Audio => "Audio",
+            Self::Studio => "Studio",
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
             Self::Setup => "Connect via Wi-Fi or USB (Ctrl+1)",
-            Self::Capture => "Camera lens, framing, exposure & Labs (Ctrl+2)",
+            Self::Capture => "Camera lens, framing, exposure (Ctrl+2)",
             Self::Publish => "Virtual camera output & resolution (Ctrl+3)",
+            Self::Audio => "Mic, voice effects and routing (Ctrl+5)",
+            Self::Studio => "Color, framing and backgrounds (Ctrl+6)",
             Self::Diagnostics => "Telemetry, updates & service logs (Ctrl+4)",
         }
     }
@@ -154,6 +168,8 @@ impl Tab {
             Self::Capture => 1,
             Self::Publish => 2,
             Self::Diagnostics => 3,
+            Self::Audio => 4,
+            Self::Studio => 5,
         }
     }
 
@@ -205,7 +221,7 @@ mod tests {
             assert_eq!(tab.index(), index);
             assert_eq!(Tab::from_index(index), Some(*tab));
         }
-        assert_eq!(Tab::from_index(4), None);
+        assert_eq!(Tab::from_index(6), None);
     }
 
     #[test]

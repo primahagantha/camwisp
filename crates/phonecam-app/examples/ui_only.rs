@@ -100,7 +100,16 @@ fn main() {
                             view.state.settings.hand_gestures = true;
                             view.gesture_ref_expanded = true;
                         }
-                        view.set_tab(phonecam_ui::views::Tab::Capture);
+                        use phonecam_ui::views::Tab;
+                        view.set_tab(
+                            std::env::args()
+                                .find_map(|arg| {
+                                    Tab::ALL.into_iter().find(|tab| {
+                                        arg == format!("--{}", tab.label().to_lowercase())
+                                    })
+                                })
+                                .unwrap_or(Tab::Capture),
+                        );
                         view
                     })
                 },

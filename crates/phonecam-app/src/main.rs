@@ -880,6 +880,7 @@ fn apply_effect(
             }
             runtime.set_audio_stream(enabled);
         }
+        SideEffect::SetVoice(c) => runtime.set_voice(c),
         SideEffect::SetAudioOutputDevice(device) => runtime.set_audio_output_device(device),
         SideEffect::SetAutoStartStream(enabled) => runtime.set_auto_start_stream(enabled),
         SideEffect::SetAutoRotate(enabled) => runtime.set_auto_rotate(enabled),

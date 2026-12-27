@@ -2170,6 +2170,7 @@ impl Runtime {
                 return;
             }
         };
+        decoder.prefer_hardware(std::env::var("CAMWISP_D3D11").as_deref() == Ok("1"));
         let mut stats_window = StatsWindow::new(now_us());
         let mut decoded: u64 = 0;
         let mut dropped: u64 = 0;
@@ -2395,7 +2396,7 @@ impl Runtime {
                     self.note_stage(1, now_us() - decode_started);
                     dropped += 1;
                     consecutive_decode_errors += 1;
-                    if consecutive_decode_errors >= 3 {
+                    if decoder.needs_idr() || consecutive_decode_errors >= 3 {
                         self.session
                             .decode_struggling
                             .store(true, Ordering::Relaxed);
@@ -2459,6 +2460,7 @@ impl Runtime {
         let mut smoothed_level: f32 = 0.0;
         // Jitter & drift A/V sync buffer (zero per-packet heap allocation, ±25 ms deadband).
         let initial_rate = self.audio_sample_rate.load(Ordering::Relaxed);
+        let mut voice = phonecam_media::voice::Voice::default();
         let mut av_sync = crate::audio_out::AvSyncBuffer::new(initial_rate);
         let mut last_published_sync_ms: Option<i32> = None;
         let mut last_sync_report_ms: i64 = 0;
@@ -2684,6 +2686,8 @@ impl Runtime {
                 packet_discontinuity,
             );
 
+            let config = self.state.lock().settings.voice;
+            voice.process(synced_pcm, sample_rate, config, packet_discontinuity);
             if let Some(ref mut p) = player {
                 if !synced_pcm.is_empty() {
                     if let Err(err) = p.write_pcm(synced_pcm) {
@@ -4400,6 +4404,14 @@ impl Runtime {
 
     /// Sets the target Windows audio playback device (`None` = monitor-only VU meter,
     /// `Some("default")` = Windows default device, or exact device name).
+    pub fn set_voice(&self, voice: phonecam_media::voice::VoiceSettings) {
+        {
+            let mut state = self.state.lock();
+            state.settings.voice = voice;
+            let _ = crate::settings::save(&state.settings);
+        }
+        self.broadcast_state();
+    }
     pub fn set_audio_output_device(&self, device: Option<String>) {
         let normalized = crate::audio_out::normalize_output_device(device.as_deref());
         {

@@ -87,7 +87,7 @@ pub struct AppView {
     pub focus_handle: Option<gpui::FocusHandle>,
     focus_handles: HashMap<String, gpui::FocusHandle>,
     pub scroll_handle: gpui::ScrollHandle,
-    pub scroll_handles: [gpui::ScrollHandle; 4],
+    pub scroll_handles: [gpui::ScrollHandle; 6],
     pub updates_changelog_scroll_handle: gpui::ScrollHandle,
 }
 
@@ -125,6 +125,8 @@ impl AppView {
             focus_handles: HashMap::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_handles: [
+                gpui::ScrollHandle::new(),
+                gpui::ScrollHandle::new(),
                 gpui::ScrollHandle::new(),
                 gpui::ScrollHandle::new(),
                 gpui::ScrollHandle::new(),
@@ -1028,6 +1030,14 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this, _: &SelectTabVideo, _window, cx| {
                 this.set_tab(Tab::Publish);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SelectTabAudio, _window, cx| {
+                this.set_tab(Tab::Audio);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SelectTabStudio, _window, cx| {
+                this.set_tab(Tab::Studio);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SelectTabDiagnostics, _window, cx| {

@@ -178,6 +178,8 @@ struct SettingsFile {
     #[serde(default)]
     stream_audio: Option<bool>,
     #[serde(default)]
+    voice: phonecam_media::voice::VoiceSettings,
+    #[serde(default)]
     audio_output_device: Option<String>,
     #[serde(default)]
     auto_start_stream: Option<bool>,
@@ -352,6 +354,7 @@ fn coerce(file: SettingsFile) -> Settings {
         auto_connect_usb: file.auto_connect_usb.unwrap_or(defaults.auto_connect_usb),
         minimize_to_tray: file.minimize_to_tray.unwrap_or(defaults.minimize_to_tray),
         stream_audio: file.stream_audio.unwrap_or(defaults.stream_audio),
+        voice: file.voice,
         audio_output_device: crate::audio_out::normalize_output_device(
             file.audio_output_device.as_deref(),
         ),
@@ -549,6 +552,7 @@ fn save_at(
         auto_connect_usb: Some(settings.auto_connect_usb),
         minimize_to_tray: Some(settings.minimize_to_tray),
         stream_audio: Some(settings.stream_audio),
+        voice: settings.voice,
         audio_output_device: settings.audio_output_device.clone(),
         auto_start_stream: Some(settings.auto_start_stream),
         auto_rotate: Some(settings.auto_rotate),
@@ -1286,6 +1290,22 @@ mod dpapi_and_isolation_tests {
                 .unwrap();
         let opted_in = coerce(explicit);
         assert!(opted_in.auto_connect_usb && opted_in.auto_update_check);
+    }
+    #[test]
+    fn voice_settings_preserve_legacy_bypass_and_custom_profiles() {
+        let legacy: SettingsFile = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            coerce(legacy).voice,
+            phonecam_media::voice::VoiceSettings::default()
+        );
+        for (_, voice) in phonecam_media::voice::VoiceSettings::PRESETS {
+            let file = SettingsFile {
+                voice,
+                ..Default::default()
+            };
+            let data = serde_json::to_vec(&file).unwrap();
+            assert_eq!(coerce(serde_json::from_slice(&data).unwrap()).voice, voice);
+        }
     }
     #[test]
     fn appearance_settings_are_optional_and_validated() {

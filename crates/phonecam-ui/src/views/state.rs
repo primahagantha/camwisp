@@ -417,6 +417,7 @@ pub struct Settings {
     pub auto_connect_usb: bool,
     pub minimize_to_tray: bool,
     pub stream_audio: bool,
+    pub voice: phonecam_media::voice::VoiceSettings,
     pub audio_output_device: Option<String>,
     pub auto_start_stream: bool,
     pub auto_rotate: bool,
@@ -481,6 +482,7 @@ impl Default for Settings {
             auto_update_check: false,
             minimize_to_tray: true,
             stream_audio: false,
+            voice: Default::default(),
             audio_output_device: None,
             auto_start_stream: true,
             auto_rotate: false,
@@ -1174,7 +1176,7 @@ mod tests {
     #[test]
     fn tabs_are_in_job_order_and_cover_ctrl_1_to_4() {
         let indices: Vec<usize> = Tab::ALL.iter().map(|t| t.index()).collect();
-        assert_eq!(indices, vec![0, 1, 2, 3]);
+        assert_eq!(indices, vec![0, 1, 2, 3, 4, 5]);
         assert_eq!(Tab::Setup.label(), "Setup");
         assert_eq!(Tab::Capture.label(), "Camera");
         assert_eq!(Tab::Publish.label(), "Output");

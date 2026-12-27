@@ -4,7 +4,7 @@
 //! window with a phone on a tripod, and at any moment they are doing exactly one
 //! of four things: get a phone connected, choose what it captures, choose what
 //! this PC publishes, or read the numbers when something is wrong. Those are the
-//! four tabs, in the order the job happens.
+//! six tabs, in the order the job happens.
 
 use std::rc::Rc;
 
@@ -822,7 +822,7 @@ pub fn pair_request_prompt_with_focus(
 /* The rail                                                            */
 /* ------------------------------------------------------------------ */
 
-/// The four tabs and their panel.
+/// The six tabs and their panel.
 ///
 /// The rail scrolls as one column so a long panel never pushes the picture out
 /// of shape.
@@ -865,6 +865,8 @@ pub fn rail_with_ui(
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
+                .flex_wrap()
+                .justify_center()
                 .children(Tab::ALL.iter().map(|entry| {
                     let selected = *entry == tab;
                     let target = *entry;
@@ -876,12 +878,12 @@ pub fn rail_with_ui(
                             entry.label()
                         ))))
                         .key_context("Control")
-                        .flex_1()
+                        .w(gpui::relative(0.32))
                         .flex()
                         .items_center()
                         .justify_center()
                         .px(px(8.0))
-                        .py(px(16.0))
+                        .py(px(10.0))
                         .font(Fonts::sans())
                         .text_size(px(Type::TWO_SM))
                         .font_weight(if selected {
@@ -944,6 +946,8 @@ pub fn rail_with_ui(
             ),
         ],
         Tab::Capture => vec![capture_panel_with_ui(state, ui, callbacks, focus)],
+        Tab::Audio => vec![audio_panel(state, focus)],
+        Tab::Studio => vec![studio_panel(state, ui, callbacks, focus)],
         Tab::Publish => vec![publish_panel_with_focus(state, focus)],
         Tab::Diagnostics => vec![diagnostics_panel_with_ui(state, callbacks, focus)],
     };
@@ -4161,7 +4165,520 @@ pub fn capture_panel_with_ui(
         ],
     ));
 
-    // --- Color Grading (3D LUT) surfaced directly on Camera tab ---
+    div()
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        // The rail scroll container is a flex column: without this the whole
+        // panel is squeezed to the viewport and its rows paint over each other.
+        .flex_shrink_0()
+        .child(panel.children(children))
+        .into_any_element()
+}
+
+/// Disambiguates camera lens labels so multiple lenses on the same facing
+/// (e.g. `Back Main` vs `Back Ultrawide` / `Front Main` vs `Front #2 (ID 2)`)
+/// are clearly distinguishable.
+pub fn disambiguate_camera_labels(cameras: &[phonecam_protocol::CameraCapability]) -> Vec<String> {
+    use phonecam_protocol::CameraFacing;
+    let mut back_idx = 0usize;
+    let mut front_idx = 0usize;
+    let mut ext_idx = 0usize;
+    let mut unk_idx = 0usize;
+
+    cameras
+        .iter()
+        .map(|cam| match cam.facing {
+            CameraFacing::Back => {
+                back_idx += 1;
+                if back_idx == 1 {
+                    "Back Main".to_string()
+                } else if cam.min_zoom > 0.0 && cam.min_zoom < 0.9 {
+                    format!("Back Ultrawide (ID {})", cam.id)
+                } else {
+                    format!("Back #{back_idx} (ID {})", cam.id)
+                }
+            }
+            CameraFacing::Front => {
+                front_idx += 1;
+                if front_idx == 1 {
+                    "Front Main".to_string()
+                } else {
+                    format!("Front #{front_idx} (ID {})", cam.id)
+                }
+            }
+            CameraFacing::External => {
+                ext_idx += 1;
+                if ext_idx == 1 {
+                    "External Main".to_string()
+                } else {
+                    format!("External #{ext_idx} (ID {})", cam.id)
+                }
+            }
+            CameraFacing::Unknown => {
+                unk_idx += 1;
+                format!("{} (ID {})", camera_facing_label(cam.facing), cam.id)
+            }
+        })
+        .collect()
+}
+
+fn camera_tiles(
+    cameras: &[phonecam_protocol::CameraCapability],
+    selected_id: &str,
+    pending_camera_id: Option<&str>,
+    mut focus: Option<&mut FocusContext<'_>>,
+) -> AnyElement {
+    let fallback_cams = [
+        phonecam_protocol::CameraCapability {
+            id: "0".to_string(),
+            facing: phonecam_protocol::CameraFacing::Back,
+            resolutions: vec!["1920x1080".into(), "1280x720".into()],
+            fps: vec![24, 30, 60],
+            torch: true,
+            focus: true,
+            zoom: true,
+            exposure: true,
+            white_balance: true,
+            min_zoom: 1.0,
+            max_zoom: 8.0,
+            orientation_degrees: 90,
+            resolution_max_fps: Default::default(),
+            high_speed_sizes: Default::default(),
+        },
+        phonecam_protocol::CameraCapability {
+            id: "1".to_string(),
+            facing: phonecam_protocol::CameraFacing::Front,
+            resolutions: vec!["1920x1080".into(), "1280x720".into()],
+            fps: vec![30],
+            torch: false,
+            focus: true,
+            zoom: true,
+            exposure: true,
+            white_balance: true,
+            min_zoom: 1.0,
+            max_zoom: 4.0,
+            orientation_degrees: 270,
+            resolution_max_fps: Default::default(),
+            high_speed_sizes: Default::default(),
+        },
+    ];
+    let list: &[phonecam_protocol::CameraCapability] = if cameras.is_empty() {
+        &fallback_cams
+    } else {
+        cameras
+    };
+    let labels = disambiguate_camera_labels(list);
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(Space::SM))
+        .children(list.iter().zip(labels).map(|(camera, label)| {
+            let is_selected = camera.id == selected_id;
+            let is_switching = pending_camera_id == Some(camera.id.as_str());
+            let id = camera.id.clone();
+            let key_id = camera.id.clone();
+            let focus_key = format!("camera-{}", camera.id);
+            let sub = if camera.zoom && camera.max_zoom > camera.min_zoom {
+                format!(
+                    "Lens {} · {:.1}x-{:.1}x",
+                    camera.id, camera.min_zoom, camera.max_zoom
+                )
+            } else {
+                format!("Lens ID {}", camera.id)
+            };
+
+            let status_badge: AnyElement = if is_switching {
+                chip("Switching…", Tone::Accent)
+            } else if is_selected {
+                chip("Active", Tone::Accent)
+            } else {
+                div()
+                    .flex_shrink_0()
+                    .font(Fonts::sans())
+                    .text_size(px(Type::XS))
+                    .text_color(Text::MUTED)
+                    .child("Select")
+                    .into_any_element()
+            };
+
+            let mut row = div()
+                .id(gpui::ElementId::Name(SharedString::from(focus_key.clone())))
+                .key_context("Control")
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(Space::MD))
+                .rounded(px(Radius::MD))
+                .border_1()
+                .border_color(if is_selected || is_switching {
+                    Accent::main()
+                } else {
+                    SHELL.control_border
+                })
+                .bg(if is_selected || is_switching {
+                    Accent::main().alpha(0.14)
+                } else {
+                    SHELL.control
+                })
+                .px(px(12.0))
+                .py(px(9.0))
+                .cursor_pointer()
+                .hover(|s| s.border_color(SHELL.control_border_hover).bg(SHELL.hover))
+                .focus(|s| s.border_color(Accent::hover()))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .font(Fonts::sans())
+                                .text_size(px(Type::TWO_SM))
+                                .line_height(px(Type::LINE_TWO_SM))
+                                .font_weight(if is_selected || is_switching {
+                                    gpui::FontWeight::SEMIBOLD
+                                } else {
+                                    gpui::FontWeight::MEDIUM
+                                })
+                                .text_color(if is_selected || is_switching {
+                                    Text::PRIMARY
+                                } else {
+                                    Text::BODY
+                                })
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .font(numeric_font(Fonts::MONO))
+                                .text_size(px(Type::XS))
+                                .line_height(px(Type::LINE_XS))
+                                .text_color(Text::MUTED)
+                                .child(sub),
+                        ),
+                )
+                .child(status_badge)
+                .on_click(move |_event, _window, _cx| {
+                    push_effect(SideEffect::SetCamera(id.clone()))
+                })
+                .on_key_down(move |ev, _window, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                        push_effect(SideEffect::SetCamera(key_id.clone()));
+                        cx.stop_propagation();
+                    }
+                });
+
+            if let Some(ctx) = focus.as_deref_mut() {
+                let (handle, idx) = ctx.acquire(&focus_key);
+                row = row.track_focus(&handle).tab_index(idx);
+            }
+
+            row.into_any_element()
+        }))
+        .into_any_element()
+}
+
+/* ------------------------------------------------------------------ */
+/* Publish                                                             */
+/* ------------------------------------------------------------------ */
+
+/// The camera other apps open.
+pub fn publish_panel(state: &AppState) -> AnyElement {
+    publish_panel_with_focus(state, None)
+}
+
+/// Virtual camera output panel with keyboard focus tracking and backend status.
+pub fn publish_panel_with_focus(
+    state: &AppState,
+    mut focus: Option<&mut FocusContext<'_>>,
+) -> AnyElement {
+    let vcam_error = state
+        .core
+        .as_ref()
+        .and_then(|c| c.vcam.as_ref())
+        .and_then(|v| v.error.clone());
+    let state_label = state.vcam_state().unwrap_or("stopped");
+    let running = state_label == "running";
+    let starting = state_label == "starting";
+    let streaming = state.is_streaming();
+
+    let panel = Panel::new("Virtual Camera").action(chip(
+        match state_label {
+            "starting" => "Starting",
+            "running" if streaming => "Live",
+            "running" => "Registered",
+            "error" => "Failed",
+            _ => "Off",
+        },
+        if running && streaming {
+            Tone::Ok
+        } else if running {
+            Tone::Accent
+        } else if state_label == "error" {
+            Tone::Danger
+        } else {
+            Tone::Neutral
+        },
+    ));
+
+    let mut children: Vec<AnyElement> = Vec::new();
+
+    let pending = vcam_error
+        .as_deref()
+        .is_some_and(super::state::vcam_visibility_pending);
+    let vcam_status_el = match vcam_error.as_deref() {
+        Some(_) if pending => prose("If CamWisp Camera is still missing after you reopen your video app, retry registration. See System logs for details."),
+        Some(error) => {
+            let lower = error.to_ascii_lowercase();
+            let (err_title, err_guidance) = if lower.contains("access is denied")
+                || lower.contains("permission")
+                || lower.contains("read-only")
+            {
+                (
+                    "Virtual camera cannot write frames",
+                    "Windows denied write access to the shared camera buffer (often left over from an administrator install). Click Re-register Virtual Camera below, or restart CamWisp as administrator.",
+                )
+            } else if lower.contains("not registered") {
+                (
+                    "Virtual camera driver is not registered",
+                    "Click Register Virtual Camera below and approve the Windows prompt so OBS, Zoom, and Meet can see CamWisp Camera.",
+                )
+            } else {
+                (
+                    "Virtual camera needs attention",
+                    "Try clicking Re-register Virtual Camera below. If it persists, check the System tab logs.",
+                )
+            };
+            tinted_box(
+                Tone::Danger,
+                vec![
+                    div()
+                        .font(Fonts::sans())
+                        .text_size(px(Type::XS))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(Status::DANGER_TEXT)
+                        .child(err_title)
+                        .into_any_element(),
+                    div()
+                        .mt(px(4.0))
+                        .font(Fonts::sans())
+                        .text_size(px(Type::XS))
+                        .line_height(px(Type::LINE_XS))
+                        .text_color(Text::BODY)
+                        .child(err_guidance)
+                        .into_any_element(),
+                    div()
+                        .mt(px(6.0))
+                        .font(Fonts::mono())
+                        .text_size(px(Type::TWO_XS))
+                        .line_height(px(16.0))
+                        .text_color(Text::MUTED)
+                        .child(format!("Details: {error}"))
+                        .into_any_element(),
+                ],
+            )
+        }
+        None => prose(if running && streaming {
+            "Ready in OBS, Zoom, Meet, and Discord. Pick \"CamWisp Camera\" as your webcam."
+        } else if running {
+            "Camera is active and ready. Apps see a stand-in screen until you start streaming from your phone."
+        } else {
+            "Turn this on to make your phone appear as a webcam in Zoom, Meet, OBS, and Discord."
+        }),
+    };
+
+    let vcam_btn_label = if pending || (vcam_error.is_some() && state.vcam_registered()) {
+        "Re-register Virtual Camera"
+    } else if state.vcam_registered() {
+        "Restart Virtual Camera"
+    } else {
+        "Register Virtual Camera"
+    };
+    let vcam_btn = if vcam_error.is_some() || !state.vcam_registered() {
+        Button::primary(vcam_btn_label)
+    } else {
+        Button::new(vcam_btn_label)
+    }
+    .id("publish-restart-vcam")
+    .focus_with(focus.as_deref_mut(), "publish-restart-vcam")
+    .on_click(|_window, _cx| push_effect(SideEffect::RestartVcam));
+
+    children.push(well(vec![
+        Toggle::new("CamWisp Camera", running || starting)
+            .id("publish-vcam-toggle")
+            .focus_with(focus.as_deref_mut(), "publish-vcam-toggle")
+            .detail(rules::vcam_usage_detail(
+                state.vcam_state(),
+                streaming,
+                state.vcam_consumers(),
+            ))
+            .on_change(|enabled, _window, _cx| push_effect(SideEffect::SetVcam(enabled)))
+            .into_element(),
+        div()
+            .mt(px(Space::MD))
+            .child(vcam_status_el)
+            .into_any_element(),
+        div()
+            .mt(px(Space::PAD))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(10.0))
+            .child(vcam_btn)
+            .into_any_element(),
+    ]));
+
+    let sideways = state.settings.output_rotation == 90 || state.settings.output_rotation == 270;
+
+    let output_summary: SharedString = if state.settings.output_follows_stream {
+        match state.frame_size {
+            Some((w, h)) => format!("Follows phone ({w} x {h})").into(),
+            None => "Follows phone".into(),
+        }
+    } else {
+        format!(
+            "{} x {}",
+            state.settings.output_width, state.settings.output_height
+        )
+        .into()
+    };
+
+    let framing_summary = format!(
+        "{} ({}){}",
+        rotation_label(state.settings.output_rotation),
+        if state.settings.output_mirror {
+            "Mirrored"
+        } else {
+            "Normal"
+        },
+        if state.settings.auto_rotate {
+            ", Auto-rotate on"
+        } else {
+            ""
+        }
+    );
+
+    children.push(section(
+        "Output format",
+        vec![
+            Toggle::new("Follow phone stream", state.settings.output_follows_stream)
+                .id("publish-follow-stream")
+                .focus_with(focus.as_deref_mut(), "publish-follow-stream")
+                .on_change(|enabled, _window, _cx| {
+                    push_effect(SideEffect::SetOutputFollowsStream(enabled))
+                })
+                .into_element(),
+            crate::views::widgets::field(
+                "Output size",
+                Some(output_summary),
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(Space::SM))
+                    .children(OUTPUT_SIZE_PRESETS.into_iter().map(|(w, h)| {
+                        let active = !state.settings.output_follows_stream
+                            && state.settings.output_width == w
+                            && state.settings.output_height == h;
+                        pill_button(
+                            format!("out-size-{w}x{h}"),
+                            format!("{w}x{h}"),
+                            active,
+                            false,
+                            focus.as_deref_mut(),
+                            move |_window, _cx| push_effect(SideEffect::SetOutputSize(w, h)),
+                        )
+                    }))
+                    .into_any_element(),
+                Some(
+                    "Choose a fixed size for other apps, or match your phone stream. Portrait video fits inside without stretching."
+                        .into(),
+                ),
+            ),
+            key_value("Orientation & mirror", framing_summary, false),
+            prose("Adjust Mirror, Rotation, and Auto-rotate from Framing in the Camera tab."),
+            sideways
+                .then(|| {
+                    div()
+                        .mt(px(Space::SM))
+                        .mb(px(Space::FIELD_GAP))
+                        .rounded(px(Radius::MD))
+                        .border_1()
+                        .border_color(SHELL.border.alpha(0.45))
+                        .bg(SHELL.raised.alpha(0.6))
+                        .px(px(Space::LG))
+                        .py(px(Space::MD))
+                        .font(Fonts::sans())
+                        .text_size(px(Type::XS))
+                        .line_height(px(Type::LINE_XS))
+                        .text_color(Text::MUTED)
+                        .child(format!(
+                            "Portrait video is fitted inside {} x {} with side bars so nothing is cropped or stretched.",
+                            state.settings.output_width, state.settings.output_height
+                        ))
+                        .into_any_element()
+                })
+                .unwrap_or_else(|| div().into_any_element()),
+        ],
+    ));
+
+    let transport = state
+        .core
+        .as_ref()
+        .map(|c| c.transport.as_str())
+        .unwrap_or("none");
+    let link_label = match transport {
+        "usb" => "USB cable",
+        "lan" => "Wi-Fi",
+        _ => "Not connected",
+    };
+    let link_tone = if transport != "none" && streaming {
+        Some(Tone::Ok)
+    } else if transport != "none" {
+        Some(Tone::Accent)
+    } else {
+        None
+    };
+
+    let mut status_rows = vec![
+        key_value(
+            "What apps receive",
+            if streaming {
+                "Your phone, live"
+            } else if running {
+                "Stand-in screen (not streaming yet)"
+            } else {
+                "Off (not publishing)"
+            },
+            false,
+        ),
+        key_value_toned("Phone link", link_label, link_tone),
+    ];
+    if let Some(backend) = state.vcam_backend() {
+        status_rows.push(key_value("Driver backend", backend.to_string(), false));
+    }
+
+    children.push(section("Right now", status_rows));
+
+    panel.children(children).into_element()
+}
+
+pub fn studio_panel(
+    state: &AppState,
+    ui: RailUiState,
+    callbacks: &PanelCallbacks,
+    mut focus: Option<&mut FocusContext<'_>>,
+) -> AnyElement {
+    let mut children = Vec::new();
+    let panel = Panel::new("Studio");
     let current_lut = state.settings.lut_preset;
     let lut_strength = state.settings.lut_strength.clamp(0.0, 1.0);
     let lut_strength_pct = (lut_strength * 100.0).round() as u32;
@@ -4914,508 +5431,12 @@ pub fn capture_panel_with_ui(
 
     children.push(section("Labs", vec![well(labs_children)]));
 
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        // The rail scroll container is a flex column: without this the whole
-        // panel is squeezed to the viewport and its rows paint over each other.
-        .flex_shrink_0()
-        .child(panel.children(children))
-        .into_any_element()
+    panel.children(children).into_element()
 }
-
-/// Disambiguates camera lens labels so multiple lenses on the same facing
-/// (e.g. `Back Main` vs `Back Ultrawide` / `Front Main` vs `Front #2 (ID 2)`)
-/// are clearly distinguishable.
-pub fn disambiguate_camera_labels(cameras: &[phonecam_protocol::CameraCapability]) -> Vec<String> {
-    use phonecam_protocol::CameraFacing;
-    let mut back_idx = 0usize;
-    let mut front_idx = 0usize;
-    let mut ext_idx = 0usize;
-    let mut unk_idx = 0usize;
-
-    cameras
-        .iter()
-        .map(|cam| match cam.facing {
-            CameraFacing::Back => {
-                back_idx += 1;
-                if back_idx == 1 {
-                    "Back Main".to_string()
-                } else if cam.min_zoom > 0.0 && cam.min_zoom < 0.9 {
-                    format!("Back Ultrawide (ID {})", cam.id)
-                } else {
-                    format!("Back #{back_idx} (ID {})", cam.id)
-                }
-            }
-            CameraFacing::Front => {
-                front_idx += 1;
-                if front_idx == 1 {
-                    "Front Main".to_string()
-                } else {
-                    format!("Front #{front_idx} (ID {})", cam.id)
-                }
-            }
-            CameraFacing::External => {
-                ext_idx += 1;
-                if ext_idx == 1 {
-                    "External Main".to_string()
-                } else {
-                    format!("External #{ext_idx} (ID {})", cam.id)
-                }
-            }
-            CameraFacing::Unknown => {
-                unk_idx += 1;
-                format!("{} (ID {})", camera_facing_label(cam.facing), cam.id)
-            }
-        })
-        .collect()
-}
-
-fn camera_tiles(
-    cameras: &[phonecam_protocol::CameraCapability],
-    selected_id: &str,
-    pending_camera_id: Option<&str>,
-    mut focus: Option<&mut FocusContext<'_>>,
-) -> AnyElement {
-    let fallback_cams = [
-        phonecam_protocol::CameraCapability {
-            id: "0".to_string(),
-            facing: phonecam_protocol::CameraFacing::Back,
-            resolutions: vec!["1920x1080".into(), "1280x720".into()],
-            fps: vec![24, 30, 60],
-            torch: true,
-            focus: true,
-            zoom: true,
-            exposure: true,
-            white_balance: true,
-            min_zoom: 1.0,
-            max_zoom: 8.0,
-            orientation_degrees: 90,
-            resolution_max_fps: Default::default(),
-            high_speed_sizes: Default::default(),
-        },
-        phonecam_protocol::CameraCapability {
-            id: "1".to_string(),
-            facing: phonecam_protocol::CameraFacing::Front,
-            resolutions: vec!["1920x1080".into(), "1280x720".into()],
-            fps: vec![30],
-            torch: false,
-            focus: true,
-            zoom: true,
-            exposure: true,
-            white_balance: true,
-            min_zoom: 1.0,
-            max_zoom: 4.0,
-            orientation_degrees: 270,
-            resolution_max_fps: Default::default(),
-            high_speed_sizes: Default::default(),
-        },
-    ];
-    let list: &[phonecam_protocol::CameraCapability] = if cameras.is_empty() {
-        &fallback_cams
-    } else {
-        cameras
-    };
-    let labels = disambiguate_camera_labels(list);
-
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(Space::SM))
-        .children(list.iter().zip(labels).map(|(camera, label)| {
-            let is_selected = camera.id == selected_id;
-            let is_switching = pending_camera_id == Some(camera.id.as_str());
-            let id = camera.id.clone();
-            let key_id = camera.id.clone();
-            let focus_key = format!("camera-{}", camera.id);
-            let sub = if camera.zoom && camera.max_zoom > camera.min_zoom {
-                format!(
-                    "Lens {} · {:.1}x-{:.1}x",
-                    camera.id, camera.min_zoom, camera.max_zoom
-                )
-            } else {
-                format!("Lens ID {}", camera.id)
-            };
-
-            let status_badge: AnyElement = if is_switching {
-                chip("Switching…", Tone::Accent)
-            } else if is_selected {
-                chip("Active", Tone::Accent)
-            } else {
-                div()
-                    .flex_shrink_0()
-                    .font(Fonts::sans())
-                    .text_size(px(Type::XS))
-                    .text_color(Text::MUTED)
-                    .child("Select")
-                    .into_any_element()
-            };
-
-            let mut row = div()
-                .id(gpui::ElementId::Name(SharedString::from(focus_key.clone())))
-                .key_context("Control")
-                .w_full()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(Space::MD))
-                .rounded(px(Radius::MD))
-                .border_1()
-                .border_color(if is_selected || is_switching {
-                    Accent::main()
-                } else {
-                    SHELL.control_border
-                })
-                .bg(if is_selected || is_switching {
-                    Accent::main().alpha(0.14)
-                } else {
-                    SHELL.control
-                })
-                .px(px(12.0))
-                .py(px(9.0))
-                .cursor_pointer()
-                .hover(|s| s.border_color(SHELL.control_border_hover).bg(SHELL.hover))
-                .focus(|s| s.border_color(Accent::hover()))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .w_full()
-                                .font(Fonts::sans())
-                                .text_size(px(Type::TWO_SM))
-                                .line_height(px(Type::LINE_TWO_SM))
-                                .font_weight(if is_selected || is_switching {
-                                    gpui::FontWeight::SEMIBOLD
-                                } else {
-                                    gpui::FontWeight::MEDIUM
-                                })
-                                .text_color(if is_selected || is_switching {
-                                    Text::PRIMARY
-                                } else {
-                                    Text::BODY
-                                })
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .font(numeric_font(Fonts::MONO))
-                                .text_size(px(Type::XS))
-                                .line_height(px(Type::LINE_XS))
-                                .text_color(Text::MUTED)
-                                .child(sub),
-                        ),
-                )
-                .child(status_badge)
-                .on_click(move |_event, _window, _cx| {
-                    push_effect(SideEffect::SetCamera(id.clone()))
-                })
-                .on_key_down(move |ev, _window, cx| {
-                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        push_effect(SideEffect::SetCamera(key_id.clone()));
-                        cx.stop_propagation();
-                    }
-                });
-
-            if let Some(ctx) = focus.as_deref_mut() {
-                let (handle, idx) = ctx.acquire(&focus_key);
-                row = row.track_focus(&handle).tab_index(idx);
-            }
-
-            row.into_any_element()
-        }))
-        .into_any_element()
-}
-
-/* ------------------------------------------------------------------ */
-/* Publish                                                             */
-/* ------------------------------------------------------------------ */
-
-/// The camera other apps open.
-pub fn publish_panel(state: &AppState) -> AnyElement {
-    publish_panel_with_focus(state, None)
-}
-
-/// Virtual camera output panel with keyboard focus tracking and backend status.
-pub fn publish_panel_with_focus(
-    state: &AppState,
-    mut focus: Option<&mut FocusContext<'_>>,
-) -> AnyElement {
-    let vcam_error = state
-        .core
-        .as_ref()
-        .and_then(|c| c.vcam.as_ref())
-        .and_then(|v| v.error.clone());
-    let state_label = state.vcam_state().unwrap_or("stopped");
-    let running = state_label == "running";
-    let starting = state_label == "starting";
-    let streaming = state.is_streaming();
-
-    let panel = Panel::new("Virtual Camera").action(chip(
-        match state_label {
-            "starting" => "Starting",
-            "running" if streaming => "Live",
-            "running" => "Registered",
-            "error" => "Failed",
-            _ => "Off",
-        },
-        if running && streaming {
-            Tone::Ok
-        } else if running {
-            Tone::Accent
-        } else if state_label == "error" {
-            Tone::Danger
-        } else {
-            Tone::Neutral
-        },
-    ));
-
-    let mut children: Vec<AnyElement> = Vec::new();
-
-    let pending = vcam_error
-        .as_deref()
-        .is_some_and(super::state::vcam_visibility_pending);
-    let vcam_status_el = match vcam_error.as_deref() {
-        Some(_) if pending => prose("If CamWisp Camera is still missing after you reopen your video app, retry registration. See System logs for details."),
-        Some(error) => {
-            let lower = error.to_ascii_lowercase();
-            let (err_title, err_guidance) = if lower.contains("access is denied")
-                || lower.contains("permission")
-                || lower.contains("read-only")
-            {
-                (
-                    "Virtual camera cannot write frames",
-                    "Windows denied write access to the shared camera buffer (often left over from an administrator install). Click Re-register Virtual Camera below, or restart CamWisp as administrator.",
-                )
-            } else if lower.contains("not registered") {
-                (
-                    "Virtual camera driver is not registered",
-                    "Click Register Virtual Camera below and approve the Windows prompt so OBS, Zoom, and Meet can see CamWisp Camera.",
-                )
-            } else {
-                (
-                    "Virtual camera needs attention",
-                    "Try clicking Re-register Virtual Camera below. If it persists, check the System tab logs.",
-                )
-            };
-            tinted_box(
-                Tone::Danger,
-                vec![
-                    div()
-                        .font(Fonts::sans())
-                        .text_size(px(Type::XS))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(Status::DANGER_TEXT)
-                        .child(err_title)
-                        .into_any_element(),
-                    div()
-                        .mt(px(4.0))
-                        .font(Fonts::sans())
-                        .text_size(px(Type::XS))
-                        .line_height(px(Type::LINE_XS))
-                        .text_color(Text::BODY)
-                        .child(err_guidance)
-                        .into_any_element(),
-                    div()
-                        .mt(px(6.0))
-                        .font(Fonts::mono())
-                        .text_size(px(Type::TWO_XS))
-                        .line_height(px(16.0))
-                        .text_color(Text::MUTED)
-                        .child(format!("Details: {error}"))
-                        .into_any_element(),
-                ],
-            )
-        }
-        None => prose(if running && streaming {
-            "Ready in OBS, Zoom, Meet, and Discord. Pick \"CamWisp Camera\" as your webcam."
-        } else if running {
-            "Camera is active and ready. Apps see a stand-in screen until you start streaming from your phone."
-        } else {
-            "Turn this on to make your phone appear as a webcam in Zoom, Meet, OBS, and Discord."
-        }),
-    };
-
-    let vcam_btn_label = if pending || (vcam_error.is_some() && state.vcam_registered()) {
-        "Re-register Virtual Camera"
-    } else if state.vcam_registered() {
-        "Restart Virtual Camera"
-    } else {
-        "Register Virtual Camera"
-    };
-    let vcam_btn = if vcam_error.is_some() || !state.vcam_registered() {
-        Button::primary(vcam_btn_label)
-    } else {
-        Button::new(vcam_btn_label)
-    }
-    .id("publish-restart-vcam")
-    .focus_with(focus.as_deref_mut(), "publish-restart-vcam")
-    .on_click(|_window, _cx| push_effect(SideEffect::RestartVcam));
-
-    children.push(well(vec![
-        Toggle::new("CamWisp Camera", running || starting)
-            .id("publish-vcam-toggle")
-            .focus_with(focus.as_deref_mut(), "publish-vcam-toggle")
-            .detail(rules::vcam_usage_detail(
-                state.vcam_state(),
-                streaming,
-                state.vcam_consumers(),
-            ))
-            .on_change(|enabled, _window, _cx| push_effect(SideEffect::SetVcam(enabled)))
-            .into_element(),
-        div()
-            .mt(px(Space::MD))
-            .child(vcam_status_el)
-            .into_any_element(),
-        div()
-            .mt(px(Space::PAD))
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(10.0))
-            .child(vcam_btn)
-            .into_any_element(),
-    ]));
-
-    let sideways = state.settings.output_rotation == 90 || state.settings.output_rotation == 270;
-
-    let output_summary: SharedString = if state.settings.output_follows_stream {
-        match state.frame_size {
-            Some((w, h)) => format!("Follows phone ({w} x {h})").into(),
-            None => "Follows phone".into(),
-        }
-    } else {
-        format!(
-            "{} x {}",
-            state.settings.output_width, state.settings.output_height
-        )
-        .into()
-    };
-
-    let framing_summary = format!(
-        "{} ({}){}",
-        rotation_label(state.settings.output_rotation),
-        if state.settings.output_mirror {
-            "Mirrored"
-        } else {
-            "Normal"
-        },
-        if state.settings.auto_rotate {
-            ", Auto-rotate on"
-        } else {
-            ""
-        }
-    );
-
-    children.push(section(
-        "Output format",
-        vec![
-            Toggle::new("Follow phone stream", state.settings.output_follows_stream)
-                .id("publish-follow-stream")
-                .focus_with(focus.as_deref_mut(), "publish-follow-stream")
-                .on_change(|enabled, _window, _cx| {
-                    push_effect(SideEffect::SetOutputFollowsStream(enabled))
-                })
-                .into_element(),
-            crate::views::widgets::field(
-                "Output size",
-                Some(output_summary),
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .gap(px(Space::SM))
-                    .children(OUTPUT_SIZE_PRESETS.into_iter().map(|(w, h)| {
-                        let active = !state.settings.output_follows_stream
-                            && state.settings.output_width == w
-                            && state.settings.output_height == h;
-                        pill_button(
-                            format!("out-size-{w}x{h}"),
-                            format!("{w}x{h}"),
-                            active,
-                            false,
-                            focus.as_deref_mut(),
-                            move |_window, _cx| push_effect(SideEffect::SetOutputSize(w, h)),
-                        )
-                    }))
-                    .into_any_element(),
-                Some(
-                    "Choose a fixed size for other apps, or match your phone stream. Portrait video fits inside without stretching."
-                        .into(),
-                ),
-            ),
-            key_value("Orientation & mirror", framing_summary, false),
-            prose("Adjust Mirror, Rotation, and Auto-rotate from Framing in the Camera tab."),
-            sideways
-                .then(|| {
-                    div()
-                        .mt(px(Space::SM))
-                        .mb(px(Space::FIELD_GAP))
-                        .rounded(px(Radius::MD))
-                        .border_1()
-                        .border_color(SHELL.border.alpha(0.45))
-                        .bg(SHELL.raised.alpha(0.6))
-                        .px(px(Space::LG))
-                        .py(px(Space::MD))
-                        .font(Fonts::sans())
-                        .text_size(px(Type::XS))
-                        .line_height(px(Type::LINE_XS))
-                        .text_color(Text::MUTED)
-                        .child(format!(
-                            "Portrait video is fitted inside {} x {} with side bars so nothing is cropped or stretched.",
-                            state.settings.output_width, state.settings.output_height
-                        ))
-                        .into_any_element()
-                })
-                .unwrap_or_else(|| div().into_any_element()),
-        ],
-    ));
-
-    let transport = state
-        .core
-        .as_ref()
-        .map(|c| c.transport.as_str())
-        .unwrap_or("none");
-    let link_label = match transport {
-        "usb" => "USB cable",
-        "lan" => "Wi-Fi",
-        _ => "Not connected",
-    };
-    let link_tone = if transport != "none" && streaming {
-        Some(Tone::Ok)
-    } else if transport != "none" {
-        Some(Tone::Accent)
-    } else {
-        None
-    };
-
-    let mut status_rows = vec![
-        key_value(
-            "What apps receive",
-            if streaming {
-                "Your phone, live"
-            } else if running {
-                "Stand-in screen (not streaming yet)"
-            } else {
-                "Off (not publishing)"
-            },
-            false,
-        ),
-        key_value_toned("Phone link", link_label, link_tone),
-    ];
-    if let Some(backend) = state.vcam_backend() {
-        status_rows.push(key_value("Driver backend", backend.to_string(), false));
-    }
-
-    // --- Audio Stream & VU Meter surfaced directly on Output tab ---
+fn audio_panel(state: &AppState, mut focus: Option<&mut FocusContext<'_>>) -> AnyElement {
+    use phonecam_media::voice::VoiceSettings;
+    let mut children = Vec::new();
+    let panel = Panel::new("Audio");
     let audio_stream_enabled = state.settings.stream_audio;
     let audio_level = state.audio_level.clamp(0.0, 1.0);
     let selected_audio_out = state
@@ -5425,7 +5446,7 @@ pub fn publish_panel_with_focus(
         .map(str::trim)
         .filter(|s| !s.is_empty() && *s != "monitor_only");
     let audio_out_label: SharedString = match selected_audio_out {
-        None => "Monitor only".into(),
+        None => "Meter only".into(),
         Some("default") => "Windows default".into(),
         Some(dev) => dev.to_string().into(),
     };
@@ -5451,7 +5472,7 @@ pub fn publish_panel_with_focus(
         .flex_col()
         .gap(px(Space::SM))
         .child(
-            Toggle::new("Audio Monitor & Output", audio_stream_enabled)
+            Toggle::new("Stream phone microphone", audio_stream_enabled)
                 .id("labs-audio-monitor")
                 .focus_with(focus.as_deref_mut(), "labs-audio-monitor")
                 .detail(Some(if audio_stream_enabled {
@@ -5467,7 +5488,7 @@ pub fn publish_panel_with_focus(
                 .into_element(),
         );
     if audio_stream_enabled {
-        audio_content = audio_content.child(audio_vu_row(audio_level, true, "Input level"));
+        audio_content = audio_content.child(audio_vu_row(audio_level, true, "Processed level"));
         let sync_label = match sync_offset_ms {
             Some(ms) => format!("{ms:+} ms"),
             None => format!("{} ms", crate::theme::EMPTY_VALUE),
@@ -5536,10 +5557,10 @@ pub fn publish_panel_with_focus(
                 .flex()
                 .flex_row()
                 .flex_wrap()
-                .gap(px(Space::XS))
+                .gap(px(8.))
                 .child(pill_button_compact(
                     "audio-out-monitor-only",
-                    "Monitor only (VU meter)",
+                    "Meter only",
                     selected_audio_out.is_none(),
                     false,
                     focus.as_deref_mut(),
@@ -5630,22 +5651,90 @@ pub fn publish_panel_with_focus(
     audio_content = audio_content.child(device_rows);
 
     let audio_element = crate::views::widgets::field(
-        "Audio Monitor & Output",
-        Some(if audio_stream_enabled {
-            audio_out_label
-        } else {
-            "Off".into()
-        }),
+        "Destination",
+        Some(audio_out_label),
         audio_content.into_any_element(),
-        Some("Choose Monitor only to view levels without speaker echo, or route audio to a virtual cable for calls.".into()),
+        Some("Meter only keeps playback muted.".into()),
     );
     children.push(section("Audio & Virtual Mic", vec![audio_element]));
 
-    children.push(section("Right now", status_rows));
-
+    let current = state.settings.voice;
+    let mut presets = div().flex().flex_wrap().gap(px(8.));
+    for (label, c) in VoiceSettings::PRESETS {
+        presets = presets.child(pill_button_compact(
+            format!("voice-{label}"),
+            label,
+            current == c,
+            false,
+            focus.as_deref_mut(),
+            move |_, _| push_effect(SideEffect::SetVoice(c)),
+        ));
+    }
+    let mut robot = current;
+    robot.robot = !robot.robot;
+    children.push(section(
+        "Voice presets",
+        vec![
+            presets.into_any_element(),
+            pill_button_compact(
+                "voice-modulation",
+                "Robot modulation",
+                current.robot,
+                false,
+                focus.as_deref_mut(),
+                move |_, _| push_effect(SideEffect::SetVoice(robot)),
+            ),
+        ],
+    ));
+    for (i, label) in [
+        "Noise reduction",
+        "Room tail reduction",
+        "Bass",
+        "Presence",
+        "Output gain",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut row = div().flex().flex_wrap().gap(px(6.));
+        let choices = if i < 2 {
+            [0, 25, 50, 75, 100]
+        } else {
+            [-6, -3, 0, 3, 6]
+        };
+        for v in choices {
+            let mut c = current;
+            match i {
+                0 => c.noise = v as u8,
+                1 => c.room = v as u8,
+                2 => c.bass = v,
+                3 => c.presence = v,
+                _ => c.gain = v,
+            }
+            let text = if i < 2 {
+                format!("{v}%")
+            } else {
+                format!("{v:+} dB")
+            };
+            row = row.child(pill_button_compact(
+                format!("voice-{i}-{v}"),
+                text,
+                current == c,
+                false,
+                focus.as_deref_mut(),
+                move |_, _| push_effect(SideEffect::SetVoice(c)),
+            ));
+        }
+        children.push(section(*label, vec![row.into_any_element()]));
+    }
+    children.push(
+        div()
+            .text_color(Text::MUTED)
+            .child("Room reduction softens trailing sound. Use headphones to prevent speaker echo.")
+            .into_any_element(),
+    );
     panel.children(children).into_element()
 }
-
 fn rotation_label(rotation: u32) -> &'static str {
     match rotation {
         90 => "90 deg clockwise",
@@ -5926,7 +6015,7 @@ pub fn diagnostics_panel_with_ui(
     };
 
     let audio_route_text = match diag_audio_out {
-        None => "Monitor only (VU meter)".to_string(),
+        None => "Meter only".to_string(),
         Some("default") => "Windows default playback".to_string(),
         Some(dev) => dev.to_string(),
     };
@@ -7035,6 +7124,8 @@ fn preferences_panel_with_focus(
                 key_value("Ctrl+2", "Camera tab", false),
                 key_value("Ctrl+3", "Output tab", false),
                 key_value("Ctrl+4", "System tab", false),
+                key_value("Ctrl+5", "Audio tab", false),
+                key_value("Ctrl+6", "Studio tab", false),
                 key_value(
                     "Tab / Shift+Tab",
                     "Navigate controls (stays inside dialogs)",
@@ -7878,6 +7969,25 @@ mod tests {
         assert_eq!(phonecam_media::LutPreset::Natural.display_name(), "Natural");
     }
 
+    #[test]
+    fn audio_panel_handles_all_presets_and_routes() {
+        let mut state = AppState::default();
+        for (_, voice) in phonecam_media::voice::VoiceSettings::PRESETS {
+            state.settings.voice = voice;
+            for route in [
+                None,
+                Some("default"),
+                Some("CABLE Input (VB-Audio Virtual Cable)"),
+            ] {
+                state.settings.audio_output_device = route.map(String::from);
+                for active in [true, false] {
+                    state.settings.stream_audio = active;
+                    state.audio_sync_offset_ms = Some(-123);
+                    let _ = audio_panel(&state, None);
+                }
+            }
+        }
+    }
     #[test]
     fn rail_scroll_containers_render_with_distinct_ids_across_all_tabs() {
         let state = AppState::default();

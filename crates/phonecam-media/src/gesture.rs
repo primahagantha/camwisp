@@ -1343,6 +1343,7 @@ pub struct GestureDetector {
 
     phase: GesturePhase,
     current_candidate: HandGesture,
+    hold_origin: (f32, f32),
     held_ms: u32,
     cooldown_remaining_ms: u32,
     dropout_grace_ms: u32,
@@ -1389,6 +1390,7 @@ impl GestureDetector {
 
             phase: GesturePhase::Idle,
             current_candidate: HandGesture::None,
+            hold_origin: (0., 0.),
             held_ms: 0,
             cooldown_remaining_ms: 0,
             dropout_grace_ms: 0,
@@ -1859,7 +1861,17 @@ impl GestureDetector {
                     self.challenger_frames = 0;
                 } else if best_gesture != HandGesture::None && best_conf >= min_conf {
                     self.dropout_grace_ms = 0;
+                    // Compare against the start of the hold so gradual swipes cannot accumulate dwell.
+                    if best_gesture == HandGesture::OpenPalm
+                        && self.current_candidate == best_gesture
+                        && (best_cx - self.hold_origin.0).hypot(best_cy - self.hold_origin.1)
+                            > 0.075
+                    {
+                        self.held_ms = 0;
+                        self.hold_origin = (best_cx, best_cy);
+                    }
                     if self.current_candidate == HandGesture::None {
+                        self.hold_origin = (best_cx, best_cy);
                         self.phase = GesturePhase::Candidate;
                         self.current_candidate = best_gesture;
                         self.held_ms = hold_dt_ms;
@@ -1881,6 +1893,7 @@ impl GestureDetector {
                         }
                         if self.challenger_frames >= CHALLENGER_SWITCH_FRAMES {
                             self.phase = GesturePhase::Candidate;
+                            self.hold_origin = (best_cx, best_cy);
                             self.current_candidate = best_gesture;
                             self.held_ms = hold_dt_ms;
                             self.challenger = HandGesture::None;
@@ -3417,6 +3430,20 @@ pub fn detect_gesture_with_dt(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn drifting_palm_requires_a_fresh_stationary_hold() {
+        let mut detector = super::GestureDetector::new();
+        let mut step = |x| {
+            detector
+                .advance_temporal_state(super::HandGesture::OpenPalm, 1., x, 0.5, false, 0.5, 67)
+                .triggered
+        };
+        for i in 0..14 {
+            assert!(!step(0.1 + i as f32 * 0.04));
+        }
+        assert_eq!((0..16).filter(|_| step(0.62)).count(), 1);
+    }
+
     use super::*;
 
     fn make_background(w: usize, h: usize) -> Vec<u8> {
