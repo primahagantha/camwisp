@@ -438,7 +438,7 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
         let in_camera_panel = view.inputs.is_none()
             && view.tab == super::Tab::Capture
             && !view.sidebar_hidden
-            && view.state.is_streaming()
+            && view.state.has_camera_picture()
             && view.state.settings.preview_enabled;
         if view.preview_image.is_some() && !in_camera_panel {
             bar = bar.child(button(

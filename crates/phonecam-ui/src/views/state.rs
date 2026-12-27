@@ -749,11 +749,19 @@ impl AppState {
         self.phase() == "streaming"
     }
 
+    /// A decoded local picture is usable even when the virtual camera cannot publish.
+    /// Only a framebus commit can promote the session to Streaming.
+    pub fn has_camera_picture(&self) -> bool {
+        self.is_streaming()
+            || (self.preview_without_output
+                && self.status.connected
+                && self.has_device()
+                && matches!(self.phase(), "connecting" | "connected"))
+    }
+
     pub fn status_summary(&self) -> StatusSummary {
-        if self.preview_without_output
-            && self.status.connected
-            && self.has_device()
-            && matches!(self.phase(), "connecting" | "connected")
+        if !self.is_streaming()
+            && self.has_camera_picture()
             && self.core.as_ref().is_some_and(|c| c.error.is_none())
         {
             let enabled = self.settings.vcam_enabled;

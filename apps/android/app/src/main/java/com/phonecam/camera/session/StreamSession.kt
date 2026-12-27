@@ -1520,7 +1520,9 @@ class StreamSession(
                 }
             }
 
-            DesktopMessage.StartStream -> startStreaming(force = true)
+            // A second click may arrive while the first picture is still in flight.
+            // Only the channel-loss handler should force a fresh camera session.
+            DesktopMessage.StartStream -> startStreaming()
             DesktopMessage.StopStream -> stopStreaming(notifyPeer = false)
 
             is DesktopMessage.Ping -> sendPong(message.serverNonce)
@@ -1663,6 +1665,10 @@ class StreamSession(
         fps: Int?,
         requestedBitrate: Int?,
     ) {
+        if (streamingJob?.isActive == true && _state.value.isDuplicateStartupVideo(resolution, fps, requestedBitrate)) {
+            sendState()
+            return
+        }
         _state.value = _state.value.copy(
             requestedResolution = resolution,
             requestedFps = fps,
@@ -2412,3 +2418,8 @@ internal fun snapOrientationDegrees(angle: Int): Int? {
         else -> 270
     }
 }
+
+/** Preserve an in-flight capture only when the complete requested configuration matches. */
+internal fun SessionState.isDuplicateStartupVideo(resolution: String, fps: Int?, bitrate: Int?): Boolean =
+    phase == SessionState.Phase.CONNECTING && requestedResolution == resolution &&
+        requestedFps == fps && requestedBitrate == bitrate

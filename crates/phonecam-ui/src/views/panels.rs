@@ -1873,6 +1873,12 @@ fn usb_list_with_ui(
 
     if let rules::UsbReadiness::Device = readiness {
         let forwarding = usb.map(|u| u.forwarding).unwrap_or(false);
+        let usb_connected = state.has_device()
+            && state.phase() != "reconnecting"
+            && state
+                .core
+                .as_ref()
+                .is_some_and(|c| c.transport.as_str() == "usb");
         let devices = usb.map(|u| u.devices.clone()).unwrap_or_default();
         let has_wireless = devices.iter().any(|d| is_wireless_adb_serial(&d.serial));
         let has_offline = devices
@@ -1914,15 +1920,29 @@ fn usb_list_with_ui(
                             .child(card_title),
                     )
                     .child(chip(
-                        if forwarding {
-                            "Tunnel open"
+                        if usb_connected {
+                            if state.is_streaming() {
+                                "Live"
+                            } else {
+                                "Connected"
+                            }
+                        } else if forwarding {
+                            "Waiting for phone"
                         } else {
                             "Detected"
                         },
-                        if forwarding { Tone::Ok } else { Tone::Accent },
+                        if usb_connected {
+                            Tone::Ok
+                        } else {
+                            Tone::Accent
+                        },
                     )),
             )
-            .child(prose(usb_list_summary(&devices, forwarding)));
+            .child(prose(if usb_connected {
+                "CamWisp is connected through the USB tunnel."
+            } else {
+                usb_list_summary(&devices, forwarding)
+            }));
 
         for device in &devices {
             let model_clean = clean_device_model(&device.model);
@@ -1938,11 +1958,7 @@ fn usb_list_with_ui(
             let is_wireless = is_wireless_adb_serial(&device.serial);
             let is_forwarded = is_device_actively_forwarded(state, &devices, forwarding, device);
             let mode_label = if is_forwarded {
-                if is_wireless {
-                    "ADB tunnel active"
-                } else {
-                    "USB link active"
-                }
+                "Tunnel open"
             } else {
                 match action {
                     UsbDeviceAction::UsePhone => {
@@ -3214,7 +3230,13 @@ pub fn capture_panel_with_ui(
     let streaming = state.is_streaming();
     let has_device = state.has_device();
     let phone_for_hdr = state.core.as_ref().and_then(|c| c.phone.as_ref());
-    let action_control = if streaming {
+    let action_control = if state.has_camera_picture() && !streaming {
+        Button::new("Stop preview")
+            .id("capture-stop-preview")
+            .focus_with(focus.as_deref_mut(), "capture-stop-preview")
+            .on_click(|_window, _cx| push_effect(SideEffect::StopStream))
+            .into_any_element()
+    } else if streaming {
         let active_badge = match phone_for_hdr {
             Some(p) if !p.actual_resolution.is_empty() && p.actual_fps > 0 => {
                 format!(
@@ -3276,7 +3298,7 @@ pub fn capture_panel_with_ui(
 
     let mut children: Vec<AnyElement> = Vec::new();
 
-    if state.is_streaming() && state.settings.preview_enabled {
+    if state.has_camera_picture() && state.settings.preview_enabled {
         children.push(
             Button::new("Full screen   F11")
                 .id("camera-screen")

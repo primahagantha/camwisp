@@ -2368,7 +2368,15 @@ impl Runtime {
                         self.last_video_phone_pts_us.store(p_pts, Ordering::Relaxed);
                     }
                     self.session.note_output(ok);
-                    self.state.lock().preview_without_output = !ok;
+                    let changed = {
+                        let mut state = self.state.lock();
+                        let preview_only = !ok;
+                        std::mem::replace(&mut state.preview_without_output, preview_only)
+                            != preview_only
+                    };
+                    if changed {
+                        self.broadcast_state();
+                    }
                 }
                 self.note_stage(2, now_us() - publish_started);
             });
@@ -5034,6 +5042,7 @@ impl Runtime {
     pub fn stop_stream(&self) {
         self.want_stream.store(false, Ordering::Relaxed);
         self.session.note_stop_stream();
+        self.state.lock().preview_without_output = false;
         self.camera_retry_active.store(false, Ordering::Relaxed);
         self.camera_retry.lock().reset();
         self.camera_retry_generation.fetch_add(1, Ordering::SeqCst);

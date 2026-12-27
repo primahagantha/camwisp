@@ -475,98 +475,36 @@ impl Adb {
             .unwrap_or(false)
     }
 
-    /// Starts the phone's stream service, pointing it at the tunnel.
-    ///
-    /// The debug package is tried first because a development build installs
-    /// alongside the release one, and only one of them is running.
+    /// Request a loopback connection through the foreground, user-confirmed activity.
+    /// Never fall through to a second app with a different pairing after a failure.
     pub fn start_phone_session(&self, port: u16, serial: Option<&str>) -> Result<(), String> {
-        let mut last_error = String::from("no CamWisp package answered");
-
-        for package in ["com.phonecam.camera.debug", "com.phonecam.camera"] {
-            if !self.is_package_installed(package, serial) {
-                continue;
-            }
-
-            let component = build_service_component(package);
-            let port_text = port.to_string();
-            let mut output = self.run_for_serial(
-                serial,
-                &[
-                    "shell",
-                    "am",
-                    "start-foreground-service",
-                    "-n",
-                    &component,
-                    "-a",
-                    "com.phonecam.camera.action.CONNECT_MANUAL",
-                    "--es",
-                    "host",
-                    "127.0.0.1",
-                    "--ei",
-                    "port",
-                    &port_text,
-                ],
-                Duration::from_secs(10),
-            )?;
-
-            if is_service_not_exported(&output) {
-                // Release APKs keep CameraStreamService non-exported for security.
-                // Launch the exported MainActivity so the phone opens CamWisp over the USB tunnel.
-                let activity = build_activity_component(package);
-                let act_out = self.run_for_serial(
-                    serial,
-                    &["shell", "am", "start", "-n", &activity],
-                    Duration::from_secs(10),
-                )?;
-                if !act_out.contains("Error") && !act_out.contains("Exception") {
-                    return Ok(());
-                }
-                last_error = act_out.trim().to_string();
-                continue;
-            }
-
-            if is_foreground_service_not_found(&output) {
-                let activity = build_activity_component(package);
-                let _ = self.run_for_serial(
-                    serial,
-                    &["shell", "am", "start", "-n", &activity],
-                    Duration::from_secs(10),
-                );
-                std::thread::sleep(Duration::from_millis(500));
-                output = self.run_for_serial(
-                    serial,
-                    &[
-                        "shell",
-                        "am",
-                        "start-foreground-service",
-                        "-n",
-                        &component,
-                        "-a",
-                        "com.phonecam.camera.action.CONNECT_MANUAL",
-                        "--es",
-                        "host",
-                        "127.0.0.1",
-                        "--ei",
-                        "port",
-                        &port_text,
-                    ],
-                    Duration::from_secs(10),
-                )?;
-            }
-
-            // Capitalised here, unlike `enable_reverse`: the two adb surfaces
-            // word their failures differently and both spellings are real.
-            if !output.contains("Error") && !output.contains("Exception") {
-                return Ok(());
-            }
-            if is_foreground_service_not_found(&output) {
-                last_error = String::from("CamWisp app could not be started in background. Please open CamWisp on your phone and try again.");
-            } else {
-                last_error = output.trim().to_string();
-            }
+        let package = choose_phone_package(|package| self.is_package_installed(package, serial))
+            .ok_or_else(|| "CamWisp package not found".to_string())?;
+        let activity = build_activity_component(package);
+        let port_text = port.to_string();
+        let output = self.run_for_serial(
+            serial,
+            &[
+                "shell",
+                "am",
+                "start",
+                "-n",
+                &activity,
+                "-a",
+                "com.phonecam.camera.action.REQUEST_USB",
+                "--ei",
+                "port",
+                &port_text,
+            ],
+            Duration::from_secs(10),
+        )?;
+        if output.contains("Error")
+            || output.contains("Exception")
+            || output.contains("Permission Denial")
+        {
+            return Err("Unlock your phone and open CamWisp, then retry USB.".into());
         }
-
-        Err(last_error)
+        Ok(())
     }
 
     /// Checks whether a specific package is installed on the device via `pm path`.
@@ -1131,6 +1069,12 @@ pub fn is_signature_mismatch_error(output: &str) -> bool {
     let lower = output.to_lowercase();
     lower.contains("install_failed_update_incompatible")
         || lower.contains("signatures do not match")
+}
+
+fn choose_phone_package(mut installed: impl FnMut(&str) -> bool) -> Option<&'static str> {
+    ["com.phonecam.camera", "com.phonecam.camera.debug"]
+        .into_iter()
+        .find(|package| installed(package))
 }
 
 /// Builds the component string to launch MainActivity for the given package.
@@ -1904,6 +1848,24 @@ mod tests {
             build_serial_args(Some("XYZ123"), &["reverse", "tcp:48721", "tcp:48721"]),
             vec!["-s", "XYZ123", "reverse", "tcp:48721", "tcp:48721"]
         );
+    }
+
+    #[test]
+    fn usb_prefers_the_stable_app_and_never_starts_both() {
+        let mut probes = 0;
+        assert_eq!(
+            choose_phone_package(|_| {
+                probes += 1;
+                true
+            }),
+            Some("com.phonecam.camera")
+        );
+        assert_eq!(probes, 1);
+        assert_eq!(
+            choose_phone_package(|p| p.ends_with(".debug")),
+            Some("com.phonecam.camera.debug")
+        );
+        assert_eq!(choose_phone_package(|_| false), None);
     }
 
     #[test]

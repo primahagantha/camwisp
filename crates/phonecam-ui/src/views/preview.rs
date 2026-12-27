@@ -55,6 +55,7 @@ pub enum StageContent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EmptyAction {
     WaitingForService,
+    RetryUsb(Option<String>),
     StartStreaming {
         enabled: bool,
         title: Option<String>,
@@ -71,7 +72,7 @@ pub enum EmptyAction {
 /// session — the old build showed a scannable code over a dropping phone and
 /// hid the sentence explaining it.
 pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent {
-    let streaming = state.is_streaming();
+    let streaming = state.has_camera_picture();
     if streaming {
         return StageContent::Picture;
     }
@@ -117,8 +118,12 @@ pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent 
     let connected = state.status.connected;
     let has_device = state.has_device();
 
+    let usb_waiting = state.core.as_ref().is_some_and(|c| c.usb.forwarding)
+        && (!has_device || state.phase() == "reconnecting");
     let title = if !connected {
         "Starting CamWisp"
+    } else if usb_waiting {
+        "Waiting for CamWisp on your phone"
     } else if state.phase() == "reconnecting" {
         "Reconnecting to your phone"
     } else if has_device {
@@ -129,8 +134,10 @@ pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent 
 
     let body = if !connected {
         "Starting local CamWisp service. This usually takes a moment."
+    } else if usb_waiting {
+        "Unlock your phone and tap Connect in CamWisp. If no prompt appears, retry USB or update the Android app."
     } else if state.phase() == "reconnecting" {
-        "Your virtual camera holds the last frame while CamWisp reconnects."
+        "Open CamWisp on your phone and check that both devices are on the same network."
     } else if has_device {
         "Your phone is connected and ready to stream."
     } else {
@@ -139,6 +146,8 @@ pub fn stage_content(state: &AppState, pairing_selected: usize) -> StageContent 
 
     let action = if !connected {
         EmptyAction::WaitingForService
+    } else if usb_waiting {
+        EmptyAction::RetryUsb(state.active_forwarding_serial.clone())
     } else if has_device {
         EmptyAction::StartStreaming {
             enabled: connected,
@@ -648,6 +657,14 @@ fn empty_body(content: &StageContent, mut focus: Option<&mut FocusContext<'_>>) 
             .mt(px(Space::SECTION))
             .child(chip("Waiting for local service", Tone::Warn))
             .into_any_element(),
+        EmptyAction::RetryUsb(serial) => {
+            let serial = serial.clone();
+            div().mt(px(Space::SECTION)).flex().flex_row().flex_wrap().gap(px(Space::LG)).justify_center()
+                .child(Button::primary("Retry USB").id("stage-connect-usb").focus_with(focus.as_deref_mut(),"stage-connect-usb")
+                    .on_click(move |_,_|push_effect(SideEffect::ConnectUsb(serial.clone()))).into_any_element())
+                .child(Button::new("Wi-Fi setup").id("stage-show-pairing").focus_with(focus,"stage-show-pairing")
+                    .on_click(|_,_|push_effect(SideEffect::SetTab(super::Tab::Setup))).into_any_element()).into_any_element()
+        }
         EmptyAction::StartStreaming { enabled, .. } => div()
             .mt(px(Space::SECTION))
             .flex()
@@ -1433,6 +1450,54 @@ mod tests {
             ..Default::default()
         });
         state
+    }
+
+    #[test]
+    fn usb_forwarding_does_not_imply_authenticated_video() {
+        let mut state = state_with_device();
+        state.active_forwarding_serial = Some("test-device".into());
+        let core = state.core.as_mut().unwrap();
+        core.usb.forwarding = true;
+        core.phase = phonecam_protocol::StreamPhase::Reconnecting;
+        for present in [true, false] {
+            if !present {
+                state.core.as_mut().unwrap().device = None;
+            }
+            assert!(
+                matches!(stage_content(&state,0), StageContent::Empty{action:EmptyAction::RetryUsb(Some(id)),..} if id=="test-device")
+            );
+        }
+    }
+
+    #[test]
+    fn local_picture_survives_disabled_or_failed_output_without_claiming_live() {
+        use phonecam_protocol::StreamPhase;
+        let mut state = state_with_device();
+        state.preview_without_output = true;
+        for phase in [StreamPhase::Connecting, StreamPhase::Connected] {
+            state.core.as_mut().unwrap().phase = phase;
+            for enabled in [false, true] {
+                state.settings.vcam_enabled = enabled;
+                assert_eq!(stage_content(&state, 0), StageContent::Picture);
+                assert!(!state.is_streaming());
+                assert_eq!(
+                    state.status_summary().headline,
+                    if enabled {
+                        "Camera output unavailable"
+                    } else {
+                        "Preview only"
+                    }
+                );
+            }
+        }
+        state.core.as_mut().unwrap().phase = StreamPhase::Reconnecting;
+        assert!(!state.has_camera_picture());
+        state.core.as_mut().unwrap().phase = StreamPhase::Connected;
+        state.status.connected = false;
+        assert!(!state.has_camera_picture());
+        state.status.connected = true;
+        state.core.as_mut().unwrap().device = None;
+        assert!(!state.has_camera_picture());
     }
 
     #[test]

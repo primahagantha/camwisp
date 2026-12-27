@@ -7,6 +7,9 @@
     the session contract, not of this screen's copy.
 -->
 <resources>
+    <string name="usb_request_title">Connect over USB?</string>
+    <string name="usb_request_detail">Only continue if you requested this connection on your PC. CamWisp may start video on port %1$d.</string>
+    <string name="usb_allow_camera">Allow camera</string>
     <string name="app_name">CamWisp</string>
     <string name="app_tagline">Your phone, as a webcam for your PC</string>
 

@@ -173,7 +173,7 @@ impl AppView {
         if self.inputs.is_some() || self.appearance_open {
             return;
         }
-        if self.state.is_streaming() {
+        if self.state.has_camera_picture() {
             push_effect(SideEffect::StopStream);
         } else if self.state.has_device() {
             push_effect(SideEffect::StartStream);
@@ -1227,6 +1227,11 @@ mod tests {
         view.set_state(state);
         view.toggle_stream();
         assert_eq!(drain_effects(), vec![SideEffect::StartStream]);
+
+        view.state.preview_without_output = true;
+        view.toggle_stream();
+        assert_eq!(drain_effects(), vec![SideEffect::StopStream]);
+        view.state.preview_without_output = false;
 
         // Streaming -> pushes StopStream effect
         if let Some(core) = view.state.core.as_mut() {

@@ -1090,7 +1090,7 @@ fn apply_effect(
                 let busy = view
                     .update(cx, |app, _| {
                         app.inputs.as_ref().is_some_and(|i| i.selected.is_some())
-                            || app.state.is_streaming()
+                            || app.state.has_camera_picture()
                     })
                     .unwrap_or(true);
                 if busy {

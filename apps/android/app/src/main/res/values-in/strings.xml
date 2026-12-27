@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="usb_request_title">Hubungkan lewat USB?</string>
+    <string name="usb_request_detail">Lanjutkan hanya jika kamu meminta koneksi ini dari PC. CamWisp dapat memulai video melalui port %1$d.</string>
+    <string name="usb_allow_camera">Izinkan kamera</string>
     <string name="app_name">CamWisp</string>
     <string name="app_tagline">Ponsel Anda, sebagai webcam untuk PC</string>
 

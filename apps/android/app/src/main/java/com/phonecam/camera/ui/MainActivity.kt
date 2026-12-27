@@ -162,15 +162,31 @@ import kotlinx.coroutines.delay
  * bottom NavigationBar) and Landscape (68dp left NavigationRail + 44dp compact
  * Studio Top Bar + full-height two-column live monitor & scrollable controls).
  */
+internal fun usbConnectPort(action: String?, port: Int): Int? =
+    port.takeIf { action == "com.phonecam.camera.action.REQUEST_USB" && it in 1024..65535 }
+
 class MainActivity : ComponentActivity() {
+    private var usbRequest by mutableStateOf<Int?>(null)
+
+    private fun acceptUsbRequest(request: Intent) {
+        // An exported activity can be launched by any app. Only show a prompt.
+        // Never accept an external host, credentials or a request to start capture.
+        usbRequest = usbConnectPort(request.action, request.getIntExtra("port", 0))
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        acceptUsbRequest(intent)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) acceptUsbRequest(intent)
         enableEdgeToEdge()
         Log.i("main activity created")
         setContent {
             PhoneCamTheme {
-                PhoneCamScreen(viewModel = viewModel())
+                PhoneCamScreen(viewModel = viewModel(), usbPort = usbRequest, dismissUsb = { usbRequest = null })
             }
         }
     }
@@ -187,7 +203,7 @@ private enum class ScreenDestination(
 }
 
 @Composable
-private fun PhoneCamScreen(viewModel: PhoneCamViewModel) {
+private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissUsb: () -> Unit) {
     val context = LocalContext.current
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -278,6 +294,36 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel) {
         permissionRequested = true
         if (cameraGranted) {
             startOrRequestAudio()
+        }
+    }
+
+    val usbPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        cameraGranted = granted || context.hasCameraPermission()
+        permissionRequested = true
+    }
+    if (usbPort != null) {
+        val busy = state.phase == SessionState.Phase.STREAMING || state.phase == SessionState.Phase.CONNECTED
+        if (busy) {
+            LaunchedEffect(usbPort) { dismissUsb() }
+        } else {
+            AlertDialog(
+                onDismissRequest = dismissUsb,
+                title = { Text(stringResource(R.string.usb_request_title)) },
+                text = { Text(stringResource(R.string.usb_request_detail, usbPort)) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        if (context.hasCameraPermission()) {
+                            dismissUsb()
+                            viewModel.connectManually("127.0.0.1", usbPort)
+                        } else {
+                            usbPermission.launch(Manifest.permission.CAMERA)
+                        }
+                    }) {
+                        Text(stringResource(if (cameraGranted) R.string.action_connect else R.string.usb_allow_camera))
+                    }
+                },
+                dismissButton = { TextButton(onClick = dismissUsb) { Text(stringResource(R.string.action_cancel)) } },
+            )
         }
     }
 

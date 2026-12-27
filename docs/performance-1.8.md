@@ -78,3 +78,9 @@ Run `python scripts/android_nav_smoke.py` with a single unlocked USB phone, debu
 ## Website checks
 
 From the repository root with Chrome and Node installed run `npm ci --prefix scripts/web_audit --ignore-scripts` then `node scripts/web_audit/test.cjs`. This exercises interactive controls and axe-core on the landing page and guide at 320, 390, 768 and 1440 CSS pixels. Requests to external sites are blocked. Check outstanding manual contrast findings, screen reader announcements, native keyboard navigation and device behavior separately.
+
+### Preview and USB troubleshooting
+
+Unlock Android and select Connect via USB on the desktop. Confirm the request on the phone. If the cable tunnel is open and the prompt is missing, select Retry USB with both apps updated. Confirm a new pairing on the desktop only if you initiated it. Select Start Streaming once. Preview only means the desktop receives the camera picture while virtual camera output is off. For calls, enable the virtual camera in Output and select CamWisp Camera in the calling app.
+
+An isolated Android 15 test app and instrumented desktop received video over USB and LAN. With virtual camera output disabled, one manual USB start at 1920×1080 with 270° rotation delivered over 800 portrait preview frames. This test did not send video to a calling app. A separate 720p USB pass cycled through six LUT settings and 18 AR settings. No hand command fired. The privacy cover remained active during background processing. Switching presets does not establish tracking accuracy, lens focus, or cutout quality.
