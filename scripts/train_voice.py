@@ -88,8 +88,8 @@ if __name__ == "__main__":
     mu[0],std[0]=0,1
     xx=(x-mu)/std
     gen=np.random.default_rng(181)
-    w=gen.normal(0,.3,(12,8))
-    v=gen.normal(0,.3,8)
+    w=gen.normal(0,.3,(12,24))
+    v=gen.normal(0,.3,24)
     for epoch in range(11):
         for idx in np.array_split(gen.permutation(len(x)),160):
             h=np.tanh(xx[idx]@w)
@@ -105,6 +105,6 @@ if __name__ == "__main__":
     for label, data in zip(("train", "validation", "extra speakers"), (train,test,fresh)):
         t,l = (np.asarray(a) for a in zip(*data))
         baseline = t[:,:8] @ base
-        score = .5*(baseline + np.tanh(t@w)@v) - .15
+        score = .65*baseline + .35*(np.tanh(t@w)@v) - .10
         for name, res in (("old", baseline), ("new", score)):
             print(label, name, "speech windows", sum(l==1), "hits", sum((res>=0)&(l==1)), "false opens", sum((res>=0)&(l==0)))

@@ -25,6 +25,14 @@ document.addEventListener("DOMContentLoaded", () => {
       mobileDrawer.hidden = expanded;
     });
 
+    // Avoid covering keyboard focus once Tab moves beyond the navigation.
+    document.addEventListener("focusin", ({target}) => {
+      if (!mobileDrawer.hidden && target !== menuToggle && !mobileDrawer.contains(target)) {
+        menuToggle.setAttribute("aria-expanded", "false");
+        mobileDrawer.hidden = true;
+      }
+    });
+
     mobileDrawer.querySelectorAll("a").forEach((link) => {
       link.addEventListener("click", () => {
         menuToggle.setAttribute("aria-expanded", "false");

@@ -265,6 +265,8 @@ a {
 }
 
 .hero-title {
+  hyphens: auto;
+  overflow-wrap: anywhere;
   margin: 0 0 18px;
   font-size: clamp(2.1rem, 4.2vw, 3.35rem);
   line-height: 1.12;
@@ -827,16 +829,26 @@ pre code {
 .grade input:focus-visible { outline: 2px solid #51e5c2; outline-offset: 3px; }
 .grade label:has(:checked) { color: #51e5c2; }
 .grade .strength { display: grid; grid-template-columns: 1fr auto; padding-top: 14px; border-top: 1px solid var(--border-strong); }
-.strength input { grid-column: 1/-1; grid-row: 2; width: 100%; height: 28px; }
+.strength input { margin: 0; min-width: 0; grid-column: 1/-1; grid-row: 2; width: 100%; height: 28px; }
 .grade figcaption { grid-column: 1/-1; }
 @media (max-width: 800px) { .grade { grid-template-columns: 1fr; } .grade fieldset { display: flex; flex-wrap: wrap; gap: 0 16px; } .grade .strength { width: 100%; } }
 
 .screens { padding: 12px; }
 .screen-options { display: flex; gap: 4px; margin-bottom: 12px; }
 .screen-options label { position: relative; flex: 1; text-align: center; cursor: pointer; }
-.screen-options input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; cursor: pointer; }
+.screen-options input { margin: 0; position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; cursor: pointer; }
 .screen-options span { display: block; padding: 11px 2px; font-size: 14px; border-radius: 8px; color: var(--text-secondary); }
 .screen-options input:checked + span { color: var(--text-primary); background: var(--bg-surface-elevated); box-shadow: inset 0 -2px #51e5c2; }
+@media (forced-colors: active) {
+  html { color-scheme: light dark; background: Canvas; color: CanvasText; }
+  body, body * { color: CanvasText !important; }
+  a, a * { color: LinkText !important; }
+  a[href] { text-decoration: underline; }
+  button, button * { color: ButtonText !important; }
+  .screen-options input:checked + span,
+  .lab-tab[aria-selected="true"],
+  button[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -4px; }
+}
 .screen-options input:focus-visible + span { outline: 2px solid #51e5c2; }
 .screen-view { display: grid; justify-items: center; }
 .screen-view a { display: none; }

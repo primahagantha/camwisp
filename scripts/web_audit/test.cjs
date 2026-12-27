@@ -27,6 +27,13 @@ async function run(browser, file, width) {
     return route.fulfill({path:resolve('assets',name)});
   });
   await page.goto(pathToFileURL(resolve('website',file)).href);
+  await page.evaluate(() => {
+    window.activated = new Set();
+    document.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (button) window.activated.add(button);
+    }, true);
+  });
   await page.addScriptTag({content:axe.source});
   page.setDefaultTimeout(3500);
   const id = name => page.locator('#'+name);
@@ -45,7 +52,14 @@ async function run(browser, file, width) {
   if (await mobile.isVisible()) {
     await mobile.press('Enter');
     assert.equal(await mobile.getAttribute('aria-expanded'),'true');
+    await page.keyboard.press('Tab');
+    assert(await page.locator('#mobile-nav-drawer a:focus').count());
+    await audit(page,file+' navigation '+width);
     await page.keyboard.press('Escape');
+    assert(await mobile.evaluate(el => el===document.activeElement));
+    await mobile.press('Space');
+    await page.locator('#mobile-nav-drawer a').last().focus();
+    await page.keyboard.press('Tab');
     assert.equal(await mobile.getAttribute('aria-expanded'),'false');
   }
   if (file==='index.html') {
@@ -53,7 +67,12 @@ async function run(browser, file, width) {
     await menu.click();
     assert(await id('hero-download-menu').isVisible());
     await menu.press('ArrowDown');
-    assert(await page.locator('#hero-download-menu a:focus').count());
+    const links = page.locator('#hero-download-menu a');
+    await audit(page,file+' downloads '+width);
+    for (const [key, index] of [['ArrowUp',-1],['Home',0],['End',-1],['ArrowDown',0]]) {
+      await page.keyboard.press(key);
+      assert(await links.nth(index).evaluate(el=>el===document.activeElement),key);
+    }
     await page.keyboard.press('Escape');
     assert(await menu.evaluate(el => el===document.activeElement));
     for(const name of ['screen','grade']) {
@@ -78,6 +97,10 @@ async function run(browser, file, width) {
     }
     await page.keyboard.press('Home');
     assert.equal(await id('tab-luts').getAttribute('aria-selected'),'true');
+    for (const [key, name] of [['ArrowLeft','eco'],['ArrowRight','luts'],['End','eco'],['ArrowLeft','vision']]) {
+      await page.keyboard.press(key);
+      assert(await id('tab-'+name).evaluate(el => el === document.activeElement && el.getAttribute('aria-selected') === 'true'));
+    }
     await id('performance').scrollIntoViewIfNeeded();
     await page.locator('#performance img').evaluate(el=>el.decode());
     if(process.env.CAMWISP_SHOTS) await id('performance').screenshot({path:'target/preview-'+width+'.png'});
@@ -89,6 +112,13 @@ async function run(browser, file, width) {
     }
   }
   await audit(page,file+' after interaction '+width);
+  // A new visible button needs a real activation and an outcome assertion above.
+  assert.deepEqual(await page.locator('button:visible').evaluateAll(buttons =>
+    buttons.filter(b => !window.activated.has(b)).map(b => b.id || b.outerHTML)), []);
+  await page.emulateMedia({forcedColors:'active'});
+  await page.addStyleTag({content:'html {font-size:200% !important}'});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),file+' scaled overflow '+width);
+  await audit(page,file+' forced colors and 200% root font '+width);
   assert.deepEqual(errors,[]);
   await page.close();
 }

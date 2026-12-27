@@ -24,7 +24,7 @@ Raw datasets stay outside the repository. No phone, device bridge or physical mi
 
 ## Desktop keyboard smoke test
 
-On a graphical desktop run `cargo run -p phonecam-app --example ui_only -- --compact --smoke`. Require the final PASS line. The example opens an isolated GPUI view, activates the six tab shortcuts and checks individual Enter events against the expected action for each tab, audio routes, voice presets, strength and EQ options, LUTs, vignette, appearance and sidebar controls. It drains actions without forwarding them to the production runtime. This does not verify actual device changes, pointer hit boxes, screen reader labels or focus traversal order.
+On a graphical desktop run `cargo run -p phonecam-app --example ui_only -- --compact --smoke`. Require the final PASS line. The example opens an isolated GPUI view, activates the six tab shortcuts and checks individual Enter and Space events against the expected action for each tab, audio routes, voice presets, strength and EQ options, LUTs, vignette, resolution, bitrate, face tracking, virtual camera, diagnostics, appearance and sidebar controls. It drains actions without forwarding them to the production runtime. This does not verify actual device changes, pointer hit boxes, screen reader labels or focus traversal order.
 
 ## Decoder and audio probe
 
@@ -43,9 +43,33 @@ Optional arguments after the stream are paths to local mono signed 16-bit little
 
 ## Retrained models and limits
 
-- Speech Commands v0.02. The new gate combines the original logit with a network of eight tanh units over 12 features. Run the training command above with Python 3.14. The script prints the two weight arrays for voice.rs. No recordings or data are embedded. Training used 20,756 windows. Among 2,661 validation speech windows, detections increased from 1,825 to 1,836. False opens on 2,661 tap-only windows increased from 13 to 19. On additional speakers excluded from training and tuning, detections increased from 1,057 to 1,099 of 1,693 and false opens from 9 to 12 of 1,693. The noise recording is shared across evaluation splits. The earlier RMS figures predate retraining.
-- Run `python scripts/kaggle_clips.py target/gesture-recognition-180.zip 60 0 1 2` in a clean target directory. Set CAMWISP_TRACE_POSE=1 and repeat the pose_probe command above with --clips for the resulting files. Run `python scripts/train_palm_motion.py` after all traces finish. This fits a small logistic model to displacement and path length over eight consecutive palm samples. The landmark model itself is unchanged.
-- The validation clips contained 18 left swipes, 23 right swipes and 22 stop palms. The original detector produced 11 unintended palm actions on swipes and 15 correct palm events on stops. Adding the motion classifier alone produced the same event counts. Studio 16 now also waits for 850 ms of observations at startup before confirming a palm. The combined version produced 7 unintended actions and 15 correct palm events. Three false fist events on stop clips remain. These clips informed adjustments and are not an independent estimate of field reliability.
+- Speech Commands v0.02 by Pete Warden (CC BY 4.0). Run the training command above to reproduce the 24-unit tanh network over 12 features. Training used 20,756 windows. Relative to the eight-unit version, speech detections rose from 1,836 to 1,890 of 2,661 and tap-only false opens fell from 19 to 15. Additional speakers scored 1,128 versus 1,099 of 1,693 with 9 versus 12 false opens. The noise source is shared. These splits influenced calibration. At 75% the new processor reduced clean speech by 1.45 dB and tap noise by 6.04 dB. The previous version reduced them by 1.52 and 6.26 dB respectively. A lower false-open count does not guarantee stronger attenuation.
+- For motion calibration use `python scripts/kaggle_clips.py target/gesture.zip 60 0 1 2` on imsparsh/gesture-recognition. Set CAMWISP_TRACE_POSE=1, run pose_probe with --clips on each output and then run scripts/train_palm_motion.py. The existing motion classifier uses eight successive palm observations.
+
+## Experimental landmark training
+
+Run the following locally with nextdoorturing/hand-keypoints-10k and the original OpenCV Zoo model. Keep the output directory separate from the application.
+
+```sh
+uv run --no-project --python 3.12 --with onnx==1.24.0 --with onnxruntime==1.32.0 --with numpy==2.5.5 --with opencv-python-headless python scripts/train_landmarks.py target/hands.zip models/handpose_estimation_mediapipe_2023feb.onnx target/candidate
+```
+
+The script pools the source folders and assigns blocks of 100 image IDs to disjoint folds. It excludes duplicate image bytes and incomplete annotations. It fits XY weights on 3,000 crops, selects ridge strength on 500 and checks the exported ONNX graph on 600. The 21-point mean error fell from 5.18 to 5.06 pixels and the fraction within 10 pixels rose from 88.16% to 88.83%. These crops use annotated orientation and extent. Label provenance and subject independence are unverified. Depth, world coordinates, confidence and handedness are checked against the original outputs.
+
+For a matched replay use the first 22 complete clips per label (pass 22 instead of 60 above) from the validation split. This yields 18 left swipes, 22 right swipes and 22 stops. The startup guard now applies to fists and palms for 850 ms in Studio 16. Palms near the frame edge need another 200 ms of hold. A different gesture cannot confirm an earlier candidate.
+
+| Configuration | Unwanted palms on swipes | Palm events on stops | Fist events on stops |
+|---|---:|---:|---:|
+| Previous | 7 | 15 | 3 |
+| Updated timing | 6 | 16 | 1 |
+| Experimental XY only | 5 | 15 | 2 |
+| Experimental XY and timing | 3 | 16 | 1 |
+
+These clips informed the changes. The candidate stays local pending independent video evaluation and redistribution review. Production keeps the original landmark model.
+
+## Optional Android device navigation
+
+Run `python scripts/android_nav_smoke.py` with a single unlocked USB phone, debug build installed, English or Indonesian labels and the bottom navigation visible. Leave the screen untouched during the test. The script opens the debug activity and checks each tab selection, returning to the starting tab. It never installs an APK or initiates a camera session.
 
 ## Website checks
 

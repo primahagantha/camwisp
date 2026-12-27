@@ -1459,6 +1459,19 @@ impl GestureDetector {
         }
     }
 
+    // Swipes often pause close to the edge before crossing the image.
+    // Require a longer hold there, without excluding off-centre presenters.
+    fn required_hold_ms(&self) -> u32 {
+        if self.mode == GestureMode::StudioSixteen
+            && self.current_candidate == HandGesture::OpenPalm
+            && !(0.2..=0.8).contains(&self.hold_origin.0)
+        {
+            self.debounce_ms.saturating_add(200)
+        } else {
+            self.debounce_ms
+        }
+    }
+
     /// Returns normalized hold progress in `[0.0, 1.0]` toward confirming the current gesture.
     pub fn hold_progress(&self) -> f32 {
         if self.phase != GesturePhase::Candidate
@@ -1467,9 +1480,13 @@ impl GestureDetector {
         {
             return 0.0;
         }
-        let progress = (self.held_ms as f32 / self.debounce_ms.max(1) as f32).clamp(0.0, 1.0);
+        let progress =
+            (self.held_ms as f32 / self.required_hold_ms().max(1) as f32).clamp(0.0, 1.0);
         if self.mode == GestureMode::StudioSixteen
-            && self.current_candidate == HandGesture::OpenPalm
+            && matches!(
+                self.current_candidate,
+                HandGesture::OpenPalm | HandGesture::Fist
+            )
         {
             progress.min(self.observed_ms as f32 / 850.)
         } else {
@@ -1966,8 +1983,14 @@ impl GestureDetector {
 
                     if self.phase == GesturePhase::Candidate
                         && self.current_candidate != HandGesture::None
-                        && self.held_ms >= self.debounce_ms
-                        && (self.current_candidate != HandGesture::OpenPalm || (steady && warm))
+                        && self.current_candidate == best_gesture
+                        && self.held_ms >= self.required_hold_ms()
+                        && match best_gesture {
+                            HandGesture::OpenPalm => steady && warm,
+                            // A rising palm looks like a fist before the fingers unfold.
+                            HandGesture::Fist => warm,
+                            _ => true,
+                        }
                     {
                         triggered = true;
                         self.next_event_id = self.next_event_id.wrapping_add(1).max(1);
@@ -3506,6 +3529,33 @@ mod tests {
         assert!(step());
         assert!(!(0..20).any(|_| step()));
     }
+    #[test]
+    fn studio_waits_for_a_fist_to_finish_entering_the_frame() {
+        let mut d = GestureDetector::with_mode(GestureMode::StudioSixteen);
+        for tick in 1..=13 {
+            let result = d.advance_temporal_state(HandGesture::Fist, 1., 0.5, 0.5, false, 0.6, 67);
+            assert_eq!(result.triggered, tick == 13);
+        }
+    }
+
+    #[test]
+    fn studio_edge_pause_does_not_confirm_until_extended_hold() {
+        for x in [0.1, 0.9] {
+            let mut d = GestureDetector::with_mode(GestureMode::StudioSixteen);
+            for _ in 0..15 {
+                d.advance_temporal_state(HandGesture::None, 0., x, 0.5, false, 0.6, 67);
+            }
+            for tick in 1..=11 {
+                let event =
+                    d.advance_temporal_state(HandGesture::OpenPalm, 1., x, 0.5, false, 0.6, 67);
+                assert_eq!(event.triggered, tick == 11);
+                if tick == 8 {
+                    assert!(d.hold_progress() < 1.);
+                }
+            }
+        }
+    }
+
     #[test]
     fn learned_palm_motion_rejects_horizontal_drift() {
         let mut d = super::PalmMotion::default();

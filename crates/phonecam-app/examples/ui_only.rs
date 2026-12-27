@@ -157,6 +157,7 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
         cx.background_executor()
             .timer(Duration::from_millis(1000))
             .await;
+        let mut tested = 0;
         for tab in Tab::ALL {
             let index = tab.index();
             let key = format!("ctrl-{}", index + 1);
@@ -172,18 +173,21 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
             assert_eq!(actual, tab, "shortcut {key}");
             let target = Tab::ALL[(index + 1) % Tab::ALL.len()];
             let mut check = |id: &str, expected: SideEffect| {
-                window
-                    .update(cx, |v, w, _| {
-                        assert!(v.focus_control(id, w), "missing {id}")
-                    })
-                    .unwrap();
-                handle
-                    .update(cx, |_, w, cx| {
-                        w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx);
-                        let actions = phonecam_ui::drain_effects();
-                        assert_eq!(actions, vec![expected], "{id}");
-                    })
-                    .unwrap();
+                for key in ["enter", "space"] {
+                    window
+                        .update(cx, |v, w, _| {
+                            assert!(v.focus_control(id, w), "missing {id}")
+                        })
+                        .unwrap();
+                    handle
+                        .update(cx, |_, w, cx| {
+                            w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                            let actions = phonecam_ui::drain_effects();
+                            assert_eq!(actions.as_slice(), std::slice::from_ref(&expected), "{id} via {key}");
+                        })
+                        .unwrap();
+                    tested += 1;
+                }
             };
             check(
                 &format!("tab-{}", target.index()),
@@ -261,6 +265,7 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     );
                 }
                 check("lut-studio-vignette", SideEffect::SetVignette(true));
+                check("labs-auto-framing", SideEffect::SetAutoFraming(true));
                 check("labs-hand-gestures", SideEffect::SetHandGestures(true));
                 for fps in [15, 30] {
                     check(
@@ -269,6 +274,18 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     );
                 }
             } else if tab == Tab::Capture {
+                for res in ["auto", "1920x1080", "1280x720", "854x480", "640x360"] {
+                    check(&format!("res-{res}"), SideEffect::SetResolution(res.into()));
+                }
+                for rate in [2, 4, 8, 16] {
+                    check(
+                        &format!("bitrate-{rate}M"),
+                        SideEffect::SetVideo {
+                            fps: Some(30),
+                            bitrate: rate * 1_000_000,
+                        },
+                    );
+                }
                 for fps in [None, Some(15), Some(24), Some(30)] {
                     let label = fps.map_or_else(|| "auto".to_string(), |v| v.to_string());
                     check(
@@ -281,6 +298,13 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 }
             } else if tab == Tab::Publish {
                 check("publish-vcam-toggle", SideEffect::SetVcam(true));
+                check("publish-restart-vcam", SideEffect::RestartVcam);
+            } else if tab == Tab::Diagnostics {
+                check("diag-refresh", SideEffect::RefreshState);
+                check("diag-copy-report", SideEffect::CopyDiagnosticsReport);
+                check("diag-export", SideEffect::ExportDiagnostics);
+                check("diag-open-log", SideEffect::OpenLogFile);
+                check("diag-vcam-test", SideEffect::RunVcamDiagnostics);
             } else if tab == Tab::Setup {
                 check("appearance", SideEffect::ToggleAppearance);
                 check("toggle-panel", SideEffect::ToggleSidebar);
@@ -288,7 +312,7 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
             println!("{key} -> {actual:?}, activation -> {target:?}");
         }
         println!(
-            "PASS: tab shortcuts, keyboard activation, audio routing, voice, LUTs and toolbar"
+            "PASS: {tested} Enter/Space actions, tab shortcuts, keyboard activation, audio routing, voice, LUTs and toolbar"
         );
         cx.update(|cx| cx.quit()).unwrap();
     })
