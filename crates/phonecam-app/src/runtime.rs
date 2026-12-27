@@ -180,6 +180,22 @@ fn elevate_video_thread_priority() {
 #[cfg(not(windows))]
 fn elevate_video_thread_priority() {}
 
+/// Preserve H.264 references by decoding every delta. When another picture
+/// is already waiting, skip expensive effects and both outputs together for
+/// at most two consecutive deltas. Never delay startup or a keyframe.
+fn defer_picture(
+    flags: VideoFlags,
+    decoded: u64,
+    deferred: u8,
+    pending: &VecDeque<IngestPacket>,
+) -> bool {
+    decoded > 0
+        && deferred < 2
+        && !flags.is_keyframe()
+        && !flags.is_codec_config()
+        && pending.iter().any(|p| !p.flags.is_codec_config())
+}
+
 /// Returns the index of the newest keyframe queued in `pending`, if any.
 fn latest_keyframe_index(pending: &VecDeque<IngestPacket>) -> Option<usize> {
     pending.iter().rposition(|pkt| pkt.flags.is_keyframe())
@@ -2200,12 +2216,16 @@ impl Runtime {
                 .name("phonecam-video-rx".to_string())
                 .spawn(move || {
                     elevate_video_thread_priority();
+                    let mut retry_buffer = None;
                     while this.running.load(Ordering::Relaxed)
                         && this.video_generation.load(Ordering::SeqCst) == video_gen
                     {
-                        let mut packet_buf = buf_return_rx
-                            .try_recv()
-                            .unwrap_or_else(|_| Vec::with_capacity(VIDEO_INGEST_BUF_CAPACITY));
+                        // Four buffers bound the channel and decoder lookahead combined.
+                        let Some(mut packet_buf) =
+                            retry_buffer.take().or_else(|| buf_return_rx.recv().ok())
+                        else {
+                            break;
+                        };
                         let read_started = now_us();
                         let Some((flags, pts, total_len)) =
                             read_video_packet_into(&reader_conn, &mut packet_buf)
@@ -2213,6 +2233,7 @@ impl Runtime {
                             if reader_conn.is_closed() {
                                 break;
                             }
+                            retry_buffer = Some(packet_buf);
                             continue;
                         };
                         this.bytes_in
@@ -2242,6 +2263,7 @@ impl Runtime {
         // Pre-allocated lookahead queue (capacity 4) for zero-allocation catch-up when
         // a newer keyframe is already queued behind stale GOP frames.
         let mut pending_packets: VecDeque<IngestPacket> = VecDeque::with_capacity(4);
+        let mut deferred = 0u8;
 
         loop {
             if !self.running.load(Ordering::Relaxed) {
@@ -2357,6 +2379,12 @@ impl Runtime {
             let pts_us = packet.pts.max(0) as u64;
             let decoded_result = decoder.decode_and_process(payload, pts_us, |planes, p_pts| {
                 self.note_stage(1, now_us() - decode_started);
+                if defer_picture(packet.flags, decoded, deferred, &pending_packets) {
+                    deferred += 1;
+                    self.skipped_frames.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                deferred = 0;
                 let publish_started = now_us();
                 scratch.commit = None;
                 self.publish_planes(planes, p_pts, &mut scratch);
@@ -2429,6 +2457,10 @@ impl Runtime {
             }
         }
 
+        // The reader can be waiting on any one of the pool, queue or socket.
+        // Release both channel waits before joining it on stop or reconnect.
+        drop(buf_return_tx);
+        drop(packet_rx);
         conn.close();
         if let Ok(handle) = reader_handle {
             let _ = handle.join();
@@ -8118,6 +8150,28 @@ mod tests {
         assert!(gen2 > gen1);
 
         runtime.refresh_audio_devices();
+    }
+
+    #[test]
+    fn preview_catchup_is_bounded_and_preserves_first_frame_and_keyframes() {
+        let delta = VideoFlags::NONE;
+        let mut pending = VecDeque::new();
+        let packet = |flags| IngestPacket {
+            flags,
+            pts: 1,
+            total_len: VIDEO_HEADER_SIZE,
+            buf: Vec::new(),
+        };
+        assert!(!defer_picture(delta, 1, 0, &pending));
+        pending.push_back(packet(VideoFlags::CODEC_CONFIG));
+        assert!(!defer_picture(delta, 1, 0, &pending));
+        pending.push_back(packet(delta));
+        assert!(!defer_picture(delta, 0, 0, &pending));
+        assert!(!defer_picture(VideoFlags::KEYFRAME, 1, 0, &pending));
+        assert!(!defer_picture(VideoFlags::CODEC_CONFIG, 1, 0, &pending));
+        assert!(defer_picture(delta, 1, 0, &pending));
+        assert!(defer_picture(delta, 2, 1, &pending));
+        assert!(!defer_picture(delta, 3, 2, &pending));
     }
 
     #[test]
