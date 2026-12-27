@@ -16,6 +16,8 @@ Run `python scripts/gesture_eval/episodes.py observations.csv`. The command read
 
 - Select `landmarks` or `silhouette` for the actual backend. Split `default` from `personal` calibration.
 - Use `core_three` for open_palm, peace_v and shaka_call. The `all_six` mode adds index_point, pinch_ok and thumbs_up.
+- Use `studio_ten` for the Studio 10 preset. The landmarks backend adds `fist`, `three`, `horns` and `love`. The silhouette fallback supports only the six legacy poses. Keep the actual backend in each row.
+- Check `untested_poses` before comparing runs. A null `recall_per_pose` means zero trials. A score of zero means trials were recorded and every first action was wrong or missing. The on-screen Match score is detector feedback and does not measure recall.
 - Record the pose that caused each executed command with its millisecond offset, ordered by time. Leave events empty for a miss or a correct rejection. Exclude practice and pointer sessions.
 - The matrix counts the first action per episode. Precision divides correct first actions by all commands, including repeats and false triggers. Recall divides correct first actions by positive episodes. Exactly-once success also requires no second command.
 - The p95 uses correct first actions only. Report it alongside missed gestures. A null metric indicates a missing denominator. Zero events during negative observation include a one-sided 95% Poisson upper bound. Report the observation hours alongside it.

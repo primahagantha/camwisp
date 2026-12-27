@@ -8,6 +8,24 @@ def observation(n, pose, events, duration=1000, backend="landmarks"):
 
 
 class Episodes(unittest.TestCase):
+    def test_studio_ten_distinguishes_missed_and_unobserved_poses(self):
+        rows = [dict(observation(i, pose, pose + "@610"), mode="studio_ten")
+                for i, pose in enumerate(("fist", "three", "horns", "love"))]
+        rows.append(dict(observation(4, "horns", ""), mode="studio_ten"))
+        result = evaluate(rows)["landmarks/studio_ten/default"]
+        self.assertEqual(len(result["untested_poses"]), 6)
+        self.assertEqual(result["recall_per_pose"]["horns"], 0.5)
+        self.assertIsNone(result["recall_per_pose"]["peace_v"])
+        self.assertEqual(result["recall_per_pose"]["love"], 1)
+
+    def test_silhouette_cannot_claim_landmark_actions(self):
+        row = dict(observation(1, "none", "fist@540", backend="silhouette"), mode="studio_ten")
+        with self.assertRaises(ValueError):
+            evaluate([row])
+        row["events"] = ""
+        result = evaluate([row])["silhouette/studio_ten/default"]
+        self.assertEqual(len(result["untested_poses"]), 6)
+
     def test_wrong_missed_and_repeated(self):
         data = [observation(1, "peace_v", "peace_v@540 peace_v@990"),
                 observation(2, "shaka_call", ""),

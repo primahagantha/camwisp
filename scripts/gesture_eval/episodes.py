@@ -8,6 +8,8 @@ from pathlib import Path
 
 CORE = ("open_palm", "peace_v", "shaka_call")
 ALL = CORE + ("index_point", "pinch_ok", "thumbs_up")
+STUDIO = ALL + ("fist", "three", "horns", "love")
+MODES = {"core_three": CORE, "all_six": ALL, "studio_ten": STUDIO}
 FIELDS = "backend mode profile episode expected duration_ms events".split()
 
 
@@ -15,7 +17,7 @@ def divide(a, b):
     return a / b if b else None
 
 
-def summarize(rows):
+def summarize(rows, supported):
     matrix = defaultdict(Counter)
     latencies = []
     total = hits = exact = extra = negatives = false_events = emitted = 0
@@ -37,6 +39,11 @@ def summarize(rows):
     return {
         "positive_episodes": total,
         "first_action_matrix": matrix,
+        "untested_poses": [pose for pose in supported if pose not in matrix],
+        "recall_per_pose": {
+            pose: divide(matrix.get(pose, {}).get(pose, 0), sum(matrix.get(pose, {}).values()))
+            for pose in supported
+        },
         "precision": divide(hits, emitted),
         "recall": divide(hits, total),
         "exactly_once_rate": divide(exact, total),
@@ -50,6 +57,12 @@ def summarize(rows):
     }
 
 
+def supported_poses(backend, mode):
+    if mode == "studio_ten" and backend == "silhouette":
+        return ALL
+    return MODES[mode]
+
+
 def evaluate(rows):
     groups = defaultdict(list)
     seen = set()
@@ -60,7 +73,7 @@ def evaluate(rows):
             backend, mode, profile, episode, expected, duration, events = (row[k].strip() for k in FIELDS)
             if backend not in ("landmarks", "silhouette") or profile not in ("default", "personal"):
                 raise ValueError
-            allowed = {"core_three": CORE, "all_six": ALL}[mode]
+            allowed = supported_poses(backend, mode)
             key = (backend, mode, profile)
             if not episode or (key, episode) in seen or expected not in (*allowed, "none"):
                 raise ValueError
@@ -80,7 +93,7 @@ def evaluate(rows):
             raise ValueError(f"Invalid or duplicate episode on row {line}") from exc
     if not groups:
         raise ValueError("No observations")
-    return {"/".join(key): summarize(batch) for key, batch in groups.items()}
+    return {"/".join(key): summarize(batch, supported_poses(*key[:2])) for key, batch in groups.items()}
 
 
 if __name__ == "__main__":
