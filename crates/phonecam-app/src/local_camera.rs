@@ -129,6 +129,47 @@ fn planes<'a>(nv12: &'a [u8], chroma: &'a mut [u8], w: u32, h: u32) -> Result<Yu
     })
 }
 
+// YUY2 stores Y0 U Y1 V per pair. Average chroma vertically for 4:2:0.
+fn unpack_yuy2(src: &[u8], dst: &mut [u8], w: u32, h: u32) -> Result<()> {
+    let n = pixels(w, h)?;
+    ensure!(
+        src.len() == 2 * n && dst.len() == n + n / 2,
+        "Unexpected YUY2 layout"
+    );
+    let (y, uv) = dst.split_at_mut(n);
+    let width = w as usize;
+    for ((rows, luma), color) in src
+        .chunks_exact(width * 4)
+        .zip(y.chunks_exact_mut(width * 2))
+        .zip(uv.chunks_exact_mut(width))
+    {
+        let (top, bottom) = rows.split_at(width * 2);
+        for x in 0..width {
+            luma[x] = top[2 * x];
+            luma[width + x] = bottom[2 * x];
+            color[x] = (top[2 * x + 1] as u16 + bottom[2 * x + 1] as u16).div_ceil(2) as u8;
+        }
+    }
+    Ok(())
+}
+
+// Request decoded output only. MF may insert its MJPEG decoder for compressed sources.
+fn negotiate(mut select: impl FnMut(GUID) -> Result<(GUID, u32, u32)>) -> Result<(bool, u32, u32)> {
+    let mut last = None;
+    for subtype in [MFVideoFormat_NV12, MFVideoFormat_YUY2] {
+        match select(subtype).and_then(|(actual, w, h)| {
+            ensure!(actual == subtype, "Unexpected camera subtype");
+            pixels(w, h)?;
+            Ok((actual == MFVideoFormat_YUY2, w, h))
+        }) {
+            Ok(mode) => return Ok(mode),
+            Err(err) => last = Some(err),
+        }
+    }
+    Err(last.unwrap_or_else(|| anyhow::anyhow!("No output format")))
+        .context("Select a camera with NV12 or YUY2 output. MJPEG requires a Windows decoder.")
+}
+
 fn copy_frame(sample: &IMFSample, dst: &mut [u8]) -> Result<()> {
     // SAFETY: Retain the sample and buffer until the copy completes. 2D
     // buffers strip driver pitch. Linear samples must be tightly packed.
@@ -174,23 +215,26 @@ pub fn capture(
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let attrs = attributes()?;
             // SAFETY: The reader and media types remain live for negotiation.
-            // Accept only NV12 and stop on any subsequent format change.
-            let (reader, w, h) = unsafe {
+            let reader = unsafe {
                 attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
-                let reader = MFCreateSourceReaderFromMediaSource(&source, &attrs)?;
+                MFCreateSourceReaderFromMediaSource(&source, &attrs)?
+            };
+            // SAFETY: Synchronous negotiation on the reader's owning thread.
+            let (yuy2, w, h) = negotiate(|subtype| unsafe {
                 let format = MFCreateMediaType()?;
                 format.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                format.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
+                format.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
                 reader.SetCurrentMediaType(stream, None, &format)?;
                 let current = reader.GetCurrentMediaType(stream)?;
-                ensure!(
-                    current.GetGUID(&MF_MT_SUBTYPE)? == MFVideoFormat_NV12,
-                    "Camera has no NV12 output"
-                );
                 let size = current.GetUINT64(&MF_MT_FRAME_SIZE)?;
-                (reader, (size >> 32) as u32, size as u32)
-            };
+                Ok((
+                    current.GetGUID(&MF_MT_SUBTYPE)?,
+                    (size >> 32) as u32,
+                    size as u32,
+                ))
+            })?;
             let n = pixels(w, h)?;
+            let mut packed = vec![0; if yuy2 { 2 * n } else { 0 }];
             let mut nv12 = vec![0; n + n / 2];
             let mut chroma = vec![0; n / 2];
             while !stop.load(Ordering::Acquire) {
@@ -215,7 +259,12 @@ pub fn capture(
                     "Camera stopped or changed format"
                 );
                 if let Some(sample) = sample {
-                    copy_frame(&sample, &mut nv12)?;
+                    if yuy2 {
+                        copy_frame(&sample, &mut packed)?;
+                        unpack_yuy2(&packed, &mut nv12, w, h)?;
+                    } else {
+                        copy_frame(&sample, &mut nv12)?;
+                    }
                     publish(planes(&nv12, &mut chroma, w, h)?)?;
                 }
             }
@@ -232,6 +281,58 @@ pub fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_checks_decoded_type_and_size() {
+        assert_eq!(negotiate(|t| Ok((t, 640, 480))).unwrap(), (false, 640, 480));
+        assert_eq!(
+            negotiate(|t| {
+                ensure!(t == MFVideoFormat_YUY2, "unsupported");
+                Ok((t, 640, 480))
+            })
+            .unwrap(),
+            (true, 640, 480)
+        );
+        assert!(negotiate(|_| Ok((MFVideoFormat_MJPG, 640, 480))).is_err());
+        assert!(negotiate(|t| Ok((t, 641, 480))).is_err());
+    }
+    #[test]
+    fn yuy2_subsamples_each_pair_of_rows() {
+        let input = [1, 0, 2, 255, 3, 3, 4, 255, 5, 200, 6, 50, 7, 0, 8, 10];
+        let mut dst = [0; 12];
+        unpack_yuy2(&input, &mut dst, 2, 4).unwrap();
+        assert_eq!(dst, [1, 2, 3, 4, 5, 6, 7, 8, 2, 255, 100, 30]);
+        assert!(unpack_yuy2(&input[..15], &mut dst, 2, 4).is_err());
+    }
+    #[test]
+    fn padded_yuy2_surface_reaches_planar_output() -> Result<()> {
+        with_media(|| {
+            let mut bytes = [0u8; 34 * 16 * 2];
+            // SAFETY: The surface is in memory only and the compact buffer covers all 16 rows.
+            let sample = unsafe {
+                let sample = MFCreateSample()?;
+                let buffer = MFCreate2DMediaBuffer(34, 16, MFVideoFormat_YUY2.data1, false)?;
+                for (i, pair) in bytes.chunks_exact_mut(4).enumerate() {
+                    pair.copy_from_slice(&[(i / 17) as u8, 20, 200, 180]);
+                }
+                buffer.cast::<IMF2DBuffer>()?.ContiguousCopyFrom(&bytes)?;
+                sample.AddBuffer(&buffer)?;
+                sample
+            };
+            bytes.fill(0);
+            copy_frame(&sample, &mut bytes)?;
+            let mut output = [0; 816];
+            unpack_yuy2(&bytes, &mut output, 34, 16)?;
+            let mut chroma = [0; 272];
+            let p = planes(&output, &mut chroma, 34, 16)?;
+            for (i, row) in p.y.chunks_exact(34).enumerate() {
+                assert_eq!(row[..2], [i as u8, 200]);
+            }
+            assert_eq!(p.u, &[20; 136]);
+            assert_eq!(p.v, &[180; 136]);
+            Ok(())
+        })
+    }
+
     #[test]
     fn synthetic_mf_surface_preserves_rows() -> Result<()> {
         with_media(|| {

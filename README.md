@@ -33,7 +33,7 @@ Open the Windows desktop app and choose **Start camera** beside a webcam or a vi
 
 Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** returns to the studio. **Appearance** previews an accent color and interface font before saving. These controls are in the source build after 1.6.6.
 
-This experimental mode is absent from the 1.6.6 installer. It needs a Windows Media Foundation source that can deliver NV12. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
+This experimental mode is absent from the 1.6.6 installer. CamWisp requests NV12 first, then YUY2. MJPEG webcams need a Windows Media Foundation decoder that can supply one of these formats. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
 
 ### Studio 10 gesture guide (1.6.7 candidate)
 
