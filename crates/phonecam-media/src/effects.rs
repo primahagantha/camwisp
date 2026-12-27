@@ -1125,6 +1125,12 @@ fn edge_alpha(old: u8, raw: u8, previous: u8, diff: u32, alpha: u32) -> u32 {
     if raw <= 16 && old >= 160 {
         return 256;
     }
+    // A one-mask false foreground spike can expose a patch of the real room.
+    // Only defer newly opaque pixels on a stable, previously transparent patch.
+    // Motion (including chroma-only changes) still takes the fast path.
+    if diff <= 2 && old <= 16 && previous <= 16 && raw >= 160 {
+        return 0;
+    }
     // Two consistent masks confirm motion even when foreground matches the wall.
     if old.abs_diff(raw) >= 48 && raw.abs_diff(previous) <= 10 {
         return alpha.max(224);
@@ -5506,6 +5512,23 @@ mod tests {
         assert_eq!(edge_alpha(120, 132, 109, 40, 220), 220);
         assert_eq!(edge_alpha(192, 4, 210, 0, 80), 256);
     }
+    #[test]
+    fn matte_smoother_rejects_single_foreground_flash_without_freezing_motion() {
+        let mut s = MatteSmoother::new();
+        let y = [80; 4];
+        s.smooth(&[0; 4], &y, 2, 2);
+        let next = [250, 250, 250, 0];
+        let moved = [80, 80, 155, 80];
+        let first = s.smooth(&next, &moved, 2, 2).to_vec();
+        assert_eq!(&first[..2], &[0, 0]);
+        assert!(first[2] > 210);
+        assert_eq!(s.smooth_with_gate(&next, &moved, 2, 2, 0, false), first);
+        let second = s.smooth(&[0, 250, 0, 0], &moved, 2, 2);
+        assert_eq!(second[0], 0);
+        assert!(second[1] > 210);
+        assert_eq!(second[2], 0);
+    }
+
     #[test]
     fn matte_smoother_confirms_isoluminant_edges_only_on_new_masks() {
         let mut s = MatteSmoother::new();
