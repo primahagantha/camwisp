@@ -5,7 +5,7 @@
 !include "LogicLib.nsh"
 
 Name "CamWisp"
-OutFile "..\dist\installer\PhoneCam-Setup-1.6.7.exe"
+OutFile "..\dist\installer\PhoneCam-Setup-1.7.0.exe"
 InstallDir "$PROGRAMFILES64\PhoneCam"
 InstallDirRegKey HKLM "Software\PhoneCam" "Install_Dir"
 RequestExecutionLevel admin
@@ -104,7 +104,7 @@ Section "CamWisp Core (required)" SecCore
 
   ; Write uninstaller and Add/Remove Programs entry
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayName" "CamWisp"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayVersion" "1.6.7"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayVersion" "1.7.0"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "Publisher" "CamWisp"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "DisplayIcon" "$INSTDIR\camwisp.ico"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\PhoneCam" "UninstallString" '"$INSTDIR\uninstall.exe"'
