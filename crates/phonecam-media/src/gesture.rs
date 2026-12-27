@@ -41,6 +41,8 @@ pub enum GestureMode {
     /// Six learned poses plus four geometric poses on the landmark backend.
     #[default]
     StudioTen,
+    /// Studio Ten plus opt-in landmark motion controls.
+    StudioSixteen,
 }
 
 /// Supported hand gesture classifications.
@@ -103,6 +105,44 @@ fn extra_pose(hand: &HandKeypoints, f: &[f32; KP_FEATURES]) -> Option<HandGestur
         7 if tucked => Some(HandGesture::Three),
         9 if tucked => Some(HandGesture::Horns),
         9 if f[18] > 0.62 && f[19] > 0.88 && f[16] < 0.3 => Some(HandGesture::Love),
+        _ => None,
+    }
+}
+
+// A foreshortened curled finger can be longer than its PIP in reconstructed 3D.
+// Require agreement between the projected tip direction and the 3D knuckle angles.
+fn upright_pose(hand: &HandKeypoints, f: &[f32; KP_FEATURES]) -> Option<HandGesture> {
+    let p = &hand.lm_img_norm;
+    if !(0.86..=1.).contains(&hand.confidence)
+        || !(0.1..=10.).contains(&hand.img_aspect)
+        || !p.iter().flatten().all(|v| (0.0..=1.).contains(v))
+        || !f.iter().all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let len = |i: usize, j: usize| ((p[i][0] - p[j][0]) * hand.img_aspect).hypot(p[i][1] - p[j][1]);
+    let scale = len(0, 9);
+    if !(0.035..=0.4).contains(&scale)
+        || p[9][1] >= p[0][1]
+        || len(4, 9) > 0.76 * scale
+        || f[19] > 0.88
+    {
+        return None;
+    }
+    let mut mask = 0;
+    for j in 0..4 {
+        let k = j * 4;
+        let tip = k + 8;
+        let up = (p[tip - 2][1] - p[tip][1]) / scale;
+        if up > 0.15 && f[k] < 0.28 && f[k + 2] > 1.10 {
+            mask |= 1 << j;
+        } else if up > 0.035 || f[k + 2] > 1.03 || f[k + 1] < 0.30 {
+            return None;
+        }
+    }
+    match mask {
+        7 => Some(HandGesture::Three),
+        9 => Some(HandGesture::Horns),
         _ => None,
     }
 }
@@ -1590,8 +1630,18 @@ impl GestureDetector {
             let probs = compute_keypoint_mlp_probs(&feats);
             let (mut gesture, mut confidence, ambiguous) =
                 classify_keypoint_probs(&probs, self.mode);
-            if self.mode == GestureMode::StudioTen && hands.len() == 1 {
-                if let Some(pose) = extra_pose(hand, &feats) {
+            if matches!(
+                self.mode,
+                GestureMode::StudioTen | GestureMode::StudioSixteen
+            ) && hands.len() == 1
+            {
+                if let Some(pose) = extra_pose(hand, &feats).or_else(|| {
+                    if self.mode == GestureMode::StudioSixteen {
+                        upright_pose(hand, &feats)
+                    } else {
+                        None
+                    }
+                }) {
                     gesture = pose;
                     confidence = hand.confidence;
                 }
@@ -1603,6 +1653,10 @@ impl GestureDetector {
                         confidence = proto_sim;
                     }
                 }
+            }
+            if gesture == HandGesture::ThumbsUp && feats[27] > 0.35 {
+                gesture = HandGesture::None;
+                any_ambiguous = true;
             }
             if ambiguous && gesture == HandGesture::None {
                 any_ambiguous = true;
@@ -1639,7 +1693,9 @@ impl GestureDetector {
         }
         let min_conf = match self.mode {
             GestureMode::CoreThree => KP_SCORE_THRESHOLD_CORE_THREE,
-            GestureMode::AllSix | GestureMode::StudioTen => KP_SCORE_THRESHOLD_ALL_SIX,
+            GestureMode::AllSix | GestureMode::StudioTen | GestureMode::StudioSixteen => {
+                KP_SCORE_THRESHOLD_ALL_SIX
+            }
         };
         self.advance_temporal_state(
             best_gesture,
@@ -1742,7 +1798,9 @@ impl GestureDetector {
 
         let min_conf = match self.mode {
             GestureMode::CoreThree => SCORE_THRESHOLD_CORE_THREE,
-            GestureMode::AllSix | GestureMode::StudioTen => SCORE_THRESHOLD_ALL_SIX,
+            GestureMode::AllSix | GestureMode::StudioTen | GestureMode::StudioSixteen => {
+                SCORE_THRESHOLD_ALL_SIX
+            }
         };
         self.advance_temporal_state(
             best_gesture,
@@ -2968,7 +3026,9 @@ fn classify_from_probs_with_thresholds(
     }
 
     let (score_thresh, margin_thresh) = match mode {
-        GestureMode::AllSix | GestureMode::StudioTen => (all_six_score, all_six_margin),
+        GestureMode::AllSix | GestureMode::StudioTen | GestureMode::StudioSixteen => {
+            (all_six_score, all_six_margin)
+        }
         GestureMode::CoreThree => (core_three_score, core_three_margin),
     };
 
@@ -3171,7 +3231,7 @@ pub fn compute_keypoint_mlp_probs(feats: &[f32; KP_FEATURES]) -> [f32; N_CLASSES
 
 /// Suppresses **all** gestures when the hand centroid or index fingertip overlaps the
 /// face/mouth/chin exclusion zone (prevents chin-rest, glasses-adjust, "shhh", and drinking false triggers).
-fn is_near_face_or_mouth(
+pub(crate) fn is_near_face_or_mouth(
     hand: &HandKeypoints,
     face: Option<FaceRect>,
     face_landmarks: Option<&[(f32, f32); 5]>,
@@ -4440,7 +4500,7 @@ mod tests {
                 HandGesture::PeaceV,
                 HandGesture::ShakaCall,
             ],
-            GestureMode::AllSix | GestureMode::StudioTen => &[
+            GestureMode::AllSix | GestureMode::StudioTen | GestureMode::StudioSixteen => &[
                 HandGesture::OpenPalm,
                 HandGesture::PeaceV,
                 HandGesture::IndexPoint,

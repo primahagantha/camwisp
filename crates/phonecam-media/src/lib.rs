@@ -30,6 +30,8 @@
 )]
 
 mod brackets;
+mod studio;
+pub use studio::StudioAction;
 pub mod effects;
 pub mod face_detect;
 pub mod gesture;

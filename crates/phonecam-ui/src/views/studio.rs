@@ -437,7 +437,22 @@ pub fn output_panel(
             focus,
         ))
         .when(settings.hand_gestures, |el| {
-            el.child(
+            let sixteen = settings.gesture_mode == phonecam_media::GestureMode::StudioSixteen;
+            el.child(button(
+                Button::new(if sixteen {
+                    "Switch to Studio 10"
+                } else {
+                    "Try Studio 16"
+                }),
+                "local-studio-mode",
+                SideEffect::SetGestureMode(if sixteen {
+                    phonecam_media::GestureMode::StudioTen
+                } else {
+                    phonecam_media::GestureMode::StudioSixteen
+                }),
+                focus,
+            ))
+            .child(
                 div()
                     .text_color(Text::BODY)
                     .child("Hold V for zoom, shaka to reset. Focus stays with your webcam."),

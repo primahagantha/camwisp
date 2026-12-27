@@ -1744,9 +1744,18 @@ fn apply_portrait_blur_impl(
     }
 }
 
-/// Precomputed 256-entry Gaussian range-weight table for joint-bilateral luma edge guidance.
-///
-/// Maps `|luma_a - luma_b|` (`0..=255`) to fixed-point weight in `[1, 256]` (`sigma_r = 14.0`).
+/// Center-aligned quadratic B-spline taps in Q6. At a cell boundary the
+/// adjacent kernels meet at [0,32,32] and [32,32,0], avoiding stair steps.
+#[inline]
+fn matte_axis(pixel: usize, output: usize, source: usize) -> (isize, [u32; 3]) {
+    let t = ((2 * pixel + 1) as u64 * source as u64 * 8 / output as u64) as usize;
+    let frac = (t % 16) as u32;
+    let left = ((16 - frac) * (16 - frac) + 4) / 8;
+    let right = (frac * frac + 4) / 8;
+    ((t / 16) as isize, [left, 64 - left - right, right])
+}
+
+/// Gaussian luma range weights in [1, 256] with sigma 14.
 /// A non-zero floor (`1`) ensures weight sums can never degenerate to zero on high-contrast corners.
 fn bilateral_range_lut() -> &'static [u16; 256] {
     static LUT: OnceLock<[u16; 256]> = OnceLock::new();
@@ -2140,7 +2149,6 @@ pub fn apply_background_effect_with_matte(
 
     // 3x3 Chroma + Luma joint-bilateral upsampling of `smoothed_matte` (`mw x mh`).
     {
-        const SPATIAL_W: [[u32; 3]; 3] = [[1, 2, 1], [2, 4, 2], [1, 2, 1]];
         let smoothed = &scratch.matte_smoother.prev_matte[..matte_len];
         let m_luma = &scratch.matte_luma_ds[..matte_len];
         let m_chroma = &scratch.matte_chroma_ds[..matte_len];
@@ -2152,24 +2160,24 @@ pub fn apply_background_effect_with_matte(
         let max_my = mh as isize - 1;
 
         for dy in 0..ds4_h {
-            let cy = (((dy * mh) + (ds4_h / 2)) / ds4_h).min(mh - 1) as isize;
+            let (cy, wy) = matte_axis(dy, ds4_h, mh);
             let ds_row = dy * ds4_w;
             for dx in 0..ds4_w {
-                let cx = (((dx * mw) + (ds4_w / 2)) / ds4_w).min(mw - 1) as isize;
+                let (cx, wx) = matte_axis(dx, ds4_w, mw);
                 let guide_y = luma_ds4[ds_row + dx];
                 let guide_c = chroma_ds4[ds_row + dx];
 
                 let mut acc_a = 0u32;
                 let mut acc_w = 0u32;
 
-                for ky in 0..3usize {
+                for (ky, weight_y) in wy.into_iter().enumerate() {
                     let sy = (cy + ky as isize - 1).clamp(0, max_my) as usize;
                     let m_row = sy * mw;
-                    for kx in 0..3usize {
+                    for (kx, weight_x) in wx.into_iter().enumerate() {
                         let sx = (cx + kx as isize - 1).clamp(0, max_mx) as usize;
                         let idx = m_row + sx;
                         let diff = luma_chroma_diff(guide_y, guide_c, m_luma[idx], m_chroma[idx]);
-                        let w_tot = SPATIAL_W[ky][kx] * range_lut[diff] as u32;
+                        let w_tot = weight_x * weight_y * range_lut[diff] as u32;
                         acc_a += smoothed[idx] as u32 * w_tot;
                         acc_w += w_tot;
                     }
@@ -3963,6 +3971,12 @@ pub enum ArOverlayMode {
     RoundGlasses,
     Whiskers,
     Headband,
+    Monocle,
+    Headphones,
+    Ribbon,
+    Horns,
+    PixelShades,
+    Tiara,
 }
 
 impl ArOverlayMode {
@@ -3981,6 +3995,12 @@ impl ArOverlayMode {
             Self::RoundGlasses,
             Self::Whiskers,
             Self::Headband,
+            Self::Monocle,
+            Self::Headphones,
+            Self::Ribbon,
+            Self::Horns,
+            Self::PixelShades,
+            Self::Tiara,
         ]
     }
 
@@ -3992,6 +4012,12 @@ impl ArOverlayMode {
             Self::RoundGlasses => "Round frames",
             Self::Whiskers => "Whiskers",
             Self::Headband => "Headband",
+            Self::Monocle => "Monocle",
+            Self::Headphones => "Headphones",
+            Self::Ribbon => "Ribbon",
+            Self::Horns => "Horns",
+            Self::PixelShades => "Pixel shades",
+            Self::Tiara => "Tiara",
             Self::Off => "Off",
             Self::StudioGlasses => "Studio Glasses",
             Self::PrivacyVisor => "Tinted Visor",
@@ -4150,9 +4176,11 @@ pub fn apply_ar_styled(
     // Anchor center slightly above forehead for FramingBadge, at eye center otherwise.
     let (ax, ay, half_extent_x, half_extent_y) = match mode {
         ArOverlayMode::Off | ArOverlayMode::Pointer => return,
-        ArOverlayMode::RoundGlasses | ArOverlayMode::StudioGlasses => {
-            (mx, my, eye_dist * 1.15, eye_dist * 0.45)
-        }
+        ArOverlayMode::Headphones => (mx, my, eye_dist * 1.48, eye_dist * 1.45),
+        ArOverlayMode::Monocle
+        | ArOverlayMode::PixelShades
+        | ArOverlayMode::RoundGlasses
+        | ArOverlayMode::StudioGlasses => (mx, my, eye_dist * 1.15, eye_dist * 0.45),
         ArOverlayMode::PrivacyVisor => (mx, my, eye_dist * 1.05, eye_dist * 0.36),
         ArOverlayMode::Whiskers => (
             mx - ey.0 * eye_dist * 0.61,
@@ -4166,7 +4194,10 @@ pub fn apply_ar_styled(
             eye_dist * 1.1,
             eye_dist * 0.32,
         ),
-        ArOverlayMode::Crown
+        ArOverlayMode::Horns
+        | ArOverlayMode::Tiara
+        | ArOverlayMode::Ribbon
+        | ArOverlayMode::Crown
         | ArOverlayMode::BearEars
         | ArOverlayMode::Halo
         | ArOverlayMode::CatEars => (
@@ -4210,6 +4241,76 @@ pub fn apply_ar_styled(
             let original = [p[0], p[1], p[2]];
             match mode {
                 ArOverlayMode::Off | ArOverlayMode::Pointer => {}
+                ArOverlayMode::Monocle => {
+                    let lens = (u - half_eye).hypot(v);
+                    blend_premul_bgra(
+                        p,
+                        192.,
+                        164.,
+                        68.,
+                        (eye_dist * 0.32 - lens).clamp(0., 1.) * 0.24,
+                    );
+                    let ring = (lens - eye_dist * 0.33).abs() - frame_w * 0.52;
+                    let glint =
+                        (u - half_eye + eye_dist * 0.13).hypot(v - eye_dist * 0.15) - frame_w;
+                    blend_premul_bgra(p, 88., 206., 250., 0.5 - ring.min(glint));
+                }
+                ArOverlayMode::PixelShades => {
+                    let unit = eye_dist / 12.;
+                    let x = (u.abs() / unit).floor();
+                    let y = (v / unit).floor();
+                    if (y == 1. && x < 12.)
+                        || ((1.0..11.0).contains(&x)
+                            && (-4.0..1.0).contains(&y)
+                            && (x - 5.).abs() - y <= 7.)
+                    {
+                        let c = if (x + y == 3. || x + y == 6.) && y >= -2. {
+                            245.
+                        } else {
+                            20.
+                        };
+                        blend_premul_bgra(p, c, c, c, 1.);
+                    }
+                }
+                ArOverlayMode::Headphones => {
+                    let band = (u.hypot(v) - eye_dist * 1.13).abs() - frame_w;
+                    let pad = sd_rounded_box(
+                        u.abs() - eye_dist * 1.13,
+                        v,
+                        eye_dist * 0.2,
+                        eye_dist * 0.4,
+                        eye_dist * 0.14,
+                    );
+                    blend_premul_bgra(p, 45., 35., 32., 0.5 - pad.min(band.max(-v)));
+                    blend_premul_bgra(p, 226., 220., 67., 0.5 - pad.abs() + frame_w * 0.42);
+                }
+                ArOverlayMode::Ribbon => {
+                    let x = (u - eye_dist * 0.4).abs();
+                    let wing = (v.abs() - x * 0.64 - frame_w).max(x - eye_dist * 0.43);
+                    blend_premul_bgra(p, 121., 56., 224., 0.5 - wing);
+                    blend_premul_bgra(p, 193., 160., 255., 0.5 + 0.13 * eye_dist - x.hypot(v));
+                }
+                ArOverlayMode::Horns => {
+                    let y = v / eye_dist;
+                    let d = (u.abs() / eye_dist - 0.72 - 0.55 * (y + 0.24).powi(2)).abs()
+                        + 0.28 * y
+                        - 0.13;
+                    blend_premul_bgra(
+                        p,
+                        71.,
+                        50.,
+                        229.,
+                        0.5 - eye_dist * d.max(-y - 0.28).max(y - 0.46),
+                    );
+                }
+                ArOverlayMode::Tiara => {
+                    let x = u.abs() / eye_dist;
+                    let arc = (v / eye_dist + 0.18 - 0.24 * x * x).abs() - 0.037;
+                    blend_premul_bgra(p, 249., 222., 207., 0.5 - eye_dist * arc.max(x - 0.91));
+                    let stone = x + 0.68 * (v / eye_dist - 0.03).abs() - 0.17;
+                    let bead = (x - 0.48).hypot(v / eye_dist + 0.035) - 0.09;
+                    blend_premul_bgra(p, 247., 150., 138., 0.5 - eye_dist * stone.min(bead));
+                }
                 ArOverlayMode::RoundGlasses => {
                     let lens = ((u.abs() - half_eye).hypot(v) - eye_dist * 0.35).abs();
                     let bridge = sd_rounded_box(u, v, eye_dist * 0.16, frame_w * 0.32, 0.5);
@@ -5513,6 +5614,29 @@ mod tests {
         assert_eq!(edge_alpha(192, 4, 210, 0, 80), 256);
     }
     #[test]
+    fn matte_resampling_conserves_opacity_and_softens_steps() {
+        for (src, out) in [(1, 1), (256, 480), (144, 270), (256, 960), (256, 83)] {
+            for i in 0..out {
+                let (c, w) = matte_axis(i, out, src);
+                assert!(c >= 0 && c < src as isize);
+                assert_eq!(w.iter().sum::<u32>(), 64);
+            }
+        }
+        let edge: Vec<_> = (0..32)
+            .map(|i| {
+                let (c, w) = matte_axis(i, 32, 2);
+                if c == 0 {
+                    w[2]
+                } else {
+                    64 - w[0]
+                }
+            })
+            .collect();
+        assert_eq!((edge[0], edge[31]), (0, 64));
+        assert!(edge.windows(2).all(|s| s[1] >= s[0] && s[1] - s[0] <= 5));
+    }
+
+    #[test]
     fn matte_smoother_rejects_single_foreground_flash_without_freezing_motion() {
         let mut s = MatteSmoother::new();
         let y = [80; 4];
@@ -5606,6 +5730,12 @@ mod tests {
             ArOverlayMode::BearEars,
             ArOverlayMode::RoundGlasses,
             ArOverlayMode::Whiskers,
+            ArOverlayMode::Monocle,
+            ArOverlayMode::Headphones,
+            ArOverlayMode::Ribbon,
+            ArOverlayMode::Horns,
+            ArOverlayMode::PixelShades,
+            ArOverlayMode::Tiara,
             ArOverlayMode::Headband,
             ArOverlayMode::Halo,
             ArOverlayMode::CatEars,

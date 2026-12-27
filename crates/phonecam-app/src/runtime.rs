@@ -80,6 +80,12 @@ fn ar_overlay_to_u8(m: phonecam_media::ArOverlayMode) -> u8 {
         phonecam_media::ArOverlayMode::RoundGlasses => 10,
         phonecam_media::ArOverlayMode::Whiskers => 11,
         phonecam_media::ArOverlayMode::Headband => 12,
+        phonecam_media::ArOverlayMode::Monocle => 13,
+        phonecam_media::ArOverlayMode::Headphones => 14,
+        phonecam_media::ArOverlayMode::Ribbon => 15,
+        phonecam_media::ArOverlayMode::Horns => 16,
+        phonecam_media::ArOverlayMode::PixelShades => 17,
+        phonecam_media::ArOverlayMode::Tiara => 18,
     }
 }
 
@@ -97,6 +103,12 @@ fn u8_to_ar_overlay(v: u8) -> phonecam_media::ArOverlayMode {
         10 => phonecam_media::ArOverlayMode::RoundGlasses,
         11 => phonecam_media::ArOverlayMode::Whiskers,
         12 => phonecam_media::ArOverlayMode::Headband,
+        13 => phonecam_media::ArOverlayMode::Monocle,
+        14 => phonecam_media::ArOverlayMode::Headphones,
+        15 => phonecam_media::ArOverlayMode::Ribbon,
+        16 => phonecam_media::ArOverlayMode::Horns,
+        17 => phonecam_media::ArOverlayMode::PixelShades,
+        18 => phonecam_media::ArOverlayMode::Tiara,
         _ => phonecam_media::ArOverlayMode::Off,
     }
 }
@@ -389,6 +401,7 @@ pub struct PublishScratch {
     pub last_published_candidate: Option<&'static str>,
     /// Timestamp (`now_us()`) of the last remote `SetFocusRegion` sent to the phone.
     pub last_af_sent_us: i64,
+    object_until_us: i64,
     af_confirmations: u8,
     af_candidate_at_us: i64,
     af_candidate: Option<phonecam_media::FaceRect>,
@@ -409,6 +422,13 @@ impl PublishScratch {
         face: Option<phonecam_media::FaceRect>,
         observed: bool,
     ) -> Option<DesktopToPhone> {
+        if self.object_until_us != 0 {
+            if enabled && now < self.object_until_us {
+                return None;
+            }
+            self.object_until_us = 0;
+            self.last_af_seen_us = now.saturating_sub(1_500_000);
+        }
         let age = now.saturating_sub(self.last_af_seen_us);
         if !enabled || (self.last_af_rect.is_some() && (age >= 1_500_000 || self.af_exposure != ae))
         {
@@ -616,6 +636,7 @@ impl Default for PublishScratch {
             af_candidate: None,
             af_exposure: false,
             last_af_seen_us: 0,
+            object_until_us: 0,
             af_confirmations: 0,
             af_candidate_at_us: 0,
             last_af_rect: None,
@@ -2919,6 +2940,81 @@ impl Runtime {
         }
     }
 
+    fn studio_command(
+        &self,
+        s: &mut PublishScratch,
+        action: phonecam_media::StudioAction,
+        presenter: Option<phonecam_media::FaceRect>,
+        rotation: u32,
+        now: i64,
+    ) -> &'static str {
+        use phonecam_media::StudioAction::*;
+        match action {
+            Object(_, _) if s.local_source => "Focus stays with your webcam",
+            Object(_, _) if !self.person_focus.load(Ordering::Relaxed) => {
+                "Enable person focus in Auto mode first"
+            }
+            Object(x, y) => {
+                let f = phonecam_media::FaceRect::new(x - 0.06, y - 0.06, 0.12, 0.12, 1.)
+                    .unrotate(rotation);
+                s.af_candidate = None;
+                s.last_af_rect = Some((f.center_x, f.center_y, f.width, f.height));
+                s.object_until_us = now.saturating_add(3_000_000);
+                s.last_af_sent_us = now;
+                self.queue_command(DesktopToPhone::SetFocusRegion {
+                    x: Some(f.center_x),
+                    y: Some(f.center_y),
+                    w: Some(f.width),
+                    h: Some(f.height),
+                    auto_ae: false,
+                });
+                "Object focus requested · 3 s"
+            }
+            Group | Presenter(..) => {
+                if !self.auto_framing.load(Ordering::Relaxed) {
+                    return "Turn on face tracking first";
+                }
+                let group = action == Group;
+                if !group && presenter.is_none() {
+                    return "Hold four fingers closer to one visible face";
+                }
+                s.tracker.set_tracking_locked(false);
+                s.tracker.clear_zoom_override();
+                self.vision().choose_composition(group, presenter);
+                let mut state = self.state.lock();
+                state.tracking_locked = false;
+                state.settings.group_framing = group;
+                if group {
+                    "Group framing"
+                } else {
+                    "Following presenter"
+                }
+            }
+            Wider | Closer | Pinch(_) => {
+                let zoom = s.tracker.target_zoom;
+                let levels = [1., 1.25, 1.5, 1.75, 2., 2.25, 2.5];
+                let next = match action {
+                    Wider => levels
+                        .into_iter()
+                        .rev()
+                        .find(|v| *v < zoom - 0.01)
+                        .unwrap_or(1.),
+                    Closer => levels.into_iter().find(|v| *v > zoom + 0.01).unwrap_or(2.5),
+                    Pinch(delta) => zoom + delta,
+                    _ => zoom,
+                };
+                s.tracker.set_zoom(next);
+                if next > zoom {
+                    "Zoom in"
+                } else if next < zoom {
+                    "Zoom out"
+                } else {
+                    "Zoom limit"
+                }
+            }
+        }
+    }
+
     fn process_async_gesture(
         &self,
         scratch: &mut PublishScratch,
@@ -2939,14 +3035,19 @@ impl Runtime {
             if gesture_event.event_id != 0 {
                 scratch.last_gesture_event_id = gesture_event.event_id;
             }
-            let studio =
-                scratch.local_source || gesture_res.mode == phonecam_media::GestureMode::StudioTen;
+            let studio = scratch.local_source
+                || matches!(
+                    gesture_res.mode,
+                    phonecam_media::GestureMode::StudioTen
+                        | phonecam_media::GestureMode::StudioSixteen
+                );
             let msg: Option<&'static str> = if scratch.local_source
                 && gesture_event.gesture == phonecam_media::HandGesture::Horns
             {
                 Some("Use your webcam controls for focus")
             } else if gesture_event.gesture == phonecam_media::HandGesture::Horns {
                 self.state.lock().settings.focus_distance = None;
+                scratch.object_until_us = 0;
                 scratch.last_af_rect = None;
                 scratch.af_candidate = None;
                 scratch.af_confirmations = 0;
@@ -3434,7 +3535,22 @@ impl Runtime {
                 }
 
                 if hand_gestures && fresh && !pointer && !calibrating {
-                    if auto_framing
+                    if let Some(label) = snap.studio_label {
+                        self.sync_hold_label(scratch, Some(label), snap.hold_progress, None);
+                        if let Some(action) = snap.studio_action.filter(|_| is_new_vision_frame) {
+                            let msg =
+                                self.studio_command(scratch, action, snap.presenter, rotation, now);
+                            self.gesture_action_expires_at_ms
+                                .store(now_ms().saturating_add(2500), Ordering::Relaxed);
+                            {
+                                let mut state = self.state.lock();
+                                state.active_gesture = None;
+                                state.set_toast(msg, 2500);
+                                state.gesture_action = Some(msg.to_string());
+                            }
+                            self.bump_state_version();
+                        }
+                    } else if auto_framing
                         && !scratch.tracker.is_tracking_locked()
                         && snap.gesture.is_none()
                         && snap.hold_progress > 0.
@@ -8077,6 +8193,34 @@ LUT_3D_SIZE 2
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn studio_sixteen_controls_and_focus_timeout() {
+        use phonecam_media::StudioAction::*;
+        let runtime = Runtime::new(&phonecam_ui::views::Settings::default());
+        let mut s = PublishScratch::default();
+        s.tracker.reset();
+        for (a, z) in [(Closer, 1.25), (Wider, 1.), (Pinch(0.5), 1.5)] {
+            runtime.studio_command(&mut s, a, None, 0, 1_000_000);
+            assert_eq!(s.tracker.target_zoom, z);
+        }
+        let object = Object(0.3, 0.4);
+        s.local_source = true;
+        runtime.studio_command(&mut s, object, None, 90, 1_000_000);
+        assert!(runtime.outbox.lock().is_empty());
+        s.local_source = false;
+        runtime.person_focus.store(true, Ordering::Relaxed);
+        runtime.studio_command(&mut s, object, None, 90, 1_000_000);
+        assert!(
+            matches!(runtime.outbox.lock().last(),Some(DesktopToPhone::SetFocusRegion{x:Some(x),y:Some(y),..}) if (*x-0.4).abs()<0.001 && (*y-0.7).abs()<0.001)
+        );
+        assert!(s
+            .meter_subject(3_999_999, true, true, None, false)
+            .is_none());
+        assert!(matches!(
+            s.meter_subject(4_000_000, true, true, None, false),
+            Some(DesktopToPhone::SetFocusRegion { x: None, .. })
+        ));
+    }
     #[test]
     fn studio_ten_zoom_keeps_wide_source_and_restores_focus() {
         use phonecam_media::{GestureEvent, GestureMode, GestureResult, HandGesture};

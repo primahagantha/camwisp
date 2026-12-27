@@ -2654,9 +2654,22 @@ fn gesture_catalog() -> [GestureInfo; 10] {
     ]
 }
 
+fn studio_motion_guide() -> impl IntoElement {
+    div().flex().flex_col().gap(px(10.)).child(prose("Use hand models. Start moving before 0.5 s, then hold at the end. Lower both hands to rearm. Directions follow the source before mirroring."))
+    .children([
+        ("V  ←", "Swipe left for a wider shot"),
+        ("V  →", "Swipe right for the next zoom level"),
+        ("OK  ↕", "Slide the pinch up or down to adjust zoom"),
+        ("5 + 5", "Hold two open palms apart for group framing"),
+        ("4", "Fold your thumb beside one face to follow that presenter"),
+        ("1  →", "Point sideways at an object for 3 s of Android focus"),
+    ].into_iter().map(|(symbol,label)|div().flex().gap(px(10.)).child(div().w(px(48.)).text_color(Text::PRIMARY).child(symbol)).child(div().flex_1().child(prose(label)))))
+    .child(prose("Group and presenter need face tracking. Presenter needs YuNet. For object focus enable automatic person focus and keep the tip just short of your target."))
+}
+
 pub(super) fn local_guide(mode: phonecam_media::GestureMode) -> impl IntoElement {
     let count = match mode {
-        phonecam_media::GestureMode::StudioTen => 10,
+        phonecam_media::GestureMode::StudioTen | phonecam_media::GestureMode::StudioSixteen => 10,
         phonecam_media::GestureMode::AllSix => 6,
         phonecam_media::GestureMode::CoreThree => 3,
     };
@@ -2664,6 +2677,9 @@ pub(super) fn local_guide(mode: phonecam_media::GestureMode) -> impl IntoElement
         .flex()
         .flex_col()
         .gap(px(14.))
+        .when(mode == phonecam_media::GestureMode::StudioSixteen, |el| {
+            el.child(studio_motion_guide())
+        })
         .children(gesture_catalog().into_iter().take(count).map(|pose| {
             let action = if pose.gesture == phonecam_media::HandGesture::Horns {
                 "Android focus only"
@@ -2706,8 +2722,11 @@ fn hand_gesture_guide_card_with_ui(
 ) -> AnyElement {
     let gestures_enabled = state.settings.hand_gestures;
     let is_all_six = state.settings.gesture_mode == phonecam_media::GestureMode::AllSix;
-    let studio = state.settings.gesture_mode == phonecam_media::GestureMode::StudioTen;
-    let mode_label = if studio {
+    let sixteen = state.settings.gesture_mode == phonecam_media::GestureMode::StudioSixteen;
+    let studio = sixteen || state.settings.gesture_mode == phonecam_media::GestureMode::StudioTen;
+    let mode_label = if sixteen {
+        "Studio 16"
+    } else if studio {
         "Studio · 10 poses"
     } else if is_all_six {
         "Active (6 poses)"
@@ -2792,9 +2811,12 @@ fn hand_gesture_guide_card_with_ui(
                 .flex_wrap()
                 .gap(px(Space::XS))
                 .child(pill_button_compact(
+                    "gesture-sixteen","Studio 16",sixteen,false,focus.as_deref_mut(),|_,_|push_effect(SideEffect::SetGestureMode(phonecam_media::GestureMode::StudioSixteen)),
+                ))
+                .child(pill_button_compact(
                     "gesture-studio",
                     "Studio 10",
-                    studio,
+                    studio && !sixteen,
                     false,
                     focus.as_deref_mut(),
                     |_, _| push_effect(SideEffect::SetGestureMode(phonecam_media::GestureMode::StudioTen)),
@@ -2966,7 +2988,7 @@ fn hand_gesture_guide_card_with_ui(
                         .text_size(px(Type::XS))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(Text::BODY)
-                        .child(if studio {
+                        .child(if sixteen {"Studio 16 guide"}else if studio {
                             "Pose guide · 10"
                         } else if is_all_six {
                             "Supported gestures (6)"
@@ -2991,6 +3013,9 @@ fn hand_gesture_guide_card_with_ui(
         );
 
     if ref_expanded {
+        if sixteen {
+            container = container.child(studio_motion_guide());
+        }
         let gesture_cards = gesture_catalog()
             .into_iter()
             .take(if studio {

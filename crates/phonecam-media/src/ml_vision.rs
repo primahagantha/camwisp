@@ -233,6 +233,9 @@ pub struct VisionSnapshot {
     pub gesture: Option<GestureResult>,
     /// Relative digital zoom step for the current inference only.
     pub bracket_zoom: Option<f32>,
+    pub studio_action: Option<crate::StudioAction>,
+    pub studio_label: Option<&'static str>,
+    pub presenter: Option<FaceRect>,
     /// Currently held gesture candidate being debounced (`None` if idle or in cooldown).
     pub active_candidate: Option<HandGesture>,
     /// Normalized hold progress in `[0.0, 1.0]` toward confirming [`Self::active_candidate`].
@@ -302,6 +305,9 @@ impl Default for VisionSnapshot {
             matte: None,
             gesture: None,
             bracket_zoom: None,
+            studio_action: None,
+            studio_label: None,
+            presenter: None,
             active_candidate: None,
             hold_progress: 0.0,
             backend: MlBackendStatus::FastCpuFallback,
@@ -783,6 +789,7 @@ impl YunetModel {
         height: usize,
         prev_face: Option<FaceRect>,
         group_framing: bool,
+        presenter: bool,
     ) -> Option<(FaceRect, FaceRect, Option<FaceLandmarks5>)> {
         if width == 0 || height == 0 || bgra.len() < width * height * 4 {
             return None;
@@ -939,7 +946,14 @@ impl YunetModel {
         self.rects_scratch.clear();
         self.rects_scratch
             .extend(self.kept_faces.iter().map(|c| c.rect));
-        let primary = select_primary_face(&self.rects_scratch, prev_face)?;
+        let primary = if presenter {
+            let old = prev_face?;
+            nearest_presenter(&self.rects_scratch, old.center_x, old.center_y).filter(|f| {
+                (0.6..=1.65).contains(&(f.width / old.width)) && face_iou(*f, old) > 0.12
+            })?
+        } else {
+            select_primary_face(&self.rects_scratch, prev_face)?
+        };
         let landmarks = self
             .kept_faces
             .iter()
@@ -949,7 +963,11 @@ impl YunetModel {
                     && (c.rect.confidence - primary.confidence).abs() < 1e-5
             })
             .and_then(|c| c.landmarks);
-        let framed = keep_group_union_if_enabled(&self.rects_scratch, prev_face, group_framing)?;
+        let framed = if group_framing {
+            keep_group_union_if_enabled(&self.rects_scratch, prev_face, true)?
+        } else {
+            primary
+        };
         Some((framed, primary, landmarks))
     }
 }
@@ -2291,7 +2309,23 @@ fn fist_cancel_requires_continuous_single_hand() {
 
 // Require one extended index finger and three folded fingers. Never infer a
 // pointer location from a silhouette or choose between competing hands.
-fn pointing_tip(hands: &[HandKeypoints]) -> Option<(f32, f32)> {
+fn nearest_presenter(faces: &[FaceRect], x: f32, y: f32) -> Option<FaceRect> {
+    let mut best = None;
+    let (mut first, mut second) = (0.55_f32, 1.0_f32);
+    for &f in faces.iter().filter(|f| f.confidence >= 0.75) {
+        let d = (f.center_x - x).hypot(f.center_y - y);
+        if d < first {
+            second = first;
+            first = d;
+            best = Some(f)
+        } else {
+            second = second.min(d)
+        }
+    }
+    best.filter(|_| second - first > 0.045)
+}
+
+pub(crate) fn pointing_tip(hands: &[HandKeypoints]) -> Option<(f32, f32)> {
     let [hand] = hands else {
         return None;
     };
@@ -2455,6 +2489,7 @@ pub struct LocalVisionEngine {
     primary: Option<FaceRect>,
     last_landmarks: Option<FaceLandmarks5>,
     frames_without_face: usize,
+    presenter_selected: bool,
     last_primary_at: Option<Instant>,
     tracked_palms: Vec<PalmDetection>,
     palm_scratch: Vec<PalmDetection>,
@@ -2505,6 +2540,7 @@ impl LocalVisionEngine {
             primary: None,
             last_landmarks: None,
             frames_without_face: 100,
+            presenter_selected: false,
             last_primary_at: None,
             tracked_palms: Vec::with_capacity(2),
             palm_scratch: Vec::with_capacity(2),
@@ -2776,6 +2812,7 @@ impl LocalVisionEngine {
 
     /// Updates the gesture classifier repertoire (`CoreThree` vs `AllSix`).
     pub fn set_gesture_mode(&mut self, mode: GestureMode) {
+        self.presenter_selected = false;
         self.gesture.set_mode(mode);
     }
 
@@ -2789,6 +2826,7 @@ impl LocalVisionEngine {
         self.last_face = None;
         self.last_landmarks = None;
         self.frames_without_face = 100;
+        self.presenter_selected = false;
         self.last_primary_at = None;
         self.tracked_palms.clear();
         self.palm_refresh_countdown = 0;
@@ -2801,10 +2839,12 @@ impl LocalVisionEngine {
         detected: Option<(FaceRect, FaceRect, Option<FaceLandmarks5>)>,
         now: Instant,
     ) -> (Option<FaceRect>, Option<FaceLandmarks5>) {
-        let recent = self
-            .last_primary_at
-            .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(300));
+        let recent = self.last_primary_at.is_some_and(|t| {
+            now.saturating_duration_since(t)
+                < Duration::from_millis(if self.presenter_selected { 1100 } else { 300 })
+        });
         if !recent {
+            self.presenter_selected = false;
             self.primary = None;
             self.last_face = None;
             self.last_landmarks = None;
@@ -2883,6 +2923,7 @@ impl LocalVisionEngine {
                 height,
                 self.primary,
                 self.config.group_framing,
+                self.presenter_selected,
             );
             return self.track_detection(detected, Instant::now());
         }
@@ -2945,6 +2986,7 @@ impl LocalVisionEngine {
                 uh,
                 self.primary,
                 self.config.group_framing,
+                self.presenter_selected,
             );
             return self.track_detection(detected, Instant::now()).0;
         }
@@ -3160,6 +3202,7 @@ struct SharedMailbox {
     transform_generation: u64,
     last_submitted_rotation: u32,
     last_source_size: (u32, u32),
+    presenter_request: Option<FaceRect>,
     gesture_mode_override: Option<GestureMode>,
     compute_mode_override: Option<VisionComputeMode>,
     max_fps_override: Option<u32>,
@@ -3228,6 +3271,7 @@ impl AsyncVisionPipeline {
                 transform_generation: 1,
                 last_submitted_rotation: 0,
                 last_source_size: (0, 0),
+                presenter_request: None,
                 gesture_mode_override: None,
                 compute_mode_override: None,
                 max_fps_override: None,
@@ -3367,6 +3411,7 @@ impl AsyncVisionPipeline {
     /// Updates the gesture classifier mode (`CoreThree` vs `AllSix`) on the background worker.
     pub fn set_gesture_mode(&self, mode: GestureMode) {
         if let Ok(mut mb) = self.shared.mailbox.lock() {
+            mb.presenter_request = None;
             mb.gesture_mode_override = Some(mode);
             mb.generation = mb.generation.wrapping_add(1);
             self.shared.wake.notify_one();
@@ -3392,7 +3437,12 @@ impl AsyncVisionPipeline {
 
     /// Updates group-framing mode live on the background worker.
     pub fn set_group_framing(&self, enabled: bool) {
+        self.choose_composition(enabled, None)
+    }
+
+    pub fn choose_composition(&self, enabled: bool, presenter: Option<FaceRect>) {
         if let Ok(mut mb) = self.shared.mailbox.lock() {
+            mb.presenter_request = presenter;
             mb.group_framing_override = Some(enabled);
             self.shared.wake.notify_one();
         }
@@ -3432,6 +3482,9 @@ impl AsyncVisionPipeline {
         if let Ok(mut mb) = self.shared.mailbox.lock() {
             if let Ok(mut snap) = self.shared.snapshot.lock() {
                 snap.gesture = None;
+                snap.studio_action = None;
+                snap.studio_label = None;
+                snap.presenter = None;
                 snap.bracket_zoom = None;
                 snap.calibration_samples = 0;
                 snap.calibrating_gesture = Some(gesture);
@@ -3450,6 +3503,9 @@ impl AsyncVisionPipeline {
                 snap.calibrating_gesture = None;
                 snap.calibration_samples = 0;
                 snap.gesture = None;
+                snap.studio_action = None;
+                snap.studio_label = None;
+                snap.presenter = None;
                 snap.bracket_zoom = None;
             }
             self.shared.wake.notify_one();
@@ -3470,6 +3526,7 @@ impl AsyncVisionPipeline {
         let next_gen = if let Ok(mut mb) = self.shared.mailbox.lock() {
             mb.reset_requested = true;
             mb.pending.has_frame = false;
+            mb.presenter_request = None;
             mb.calibrate_request = None;
             mb.generation = mb.generation.wrapping_add(1);
             self.shared.wake.notify_one();
@@ -3485,6 +3542,9 @@ impl AsyncVisionPipeline {
             snap.face_occluded = false;
             snap.matte = None;
             snap.gesture = None;
+            snap.studio_action = None;
+            snap.studio_label = None;
+            snap.presenter = None;
             snap.bracket_zoom = None;
             snap.active_candidate = None;
             snap.hold_progress = 0.0;
@@ -3565,6 +3625,7 @@ fn vision_worker_loop(
     let mut last_sample = None;
     let mut sample_goal = 0u8;
     let mut cancel_hold = CancelHold::default();
+    let mut studio = crate::studio::Studio::default();
     let mut brackets = crate::brackets::Brackets::default();
     let mut last_bracket_generation = None;
     let mut last_transform = None;
@@ -3624,6 +3685,14 @@ fn vision_worker_loop(
             }
             if let Some(group) = mb.group_framing_override.take() {
                 engine.set_group_framing(group);
+                engine.presenter_selected = false;
+                if let Some(target) = mb.presenter_request.take() {
+                    engine.primary = Some(target);
+                    engine.last_face = Some(target);
+                    engine.last_landmarks = None;
+                    engine.last_primary_at = Some(Instant::now());
+                    engine.presenter_selected = true;
+                }
             }
             let mut bank_dirty = false;
             if let Some(bank) = mb.prototype_bank_override.take() {
@@ -3696,6 +3765,7 @@ fn vision_worker_loop(
             .is_some_and(|last| last != active_transform_gen)
         {
             engine.reset();
+            studio = Default::default();
             brackets = Default::default();
             calibration_state = None;
         }
@@ -3775,6 +3845,7 @@ fn vision_worker_loop(
         };
 
         if last_bracket_generation.replace(active_generation) != Some(active_generation) {
+            studio = Default::default();
             brackets = Default::default();
         }
         let motion = if consumer.want_gesture
@@ -3795,7 +3866,34 @@ fn vision_worker_loop(
             brackets = Default::default();
             Default::default()
         };
-        let (gesture, active_candidate, hold_progress) = if motion.suppress {
+        let decision = if engine.gesture.mode() == GestureMode::StudioSixteen
+            && consumer.want_gesture
+            && !training
+            && !motion.suppress
+            && engine.has_hand_models()
+            && consumer.submitted.elapsed() < Duration::from_millis(250)
+        {
+            let guarded = engine.hand_kp_scratch.iter().any(|hand| {
+                crate::gesture::is_near_face_or_mouth(hand, engine.primary, landmarks.as_ref())
+            });
+            if guarded {
+                studio.interrupt();
+                Default::default()
+            } else {
+                studio.observe(
+                    consumer.submitted,
+                    &engine.hand_kp_scratch,
+                    gesture.map(|g| g.event).unwrap_or_default(),
+                )
+            }
+        } else {
+            studio.interrupt();
+            Default::default()
+        };
+        let (gesture, active_candidate, hold_progress) = if decision.suppress {
+            engine.gesture.interrupt_hold();
+            (None, None, decision.progress)
+        } else if motion.suppress {
             engine.gesture.interrupt_hold();
             (None, None, motion.progress)
         } else {
@@ -3923,6 +4021,17 @@ fn vision_worker_loop(
             snap.source_size = consumer.source_size;
             snap.matte = matte;
             snap.gesture = gesture;
+            snap.studio_action = decision.action;
+            snap.studio_label = decision.label;
+            snap.presenter = match decision.action {
+                Some(crate::StudioAction::Presenter(x, y)) if engine.frames_without_face == 0 => {
+                    engine
+                        .yunet
+                        .as_ref()
+                        .and_then(|m| nearest_presenter(&m.rects_scratch, x, y))
+                }
+                _ => None,
+            };
             snap.bracket_zoom = motion.delta;
             snap.active_candidate = active_candidate;
             snap.hold_progress = hold_progress;
@@ -4063,6 +4172,32 @@ mod tests {
         );
     }
 
+    #[test]
+    fn presenter_selection_ignores_face_order_and_rejects_ties() {
+        let a = FaceRect::new(0.1, 0.3, 0.2, 0.2, 0.8);
+        let b = FaceRect::new(0.7, 0.3, 0.2, 0.2, 0.99);
+        assert_eq!(nearest_presenter(&[b, a], 0.3, 0.4), Some(a));
+        assert_eq!(nearest_presenter(&[a, b], 0.5, 0.4), None);
+    }
+
+    #[test]
+    fn selected_presenter_holds_composition_but_not_landmarks() {
+        let mut engine = LocalVisionEngine::new(&VisionConfig {
+            disable_onnx: true,
+            ..Default::default()
+        });
+        let a = FaceRect::new(0.1, 0.3, 0.2, 0.2, 0.95);
+        let start = Instant::now();
+        engine.track_detection(Some((a, a, Some([(0.2, 0.4); 5]))), start);
+        engine.presenter_selected = true;
+        let (held, lm) = engine.track_detection(None, start + Duration::from_millis(1099));
+        assert!(held.is_some() && lm.is_none() && engine.frames_without_face > 0);
+        assert!(engine
+            .track_detection(None, start + Duration::from_millis(1100))
+            .0
+            .is_none());
+        assert!(!engine.presenter_selected);
+    }
     #[test]
     fn occlusion_holds_only_composition_until_reacquisition() {
         let mut engine = LocalVisionEngine::new(&VisionConfig {
