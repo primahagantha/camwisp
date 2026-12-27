@@ -1262,15 +1262,30 @@ struct SelfieSegmenterModel {
     matte_scratch: Vec<u8>,
 }
 
-/// Aspect-preserving content rectangle of a source frame fitted inside the
-/// (landscape) segmenter input. Portrait sources are letterboxed with padding
-/// instead of being stretched, so the model always sees undistorted geometry.
+/// Content rectangle inside an inference tensor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LetterboxRect {
     off_x: usize,
     off_y: usize,
     w: usize,
     h: usize,
+}
+
+// A portrait frame letterboxed into the landscape selfie model leaves only
+// 81 of 256 columns for the person. Use the full tensor for that model.
+// Alpha maps directly back to normalized source coordinates. Face and palm
+// geometry must still use their own aspect-preserving letterbox.
+fn segmentation_rect(w: usize, h: usize, dw: usize, dh: usize) -> LetterboxRect {
+    if w < h && (dw, dh) == (MATTE_WIDTH, MATTE_HEIGHT) {
+        LetterboxRect {
+            off_x: 0,
+            off_y: 0,
+            w: dw,
+            h: dh,
+        }
+    } else {
+        fit_letterbox(w, h, dw, dh)
+    }
 }
 
 fn fit_letterbox(src_w: usize, src_h: usize, dst_w: usize, dst_h: usize) -> LetterboxRect {
@@ -1378,6 +1393,7 @@ impl SelfieSegmenterModel {
             return false;
         }
 
+        let rect = segmentation_rect(width, height, self.input_w, self.input_h);
         let shape = match self.layout {
             TensorLayout::Nchw => {
                 fill_nchw_rgb_01(
@@ -1386,6 +1402,7 @@ impl SelfieSegmenterModel {
                     height,
                     self.input_w,
                     self.input_h,
+                    rect,
                     &mut self.input_buf,
                 );
                 [1usize, 3, self.input_h, self.input_w]
@@ -1397,6 +1414,7 @@ impl SelfieSegmenterModel {
                     height,
                     self.input_w,
                     self.input_h,
+                    rect,
                     &mut self.input_buf,
                 );
                 [1usize, self.input_h, self.input_w, 3]
@@ -1419,10 +1437,7 @@ impl SelfieSegmenterModel {
         if !decode_selfie_matte_tensor(dims, out_data, dst_matte) {
             return false;
         }
-        // Orientation-aware input: portrait (or otherwise non-model-aspect)
-        // frames were letterboxed into the landscape model input by the fill
-        // helpers, so map the decoded matte back onto the full source frame.
-        let rect = fit_letterbox(width, height, self.input_w, self.input_h);
+        // Undo only the padding actually used for this inference.
         let full_frame =
             rect.off_x == 0 && rect.off_y == 0 && rect.w == self.input_w && rect.h == self.input_h;
         if full_frame {
@@ -1701,14 +1716,13 @@ fn fill_nchw_rgb_01(
     src_h: usize,
     dst_w: usize,
     dst_h: usize,
+    rect: LetterboxRect,
     out: &mut [f32],
 ) {
     let plane = dst_w * dst_h;
     if out.len() < plane * 3 || src_w == 0 || src_h == 0 {
         return;
     }
-    // Orientation-aware: letterbox + bilinear sample into the model input.
-    let rect = fit_letterbox(src_w, src_h, dst_w, dst_h);
     out[..plane * 3].fill(0.0);
     let inv = 1.0f32 / 255.0;
     let (ch_r, rest) = out.split_at_mut(plane);
@@ -1736,13 +1750,12 @@ fn fill_nhwc_rgb_01(
     src_h: usize,
     dst_w: usize,
     dst_h: usize,
+    rect: LetterboxRect,
     out: &mut [f32],
 ) {
     if out.len() < dst_w * dst_h * 3 || src_w == 0 || src_h == 0 {
         return;
     }
-    // Orientation-aware: letterbox + bilinear sample into the model input.
-    let rect = fit_letterbox(src_w, src_h, dst_w, dst_h);
     out[..dst_w * dst_h * 3].fill(0.0);
     let inv = 1.0f32 / 255.0;
     let sx_scale = src_w as f32 / rect.w.max(1) as f32;
@@ -1962,6 +1975,7 @@ impl PalmDetModel {
             height,
             PALM_INPUT_SIZE,
             PALM_INPUT_SIZE,
+            fit_letterbox(width, height, PALM_INPUT_SIZE, PALM_INPUT_SIZE),
             &mut self.input_buf,
         );
         let Ok(tensor) = TensorRef::from_array_view((
@@ -4292,7 +4306,36 @@ mod tests {
     }
 
     #[test]
-    fn segmenter_letterbox_preserves_portrait_aspect() {
+    fn portrait_selfie_uses_full_width_in_both_layouts() {
+        let (w, h) = (MATTE_WIDTH, MATTE_HEIGHT);
+        let rect = segmentation_rect(2, 4, w, h);
+        assert_eq!(
+            rect,
+            LetterboxRect {
+                off_x: 0,
+                off_y: 0,
+                w,
+                h
+            }
+        );
+        assert_eq!(
+            segmentation_rect(2, 4, 256, 256),
+            fit_letterbox(2, 4, 256, 256)
+        );
+        assert_eq!(segmentation_rect(4, 3, w, h), fit_letterbox(4, 3, w, h));
+        let src = [0, 0, 255, 255, 255, 0, 0, 255].repeat(4);
+        let mut data = vec![0.; w * h * 3];
+        fill_nhwc_rgb_01(&src, 2, 4, w, h, rect, &mut data);
+        assert_eq!(data[0], 1.);
+        assert_eq!(data[w * h * 3 - 1], 1.);
+        data.fill(0.);
+        fill_nchw_rgb_01(&src, 2, 4, w, h, rect, &mut data);
+        assert_eq!(data[0], 1.);
+        assert_eq!(data[w * h * 3 - 1], 1.);
+    }
+
+    #[test]
+    fn letterbox_preserves_portrait_aspect() {
         // Portrait 180x320 into the landscape 256x144 model input: height binds.
         let rect = fit_letterbox(180, 320, 256, 144);
         assert_eq!(rect.h, 144);
@@ -4321,7 +4364,7 @@ mod tests {
             px.copy_from_slice(&[10, 20, 30, 255]);
         }
         let mut out = vec![0.5f32; 8 * 8 * 3];
-        fill_nhwc_rgb_01(&bgra, 2, 4, 8, 8, &mut out);
+        fill_nhwc_rgb_01(&bgra, 2, 4, 8, 8, fit_letterbox(2, 4, 8, 8), &mut out);
         let px = |x: usize, y: usize| {
             let i = (y * 8 + x) * 3;
             [out[i], out[i + 1], out[i + 2]]
