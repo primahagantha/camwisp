@@ -10,6 +10,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProCameraControlsTest {
+    @Test fun onlySkipAnAlreadySubmittedAntibandingModeAtStartup() {
+        for (target in 0..3) {
+            assertFalse(CameraController.needsAntibandingUpdate(true, target) { target })
+            assertTrue(CameraController.needsAntibandingUpdate(true, target) { (target + 1) % 4 })
+            assertTrue(CameraController.needsAntibandingUpdate(true, target) { null })
+            assertTrue(CameraController.needsAntibandingUpdate(true, target) { error("unavailable") })
+            assertTrue(CameraController.needsAntibandingUpdate(false, target) { target })
+        }
+    }
+
     @Test fun autoTriesHardwareAtFullSizeBeforeBoundedSoftwareFallback() {
         val hw = listOf("vendor.avc")
         val plan = H264Encoder.buildEncodePlan(1920, 1080, 60, 8_000_000, hw, true)

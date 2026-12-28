@@ -1673,7 +1673,7 @@ class StreamSession(
             restartForLens()
             return
         }
-        camera.setAntibandingMode(_state.value.antiFlicker)
+        camera.setAntibandingMode(_state.value.antiFlicker, afterStart = true)
         active.requestKeyframe()
         sendState()
         // Some OEM codecs accept a second producer but never emit another frame.
@@ -2141,7 +2141,7 @@ class StreamSession(
                 ) {
                     if (encoder !== activeEncoder || _state.value.selectedCameraId != cameraId) return
                     cameraStartFailures = 0
-                    camera.setAntibandingMode(_state.value.antiFlicker)
+                    camera.setAntibandingMode(_state.value.antiFlicker, afterStart = true)
                     val appliedRes = "${applied.width}x${applied.height}"
                     val encoderNotice = if (encoderSubstituted) {
                         "Using ${activeEncoder.configuredWidth}x${activeEncoder.configuredHeight}@${activeEncoder.configuredFps} fps (encoder fallback)."

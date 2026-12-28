@@ -697,7 +697,7 @@ class CameraController(private val context: Context) {
     private var configuredAntibanding: String = "auto"
 
     /** Re-applies the requested antibanding mode without tearing down the session. */
-    fun setAntibandingMode(mode: String) {
+    fun setAntibandingMode(mode: String, afterStart: Boolean = false) {
         configuredAntibanding = mode.lowercase()
         if (isHighSpeedSession) {
             Log.i(
@@ -710,6 +710,13 @@ class CameraController(private val context: Context) {
         val builder = requestBuilder ?: return
         val characteristics = device?.id?.let { getCharacteristics(it) } ?: return
         val targetMode = resolveAntibandingMode(characteristics, configuredAntibanding)
+        // The first repeating request already includes this lens's resolved mode.
+        // Only coalesce the start confirmation. Explicit changes must remain
+        // retryable even if the previous submission failed after builder.set().
+        val needsUpdate = needsAntibandingUpdate(afterStart, targetMode) {
+            builder.get(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE)
+        }
+        if (!needsUpdate) return
         runCatching {
             builder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, targetMode)
             applyRequest(builder)
@@ -1947,6 +1954,12 @@ class CameraController(private val context: Context) {
         const val MAX_VIDEO_WIDTH = 3840
         const val MAX_VIDEO_HEIGHT = 2160
         const val TAG = "CameraController"
+        internal inline fun needsAntibandingUpdate(
+            afterStart: Boolean,
+            target: Int,
+            submitted: () -> Int?,
+        ): Boolean = !afterStart || runCatching(submitted).getOrNull() != target
+
         internal fun viewfinderWaitMs(expected: Boolean, ready: Boolean, elapsedMs: Long): Long {
             if (!expected || ready) return 0L
             return (340L - elapsedMs.coerceIn(0L, 340L)).coerceAtMost(12L)
