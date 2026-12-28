@@ -131,6 +131,18 @@ class AndroidAuditFixesTest {
     }
 
     @Test
+    fun `queued viewfinder updates compare the output actually configured`() {
+        val first = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val second = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val policy = com.phonecam.camera.camera.CameraController
+        assertTrue(policy.samePreviewOutput(null, null))
+        assertTrue(policy.samePreviewOutput(first, first))
+        assertFalse(policy.samePreviewOutput(first, null))
+        assertFalse(policy.samePreviewOutput(null, second))
+        assertFalse(policy.samePreviewOutput(first, second))
+    }
+
+    @Test
     fun `setPreviewSurface(null) triggers session rebuild even during constrained high-speed session`() {
         assertFalse(
             com.phonecam.camera.camera.CameraController.shouldSkipPreviewSurfaceRebuild(

@@ -162,6 +162,7 @@ class CameraController(private val context: Context) {
         val resolved: ResolvedVideoConfig,
         val onStarted: (ResolvedVideoConfig) -> Unit,
         val onError: (String) -> Unit,
+        val attachedPreview: Surface? = null,
     )
 
     @Volatile
@@ -915,7 +916,10 @@ class CameraController(private val context: Context) {
                     ?: Range(effectiveResolved.fps, effectiveResolved.fps)
             }
             activeConfig = effectiveResolved
-            sessionRequest = SessionRequest(targetSurface, targetSize, effectiveResolved, onStarted, onError)
+            sessionRequest = SessionRequest(
+                targetSurface, targetSize, effectiveResolved, onStarted, onError,
+                if (attachPreview) previewSurface else null,
+            )
 
             val preferFastIsp = effectiveResolved.fps >= 60
 
@@ -1834,6 +1838,9 @@ class CameraController(private val context: Context) {
             // the session without the destroyed surface so Camera2 does not write to a dead target.
             if (shouldSkipPreviewSurfaceRebuild(surface, session is CameraConstrainedHighSpeedCaptureSession)) return@Runnable
             val request = sessionRequest ?: return@Runnable
+            // An open or a newer rebuild may already have attached this output while
+            // this callback waited on the camera thread. A real detach still rebuilds.
+            if (samePreviewOutput(request.attachedPreview, surface)) return@Runnable
             val camera = device ?: return@Runnable
             // Camera2 does not allow overlapping capture sessions on one device.
             // Close the old output set before creating the replacement; otherwise a
@@ -2183,6 +2190,9 @@ class CameraController(private val context: Context) {
         }
 
         fun kelvinToRggb(kelvin: Int): RggbChannelVector = kelvinToColorGains(kelvin).toRggbVector()
+
+        internal fun samePreviewOutput(attached: Surface?, requested: Surface?): Boolean =
+            attached === requested
 
         internal fun shouldSkipPreviewSurfaceRebuild(
             surface: Surface?,
