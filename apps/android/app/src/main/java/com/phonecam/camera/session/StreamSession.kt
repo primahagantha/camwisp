@@ -2099,9 +2099,11 @@ class StreamSession(
                 val resolved = sensorPlan.forRealtimeEncoder(_state.value.qualityMode, hardwareAvc.isNotEmpty(), sizes)
                 val lag = EncoderLagMonitor()
                 fun submitVideo(frame: EncodedFrame) {
+                    // Forward SPS/PPS, but only pictures advance FPS, lag and the lens watchdog.
+                    channel.submit(frame)
+                    if (!frame.isVideoSample) return
                     encodedFrames.incrementAndGet()
                     val pts = frame.ptsUs
-                    channel.submit(frame)
                     if (lag.observe(pts, System.nanoTime() / 1000, android.os.SystemClock.elapsedRealtimeNanos() / 1000)) {
                         scope.launch {
                             val current = _state.value
@@ -2637,3 +2639,6 @@ internal class EncoderLagMonitor {
         return warned
     }
 }
+
+internal val EncodedFrame.isVideoSample: Boolean
+    get() = length > 0 && !isCodecConfig

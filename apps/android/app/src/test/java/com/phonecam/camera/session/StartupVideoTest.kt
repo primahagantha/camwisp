@@ -6,6 +6,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupVideoTest {
+    @Test fun codecHeadersAreNotEvidenceOfCameraProgress() {
+        val frame = com.phonecam.camera.camera.EncodedFrame(
+            java.nio.ByteBuffer.allocate(8), 0, 8, 42L, true, true,
+        )
+        assertFalse(frame.isVideoSample)
+        frame.isCodecConfig = false
+        assertTrue(frame.isVideoSample)
+        frame.isKeyframe = false
+        assertTrue(frame.isVideoSample)
+        frame.length = 0
+        assertFalse(frame.isVideoSample)
+    }
+
     @Test fun lastBurstTapCanCancelAnUnnecessarySecondClose() {
         val q = PendingLensSelection()
         q.begin(1, "front")
