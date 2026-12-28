@@ -29,6 +29,7 @@ jobs:
       - run: python3 scripts/test_call_lab.py
       - run: python3 scripts/test_preview_latency.py
       - run: python3 scripts/test_handoff_bench.py
+      - run: python3 scripts/test_private_evidence_guard.py
       - run: python3 scripts/gesture_eval/test_episodes.py
       - name: Check website controls and WCAG in Chrome
         run: |
@@ -289,13 +290,7 @@ jobs:
         working-directory: apps/android
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Upload Android test results
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-test-reports
-          path: apps/android/app/build/reports/tests/
-
+      # Never upload test reports or lab captures, including on failure.
       - name: Verify Android release APKs are non-empty
         shell: bash
         run: |
