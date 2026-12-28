@@ -80,6 +80,7 @@ pub enum SideEffect {
     SetShowZebraClipping(bool),
     SetFramingPreset(phonecam_media::effects::FramingPreset),
     SetHandGestures(bool),
+    SetGestureRehearsal(bool),
     SetGestureMode(phonecam_media::GestureMode),
     StartGestureCalibration(phonecam_media::HandGesture),
     CancelGesturePractice,

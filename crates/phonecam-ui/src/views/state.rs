@@ -618,6 +618,7 @@ pub struct AppState {
     pub active_gesture: Option<phonecam_media::HandGesture>,
     /// Live hold progress (`0.0..=1.0`) while a candidate gesture is held before confirmation.
     pub gesture_hold_progress: f32,
+    pub gesture_rehearsal: bool,
     /// Detector score for the current pose, independent of elapsed hold time.
     pub gesture_score: Option<u8>,
     pub gesture_candidate: Option<String>,
@@ -699,6 +700,7 @@ impl Default for AppState {
             available_audio_devices: Vec::new(),
             active_gesture: None,
             gesture_hold_progress: 0.0,
+            gesture_rehearsal: false,
             gesture_candidate: None,
             gesture_score: None,
             gesture_action: None,

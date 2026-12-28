@@ -880,6 +880,9 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
         items.push(chip("Tracking locked", Tone::Warn));
     }
 
+    if state.gesture_rehearsal && state.settings.hand_gestures {
+        items.push(chip("Practice only", Tone::Warn));
+    }
     let progress = state.gesture_hold_progress;
     if progress.is_finite() && progress > 0.0 && progress < 1.0 {
         if let Some(candidate) = state
@@ -891,11 +894,15 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
             let clamped = progress.clamp(0.0, 1.0);
             // Duration varies with pose, mode and proximity to frame edges.
             let percent = (clamped * 100.) as u32;
-            let hint = gesture_hint(
-                &candidate,
-                state.settings.auto_framing,
-                state.tracking_locked,
-            );
+            let hint = if state.gesture_rehearsal {
+                Some("Commands paused")
+            } else {
+                gesture_hint(
+                    &candidate,
+                    state.settings.auto_framing,
+                    state.tracking_locked,
+                )
+            };
             items.push(
                 div()
                     .id("stage-gesture-hold-hud")

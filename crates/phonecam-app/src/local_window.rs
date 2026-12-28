@@ -70,11 +70,17 @@ impl Controller {
             generation: 0,
         }
     }
-    fn start(&mut self, device: Device, mut settings: phonecam_ui::views::Settings) {
+    fn start(
+        &mut self,
+        device: Device,
+        mut settings: phonecam_ui::views::Settings,
+        rehearsal: bool,
+    ) {
         settings.preview_enabled = true;
         settings.vcam_enabled = true;
         settings.person_focus = false;
         let runtime = Runtime::new(&settings);
+        runtime.set_gesture_rehearsal(rehearsal);
         let stop = Arc::new(AtomicBool::new(false));
         let published = Arc::new(AtomicBool::new(false));
         let name = device.name.clone();
@@ -193,7 +199,8 @@ impl Controller {
             {
                 if let Some(device) = self.devices.get(*index).cloned() {
                     let settings = rt.state.lock().settings.clone();
-                    self.start(device, settings);
+                    let rehearsal = rt.state.lock().gesture_rehearsal;
+                    self.start(device, settings, rehearsal);
                     let _ = window.update(cx, |app, _, cx| {
                         if let Some(i) = &mut app.inputs {
                             i.selected = self.session.as_ref().map(|s| s.name.clone());
@@ -242,7 +249,8 @@ impl Controller {
             | SideEffect::StartPcMic(_)
             | SideEffect::SetVoice(_)
             | SideEffect::SetAudioOutputDevice(_) => return false,
-            SideEffect::SetHandGestures(_)
+            SideEffect::SetGestureRehearsal(_)
+            | SideEffect::SetHandGestures(_)
             | SideEffect::SetGestureMode(_)
             | SideEffect::SetAutoFraming(_)
             | SideEffect::SetArOverlayMode(_)
@@ -266,6 +274,8 @@ impl Controller {
     pub fn sync_effects(&self, rt: &Runtime) {
         if let Some(s) = &self.session {
             let settings = rt.state.lock().settings.clone();
+            let rehearsal = rt.state.lock().gesture_rehearsal;
+            s.runtime.set_gesture_rehearsal(rehearsal);
             s.runtime.sync_local_effects(&settings);
         }
     }

@@ -853,6 +853,7 @@ pub struct Runtime {
     pending_framing_preset: Mutex<Option<phonecam_media::effects::FramingPreset>>,
     /// Atomic mirror of `settings.hand_gestures` for lock-free per-frame reads.
     hand_gestures: AtomicBool,
+    rehearsal: AtomicBool,
     /// Atomic mirror of `settings.preview_eco_mode` for lock-free preview throttling/scaling.
     preview_eco_mode: AtomicBool,
     /// Dedicated background async vision pipeline (YuNet + Selfie Segmentation + Gestures).
@@ -1122,6 +1123,7 @@ impl Runtime {
             face_exposure: AtomicBool::new(settings.face_exposure),
             auto_framing_reset_gen: AtomicU64::new(0),
             hand_gestures: AtomicBool::new(settings.hand_gestures),
+            rehearsal: AtomicBool::new(false),
             preview_eco_mode: AtomicBool::new(settings.preview_eco_mode),
             show_zebra_clipping: AtomicBool::new(settings.show_zebra_clipping),
             pending_framing_preset: Mutex::new(Some(settings.preferred_framing_preset)),
@@ -3169,6 +3171,24 @@ impl Runtime {
         }
     }
 
+    pub fn set_gesture_rehearsal(&self, enabled: bool) {
+        if self.rehearsal.swap(enabled, Ordering::AcqRel) == enabled {
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            state.gesture_rehearsal = enabled;
+            state.active_gesture = None;
+            state.gesture_action = None;
+            state.gesture_hold_progress = 0.;
+            state.gesture_candidate = None;
+        }
+        if let Some(vision) = self.vision.get() {
+            vision.reset();
+        }
+        self.bump_state_version();
+    }
+
     fn process_async_gesture(
         &self,
         scratch: &mut PublishScratch,
@@ -3188,6 +3208,21 @@ impl Runtime {
         if gesture_event.triggered && is_new_frame && fresh_event_id {
             if gesture_event.event_id != 0 {
                 scratch.last_gesture_event_id = gesture_event.event_id;
+            }
+            if self.rehearsal.load(Ordering::Acquire) {
+                let mut state = self.state.lock();
+                state.gesture_action = Some(format!(
+                    "Practice: {}",
+                    gesture_event.gesture.display_name()
+                ));
+                state.active_gesture = None;
+                state.gesture_hold_progress = 0.;
+                state.gesture_candidate = None;
+                self.gesture_action_expires_at_ms
+                    .store(now_ms().saturating_add(2500), Ordering::Relaxed);
+                drop(state);
+                self.bump_state_version();
+                return;
             }
             let studio = scratch.local_source
                 || matches!(
@@ -3322,7 +3357,9 @@ impl Runtime {
                 }
                 self.bump_state_version();
             }
-        } else if gesture_event.gesture != phonecam_media::HandGesture::None {
+        } else if gesture_event.gesture != phonecam_media::HandGesture::None
+            && !self.rehearsal.load(Ordering::Acquire)
+        {
             let state_needs_update = {
                 let mut state = self.state.lock();
                 if state.active_gesture != Some(gesture_event.gesture) {
@@ -3741,10 +3778,11 @@ impl Runtime {
                             snap.hold_progress,
                             None,
                         );
-                        if let Some(delta) = snap
-                            .bracket_zoom
-                            .filter(|delta| is_new_vision_frame && *delta != 0.)
-                        {
+                        if let Some(delta) = snap.bracket_zoom.filter(|delta| {
+                            is_new_vision_frame
+                                && *delta != 0.
+                                && !self.rehearsal.load(Ordering::Acquire)
+                        }) {
                             scratch
                                 .tracker
                                 .set_zoom(scratch.tracker.target_zoom + delta);
@@ -8682,6 +8720,51 @@ LUT_3D_SIZE 2
             Some(DesktopToPhone::SetFocusRegion { x: None, .. })
         ));
     }
+    #[test]
+    fn practice_recognizes_without_zoom_focus_or_replaying_confirmations() {
+        use phonecam_media::{GestureEvent, GestureMode, GestureResult, HandGesture};
+        for local_source in [false, true] {
+            let rt = Runtime::new(&Default::default());
+            let mut scratch = PublishScratch {
+                local_source,
+                ..Default::default()
+            };
+            for (i, gesture) in [
+                HandGesture::Horns,
+                HandGesture::PeaceV,
+                HandGesture::ShakaCall,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                rt.set_gesture_rehearsal(true);
+                scratch.tracker.set_zoom(1.5);
+                let result = GestureResult {
+                    event: GestureEvent {
+                        gesture,
+                        triggered: true,
+                        event_id: i as u64 + 1,
+                        ..Default::default()
+                    },
+                    hold_progress: 1.,
+                    mode: GestureMode::StudioSixteen,
+                };
+                rt.process_async_gesture(&mut scratch, result, true, true);
+                assert!(rt
+                    .state
+                    .lock()
+                    .gesture_action
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("Practice:"));
+                rt.set_gesture_rehearsal(false);
+                rt.process_async_gesture(&mut scratch, result, true, true);
+                assert_eq!(scratch.tracker.target_zoom, 1.5);
+                assert!(rt.outbox.lock().is_empty());
+            }
+        }
+    }
+
     #[test]
     fn studio_ten_zoom_keeps_wide_source_and_restores_focus() {
         use phonecam_media::{GestureEvent, GestureMode, GestureResult, HandGesture};

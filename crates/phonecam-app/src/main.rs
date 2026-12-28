@@ -849,6 +849,7 @@ fn apply_effect(
         SideEffect::SetShowThirdsGrid(enabled) => runtime.set_show_thirds_grid(enabled),
         SideEffect::SetShowZebraClipping(enabled) => runtime.set_show_zebra_clipping(enabled),
         SideEffect::SetFramingPreset(preset) => runtime.apply_framing_preset(preset),
+        SideEffect::SetGestureRehearsal(enabled) => runtime.set_gesture_rehearsal(enabled),
         SideEffect::SetHandGestures(enabled) => runtime.set_hand_gestures(enabled),
         SideEffect::SetGestureMode(mode) => runtime.set_gesture_mode(mode),
         SideEffect::CancelGesturePractice => runtime.cancel_gesture_practice(),

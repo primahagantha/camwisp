@@ -2822,6 +2822,14 @@ fn hand_gesture_guide_card_with_ui(
                 .child(active_status_chip),
         )
         .child(master_toggle)
+        .when(gestures_enabled, |card| card.child(
+            Toggle::new("Practice only (experimental)", state.gesture_rehearsal)
+                .id("gesture-rehearsal")
+                .focus_with(focus.as_deref_mut(), "gesture-rehearsal")
+                .detail(Some("Show recognized poses without applying gesture commands. Resets when CamWisp exits."))
+                .on_change(|v,_,_|push_effect(SideEffect::SetGestureRehearsal(v)))
+                .into_element()
+        ))
         .child(
             div()
                 .w_full()
