@@ -6,6 +6,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupVideoTest {
+    @Test fun lastBurstTapCanCancelAnUnnecessarySecondClose() {
+        val q = PendingLensSelection()
+        q.begin(1, "front")
+        assertFalse(q.beginSettlement(1)) // one normal switch incurs no delay
+        q.defer(1, "back")
+        assertTrue(q.beginSettlement(1))
+        assertFalse(q.pending(1)) // open timeout no longer applies
+        assertFalse(q.beginSettlement(1))
+        assertTrue(q.defer(1, "front"))
+        assertTrue(q.finish(1) == null)
+        q.begin(2, "back")
+        q.defer(2, "front")
+        assertTrue(q.beginSettlement(2))
+        q.defer(2, "wide")
+        assertTrue(q.finish(2) == "wide")
+        q.begin(3, "back")
+        assertTrue(q.pending(3))
+        assertFalse(q.beginSettlement(2))
+    }
+
     @Test fun staleOpenTimeoutCannotRestartAnAlreadyConfiguredLens() {
         val q = PendingLensSelection()
         q.begin(4, "back")

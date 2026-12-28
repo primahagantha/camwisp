@@ -541,7 +541,12 @@ class StreamSession(
     private sealed class SessionCommand {
         data class Desktop(val generation: Long, val message: DesktopMessage) : SessionCommand()
         data class LocalCamera(val lens: String) : SessionCommand()
-        data class Handoff(val ticket: Long, val applied: ResolvedVideoConfig?, val openTimeout: Boolean = false) : SessionCommand()
+        data class Handoff(
+            val ticket: Long,
+            val applied: ResolvedVideoConfig?,
+            val openTimeout: Boolean = false,
+            val settled: Boolean = false,
+        ) : SessionCommand()
         data class LocalVideo(val resolution: String, val fps: Int?) : SessionCommand()
     }
 
@@ -1665,6 +1670,16 @@ class StreamSession(
         val active = encoder ?: return
         val applied = cmd.applied
         lensWatchdog?.cancel()
+        // A burst can straddle onConfigured. Give only an already-contested
+        // handoff one short window to return to the opening lens. Camera2 is
+        // already repeating. The worker stays free for Stop and new selections.
+        if (!cmd.settled && applied != null && lensQueue.beginSettlement(cmd.ticket)) {
+            lensWatchdog = scope.launch {
+                delay(120)
+                commandChannel.trySend(cmd.copy(settled = true))
+            }
+            return
+        }
         val next = lensQueue.finish(cmd.ticket)
         if (next != null) {
             selectCamera(next)
@@ -2506,10 +2521,12 @@ internal class PendingLensSelection {
     private var ticket: Long? = null
     private var opening: String? = null
     private var latest: String? = null
+    private var settling = false
 
     fun begin(generation: Long, lens: String) {
         ticket = generation
         opening = lens
+        settling = false
         latest = null
     }
 
@@ -2519,7 +2536,13 @@ internal class PendingLensSelection {
         return true
     }
 
-    fun pending(generation: Long): Boolean = ticket == generation
+    fun pending(generation: Long): Boolean = ticket == generation && !settling
+
+    fun beginSettlement(generation: Long): Boolean {
+        if (!pending(generation) || latest == null) return false
+        settling = true
+        return true
+    }
 
     fun finish(generation: Long): String? {
         if (ticket != generation) return null
