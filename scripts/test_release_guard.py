@@ -63,6 +63,16 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_icon(icon, b"missing resources")
 
+    def test_setup_preserves_native_install_path_and_reviews_inputs(self):
+        script = Path("scripts/installer.nsi").read_text(encoding="utf-8")
+        init = script.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+        self.assertLess(init.index("SetRegView 64"), init.index("ReadRegStr"))
+        self.assertIn(r'ReadRegStr $0 HKLM "Software\PhoneCam" "Install_Dir"', init)
+        self.assertIn(r'IfFileExists "$0\camwisp.exe" found', init)
+        self.assertIn('StrCpy $INSTDIR "$0"', init)
+        self.assertLess(script.index("Page custom ReviewSetup"), script.index("MUI_PAGE_INSTFILES"))
+        self.assertIn("${SectionIsSelected} ${SecUsb}", script)
+
     def test_setup_keeps_usb_optional(self):
         script = Path("scripts/installer.nsi").read_text(encoding="utf-8")
         core, usb = script.split('Section /o "Android USB tools (ADB)"')

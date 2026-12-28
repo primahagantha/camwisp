@@ -27,6 +27,8 @@ RequestExecutionLevel admin
 !define MUI_HEADERIMAGE_BITMAP "..\assets\setup-header.bmp"
 !define MUI_WELCOMEPAGE_TITLE "Your camera, ready for calls"
 !define MUI_WELCOMEPAGE_TEXT "Use your phone or webcam in video calls.$\r$\n$\r$\nSetup installs the desktop app and CamWisp Camera. Choose USB tools only if you plan to connect an Android phone by cable.$\r$\n$\r$\nQuit CamWisp from the system tray before continuing."
+!define MUI_COMPONENTSPAGE_SMALLDESC
+!define MUI_COMPONENTSPAGE_TEXT_COMPLIST "Camera tools"
 !define MUI_COMPONENTSPAGE_TEXT_TOP "Choose how you want to connect. Wi-Fi and Windows webcam input are included."
 !define MUI_FINISHPAGE_TITLE "CamWisp is installed"
 !define MUI_FINISHPAGE_TEXT "Open CamWisp and choose a camera. Once video starts, select CamWisp Camera in your call.$\r$\n$\r$\nYou can change your input at any time."
@@ -45,6 +47,21 @@ Page custom ReviewSetup
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "English"
+
+; NSIS reads InstallDirRegKey in its 32-bit view before .onInit.
+; Preserve a legacy 32-bit install or explicit /D override, then look up
+; the native key written by the x64 installer before showing Directory.
+Function .onInit
+  SetRegView 64
+  StrCmp $INSTDIR "$PROGRAMFILES64\CamWisp" 0 done
+  ReadRegStr $0 HKLM "Software\PhoneCam" "Install_Dir"
+  StrCmp $0 "" done
+  IfFileExists "$0\camwisp.exe" found
+  IfFileExists "$0\phonecam.exe" found done
+  found:
+    StrCpy $INSTDIR "$0"
+  done:
+FunctionEnd
 
 Section "CamWisp Core (required)" SecCore
   SectionIn RO

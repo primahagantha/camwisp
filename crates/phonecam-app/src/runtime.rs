@@ -7448,6 +7448,23 @@ mod tests {
     }
 
     #[test]
+    fn fast_camera_switch_keeps_only_latest_lens_and_never_restarts_stream() {
+        for (first, last) in [("back", "front"), ("front", "back")] {
+            let runtime = Runtime::new(&phonecam_ui::views::state::Settings::default());
+            runtime.queue_command(DesktopToPhone::StartStream);
+            for camera in [first, last, first, last, first, last] {
+                runtime.queue_command(DesktopToPhone::SetCamera {
+                    camera: camera.into(),
+                });
+            }
+            let commands = runtime.outbox.lock();
+            assert_eq!(commands.len(), 2);
+            assert!(matches!(commands[0], DesktopToPhone::StartStream));
+            assert!(matches!(&commands[1], DesktopToPhone::SetCamera { camera } if camera == last));
+        }
+    }
+
+    #[test]
     fn live_controls_queue_commands_and_update_state() {
         let settings_path = crate::settings::settings_path();
         let saved_before = std::fs::read(&settings_path).ok();
