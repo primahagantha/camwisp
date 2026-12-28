@@ -7,6 +7,12 @@
 #include <vector>
 #include <algorithm>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+extern "C" IMAGE_DOS_HEADER __ImageBase;
+
 namespace phonecam::vcam {
 
 struct YuvColor {
@@ -64,9 +70,15 @@ inline void GenerateColorBarsNV12(uint32_t width, uint32_t height, std::vector<u
   }
 }
 
-// The consumer can mirror video independently. Use a symmetric phone,
-// paused aperture and viewfinder instead of text that can appear backwards.
-// Both drivers cache this frame. No font, file or GPU access in Frame Server.
+// The artwork and reflected caption are baked into both drivers. Only
+// scale on format changes. Never load files from a video consumer's cwd.
+inline const uint8_t* StandbyAsset() {
+  const auto module = reinterpret_cast<HMODULE>(&__ImageBase);
+  auto resource = FindResourceW(module, MAKEINTRESOURCEW(181), MAKEINTRESOURCEW(10));
+  if (!resource || SizeofResource(module, resource) != 1280 * 720 * 3 / 2) return nullptr;
+  return static_cast<const uint8_t*>(LockResource(LoadResource(module, resource)));
+}
+
 inline void GenerateDisconnectedNV12(uint32_t width, uint32_t height, std::vector<uint8_t>* out) {
   if (!out) return;
   if (!width || !height || ((width | height) & 1u) || width > 8192 || height > 8192) {
@@ -75,56 +87,28 @@ inline void GenerateDisconnectedNV12(uint32_t width, uint32_t height, std::vecto
   }
   const size_t size = static_cast<size_t>(width) * height;
   out->resize(size + size / 2);
-  const float scale = static_cast<float>(std::min(width, height));
-  const float aa = 1.0f / scale;
-  auto saturate = [](float a) { return std::clamp(a, 0.0f, 1.0f); };
-  auto box = [](float x, float y, float w, float h, float radius) {
-    const float u = std::abs(x) - w + radius, v = std::abs(y) - h + radius;
-    const float a = std::max(u, 0.f), b = std::max(v, 0.f);
-    return std::sqrt(a*a + b*b) + std::min(std::max(u,v), 0.f) - radius;
-  };
-  for (uint32_t row = 0; row < height; ++row) {
-    const float y = (row + .5f - height * .5f) / scale;
-    for (uint32_t col = 0; col < width/2; ++col) {
-      const float x = std::abs(col + .5f - width * .5f) / scale;
-      const float r2 = x*x + y*y;
-      const float glow = 1.f / (1.f + 14.f*r2);
-      const float wave = y - .32f + .28f*x*x;
-      float luma = 21.f + 21.f*glow + 7.f/(1.f+900.f*wave*wave);
-      float u = 132.f+5.f*glow, v = 126.f-13.f*glow;
-      auto paint = [&](float d, float light, float cb, float cr) {
-        const float a = saturate(.5f - d/aa);
-        luma += a*(light-luma);
-        u += a*(cb-u);
-        v += a*(cr-v);
-      };
-      if (x < .32f && std::abs(y) < .32f) {
-        const float r = std::sqrt(r2);
-        const float ring = std::abs(r-.254f);
-        paint(std::max(ring-.0016f, .202f-std::max(x,std::abs(y))), 74,133,104);
-        const float bracket = box(x,y,.229f,.159f,.033f);
-        paint(std::max(std::abs(bracket)-.0025f, .100f-std::abs(y)), 134,134,104);
-        const float body = box(x,y,.104f,.193f,.029f);
-        paint(body, 105.f-340.f*y, 134,110);
-        paint(body+.0045f, 25.f+18.f*saturate(.5f-3.f*y), 134,123);
-        paint(box(x,y+.169f,.020f,.003f,.003f), 95,130,123);
-        paint(box(x,y-.168f,.032f,.002f,.002f), 132,129,124);
-        paint(r-.126f, 90.f-400.f*y, 132,115);
-        paint(r-.122f, 27,130,125);
-        paint(r-.114f, 47.f+42.f*saturate(-9.f*y), 138,111);
-        paint(r-.103f, 24,132,122);
-        paint(r-.093f, 135.f-500.f*y, 136,78);
-        paint(r-.088f, 31.f+48.f*saturate(1.f-r/.088f), 139,99);
-        paint(box(x-.021f,y,.009f,.036f,.004f), 230,128,125);
-      }
-      const auto byte = [](float value) { return static_cast<uint8_t>(value+.5f); };
-      const size_t base = static_cast<size_t>(row)*width;
-      (*out)[base+col] = (*out)[base+width-1-col] = byte(luma);
-      if ((row & 1u)==0 && (col & 1u)==0) {
-        const size_t uv = size + static_cast<size_t>(row/2)*width;
-        (*out)[uv+col] = (*out)[uv+width-2-col] = byte(u);
-        (*out)[uv+col+1] = (*out)[uv+width-1-col] = byte(v);
-      }
+  std::fill_n(out->data(), size, uint8_t{16});
+  std::fill_n(out->data() + size, size / 2, uint8_t{128});
+  const auto* src = StandbyAsset();
+  if (!src) return;
+  // Fit without distorting the lens or clipping either caption. Keep all
+  // chroma samples on even coordinates when pillarboxing or letterboxing.
+  const unsigned w = (std::min)(width, height * 16 / 9) & ~1u;
+  const unsigned h = (std::min)(height, width * 9 / 16) & ~1u;
+  if (!w || !h) return;
+  const unsigned left = ((width - w) / 2) & ~1u;
+  const unsigned top = ((height - h) / 2) & ~1u;
+  for (unsigned y = 0; y < h; ++y) {
+    auto* dst = out->data() + (top + y) * width + left;
+    const auto* row = src + (y * 720 / h) * 1280;
+    for (unsigned x = 0; x < w; ++x) dst[x] = row[x * 1280 / w];
+    if (y & 1u) continue;
+    auto* uv = out->data() + size + (top + y) / 2 * width + left;
+    const auto* chroma = src + 1280 * 720 + (y * 360 / h) * 1280;
+    for (unsigned x = 0; x < w; x += 2) {
+      const auto pos = (x * 1280 / w) & ~1u;
+      uv[x] = chroma[pos];
+      uv[x + 1] = chroma[pos + 1];
     }
   }
 }

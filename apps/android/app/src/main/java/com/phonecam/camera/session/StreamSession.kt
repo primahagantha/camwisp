@@ -2006,15 +2006,30 @@ class StreamSession(
                 }
 
                 val resolved = sensorPlan.forRealtimeEncoder(_state.value.qualityMode, hardwareAvc.isNotEmpty(), sizes)
+                val lag = EncoderLagMonitor()
+                fun submitVideo(frame: EncodedFrame) {
+                    encodedFrames.incrementAndGet()
+                    val pts = frame.ptsUs
+                    channel.submit(frame)
+                    if (lag.observe(pts, System.nanoTime() / 1000, android.os.SystemClock.elapsedRealtimeNanos() / 1000)) {
+                        scope.launch {
+                            val current = _state.value
+                            if (current.phase == SessionState.Phase.STREAMING && current.noticeKind != NoticeKind.Approval) {
+                                _state.compareAndSet(current, current.copy(
+                                    notice = "Video encoding is falling behind. Try a lower resolution or frame rate on your PC.",
+                                    noticeKind = NoticeKind.Substitution,
+                                ))
+                            }
+                        }
+                    }
+                }
                 val h264 = H264Encoder(
                     width = resolved.width,
                     height = resolved.height,
                     fps = resolved.fps,
                     bitrate = resolved.bitrate,
-                    onFrame = { frame: EncodedFrame ->
-                        encodedFrames.incrementAndGet()
-                        channel.submit(frame)
-                    },
+                    preferRealtimeFallback = _state.value.qualityMode == "auto" && (1280 to 720) in sizes,
+                    onFrame = ::submitVideo,
                     onError = { message ->
                         scope.launch { fail(message) }
                     },
@@ -2055,7 +2070,7 @@ class StreamSession(
                     camera.setAntibandingMode(_state.value.antiFlicker)
                     val appliedRes = "${applied.width}x${applied.height}"
                     val encoderNotice = if (encoderSubstituted) {
-                        "Using ${activeEncoder.configuredWidth}x${activeEncoder.configuredHeight}@${activeEncoder.configuredFps} fps (hardware encoder limit)."
+                        "Using ${activeEncoder.configuredWidth}x${activeEncoder.configuredHeight}@${activeEncoder.configuredFps} fps (encoder fallback)."
                     } else {
                         null
                     }
@@ -2113,10 +2128,7 @@ class StreamSession(
                                     height = applied.height,
                                     fps = applied.fps,
                                     bitrate = reconciledBitrate,
-                                    onFrame = { frame: EncodedFrame ->
-                                        encodedFrames.incrementAndGet()
-                                        channel.submit(frame)
-                                    },
+                                    onFrame = ::submitVideo,
                                     onError = { message ->
                                         scope.launch { fail(message) }
                                     },
@@ -2444,4 +2456,28 @@ internal fun ResolvedVideoConfig.forRealtimeEncoder(
         fpsMode = if (rate == fps) ResolvedVideoConfig.FPS_MODE_NORMAL_AE else ResolvedVideoConfig.FPS_MODE_FALLBACK,
         notice = "Auto uses 720p at $rate fps to reduce software encoder delay. Select Manual for full resolution.",
     )
+}
+
+/** Warn once per stream. Android camera PTS can use either uptime or boot time. */
+internal class EncoderLagMonitor {
+    private var since = -1L
+    private var previous = -1L
+    private var warned = false
+
+    fun observe(pts: Long, uptime: Long, boot: Long): Boolean {
+        if (warned) return false
+        val age = when {
+            pts <= 0 -> -1
+            pts <= uptime -> uptime - pts
+            else -> boot - pts
+        }
+        if (age !in 300_000L..5_000_000L || pts <= previous || pts - previous > 500_000L) {
+            since = -1
+        }
+        previous = pts
+        if (age !in 300_000L..5_000_000L) return false
+        if (since < 0) since = pts
+        warned = pts - since >= 2_000_000L
+        return warned
+    }
 }

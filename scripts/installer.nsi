@@ -3,6 +3,12 @@
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
+!include "Sections.nsh"
+ManifestDPIAware true
+BrandingText "CamWisp  /  Windows x64"
+!define MUI_BGCOLOR "FFFFFF"
+!define MUI_TEXTCOLOR "102B35"
 
 Name "CamWisp"
 OutFile "..\dist\installer\PhoneCam-Setup-1.8.1.exe"
@@ -19,7 +25,7 @@ RequestExecutionLevel admin
 !define MUI_HEADERIMAGE
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "..\assets\setup-header.bmp"
-!define MUI_WELCOMEPAGE_TITLE "Set up CamWisp"
+!define MUI_WELCOMEPAGE_TITLE "Your camera, ready for calls"
 !define MUI_WELCOMEPAGE_TEXT "Use your phone or webcam in video calls.$\r$\n$\r$\nSetup installs the desktop app and CamWisp Camera. Choose USB tools only if you plan to connect an Android phone by cable.$\r$\n$\r$\nQuit CamWisp from the system tray before continuing."
 !define MUI_COMPONENTSPAGE_TEXT_TOP "Choose how you want to connect. Wi-Fi and Windows webcam input are included."
 !define MUI_FINISHPAGE_TITLE "CamWisp is installed"
@@ -29,6 +35,7 @@ RequestExecutionLevel admin
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
+Page custom ReviewSetup
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\camwisp.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch CamWisp"
@@ -144,6 +151,44 @@ SectionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecCore} "CamWisp desktop, local effects and the virtual camera for calls."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecUsb} "Optional Android platform tools for USB. Skip this for Wi-Fi, webcams or NVIDIA Broadcast. Existing tools are left in place if busy."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+Function ReviewSetup
+  !insertmacro MUI_HEADER_TEXT "Ready to install CamWisp" "Review your camera and connection options."
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+
+  CreateFont $1 "Segoe UI" 10 600
+  ${NSD_CreateLabel} 0 0 100% 14u "Camera for video calls"
+  Pop $2
+  SendMessage $2 ${WM_SETFONT} $1 1
+  ${NSD_CreateLabel} 0 16u 100% 21u "CamWisp Camera will appear in your video apps. Select it in your meeting app after starting a stream."
+  Pop $2
+
+  ${NSD_CreateLabel} 0 40u 100% 14u "Inputs"
+  Pop $2
+  SendMessage $2 ${WM_SETFONT} $1 1
+  ${If} ${SectionIsSelected} ${SecUsb}
+    StrCpy $3 "Android over Wi-Fi or USB, local webcams and NVIDIA Broadcast. USB tools (ADB) will be installed."
+  ${Else}
+    StrCpy $3 "Android over Wi-Fi, local webcams and NVIDIA Broadcast. Setup will skip USB tools (ADB)."
+  ${EndIf}
+  ${NSD_CreateLabel} 0 56u 100% 22u "$3"
+  Pop $2
+
+  ${NSD_CreateLabel} 0 82u 100% 14u "Install location"
+  Pop $2
+  SendMessage $2 ${WM_SETFONT} $1 1
+  ${NSD_CreateText} 0 98u 100% 14u "$INSTDIR"
+  Pop $2
+  SendMessage $2 ${EM_SETREADONLY} 1 0
+  ${NSD_CreateLabel} 0 119u 100% 21u "Close apps using CamWisp Camera before installing. Existing pairings are kept on this PC."
+  Pop $2
+  nsDialogs::Show
+  System::Call 'gdi32::DeleteObject(p r1)'
+FunctionEnd
 
 Section "Uninstall"
   SetRegView 64

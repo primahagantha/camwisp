@@ -20,3 +20,16 @@ A front camera supplied 30 fps AVC at a requested 4 Mbps to a Windows GPUI test 
 5. Run `python scripts/preview_latency.py PREFIX`. The analyzer accepts lab logs only. Production builds omit these probes. It reports nearest-rank percentiles and rejects clock jumps, reordered PTS and missing transforms.
 
 For each release, retain aggregate results and test methodology. Repeat at least three times per link and codec, including a 10-minute warm session, fixed resolution A/B, camera switch, reconnect and a slow consumer. Include CPU, working set, drops, startup and p95 age. Mark unavailable cells explicitly. Do not pool phone models.
+
+## Follow-up for issues #16 and #17
+
+The test APK used a separate application ID. Three front camera runs per transport at 720p30 on the same software AVC device produced the following unpooled measurements. USB was used for timing and test control even on the LAN runs. The Wi-Fi peer was verified with the reverse mapping removed.
+
+| Link | Frames per run | P50 age in ms | P95 age in ms |
+|---|---|---|---|
+| USB | 304, 304, 304 | 131.7, 129.8, 129.3 | 148.2, 144.8, 140.4 |
+| Wi-Fi | 303, 304, 304 | 132.6, 138.4, 128.5 | 163.6, 160.7, 152.4 |
+
+One additional switch run per link submitted 303 frames. Back at frame 36, front at 82, then six alternating requests 85 ms apart starting at frame 125, ending on front. No manual restart. Maximum gaps were 760 ms on USB and 780 ms on Wi-Fi. Each run logged three encoder starts in total. Rapid requests can collapse to the last selection. These results do not establish gapless switching. Hardware AVC and a sustained thermal run still need testing.
+
+The Studio 16 detector now requires 1.35 seconds for an outer-edge palm or thumb and one second of initial observation for a palm. A local replay of 90 clips from imsparsh/gesture-recognition used complete 30-frame train clips 60–89 per label (zero based) for left swipe, right swipe and Stop. With pose_probe --clips, 256 × 256 and 67 ms per frame, false commands across 60 swipe clips went from 11 to 0. Stop produced 19 palm events across 30 clips both times. This is a regression set used during tuning, with no participant split. It cannot establish field accuracy or false commands per hour.

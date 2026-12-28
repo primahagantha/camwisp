@@ -1461,12 +1461,33 @@ impl GestureDetector {
 
     // Swipes often pause close to the edge before crossing the image.
     // Require a longer hold there, without excluding off-centre presenters.
+    fn at_swipe_edge(&self) -> bool {
+        let margin = if self.current_candidate == HandGesture::ThumbsUp {
+            0.34
+        } else {
+            0.29
+        };
+        !(margin..=1. - margin).contains(&self.hold_origin.0)
+    }
+
+    fn warmup_ms(pose: HandGesture) -> u32 {
+        if pose == HandGesture::OpenPalm {
+            1000
+        } else {
+            850
+        }
+    }
+
     fn required_hold_ms(&self) -> u32 {
         if self.mode == GestureMode::StudioSixteen
-            && self.current_candidate == HandGesture::OpenPalm
-            && !(0.2..=0.8).contains(&self.hold_origin.0)
+            && matches!(
+                self.current_candidate,
+                HandGesture::OpenPalm | HandGesture::ThumbsUp
+            )
+            && self.at_swipe_edge()
         {
-            self.debounce_ms.saturating_add(200)
+            // A sideways hand can look like a thumb before the swipe starts.
+            self.debounce_ms.max(1_350)
         } else {
             self.debounce_ms
         }
@@ -1488,7 +1509,7 @@ impl GestureDetector {
                 HandGesture::OpenPalm | HandGesture::Fist
             )
         {
-            progress.min(self.observed_ms as f32 / 850.)
+            progress.min(self.observed_ms as f32 / Self::warmup_ms(self.current_candidate) as f32)
         } else {
             progress
         }
@@ -1917,7 +1938,8 @@ impl GestureDetector {
         };
         // At startup a hand may already be in view before a swipe begins.
         self.observed_ms = self.observed_ms.saturating_add(hold_dt_ms);
-        let warm = self.mode != GestureMode::StudioSixteen || self.observed_ms >= 850;
+        let warm = self.mode != GestureMode::StudioSixteen
+            || self.observed_ms >= Self::warmup_ms(best_gesture);
         let steady = if best_gesture == HandGesture::OpenPalm && best_conf >= min_conf {
             self.motion.observe(best_cx, best_cy, hold_dt_ms)
         } else {
@@ -1951,10 +1973,16 @@ impl GestureDetector {
                 } else if best_gesture != HandGesture::None && best_conf >= min_conf {
                     self.dropout_grace_ms = 0;
                     // Compare against the start of the hold so gradual swipes cannot accumulate dwell.
-                    if best_gesture == HandGesture::OpenPalm
-                        && self.current_candidate == best_gesture
-                        && (best_cx - self.hold_origin.0).hypot(best_cy - self.hold_origin.1)
-                            > 0.075
+                    let edge_pose = self.mode == GestureMode::StudioSixteen
+                        && matches!(best_gesture, HandGesture::OpenPalm | HandGesture::ThumbsUp)
+                        && self.at_swipe_edge();
+                    let dx = (best_cx - self.hold_origin.0).abs();
+                    if self.current_candidate == best_gesture
+                        && ((edge_pose && dx > 0.04)
+                            || ((best_gesture == HandGesture::OpenPalm
+                                || (self.mode == GestureMode::StudioSixteen
+                                    && best_gesture == HandGesture::ThumbsUp))
+                                && dx.hypot(best_cy - self.hold_origin.1) > 0.075))
                     {
                         self.held_ms = 0;
                         self.hold_origin = (best_cx, best_cy);
@@ -3534,7 +3562,7 @@ mod tests {
             d.advance_temporal_state(super::HandGesture::OpenPalm, 1., 0.4, 0.4, false, 0.6, 67)
                 .triggered
         };
-        assert!(!(0..12).any(|_| step()));
+        assert!(!(0..14).any(|_| step()));
         assert!(step());
         assert!(!(0..20).any(|_| step()));
     }
@@ -3548,16 +3576,32 @@ mod tests {
     }
 
     #[test]
+    fn studio_sideways_pause_then_swipe_never_confirms() {
+        for pose in [HandGesture::OpenPalm, HandGesture::ThumbsUp] {
+            for sign in [-1., 1.] {
+                let mut d = GestureDetector::with_mode(GestureMode::StudioSixteen);
+                for i in 0..30 {
+                    let x = 0.5 + sign * (0.28 - (i as f32 - 13.).max(0.) * 0.03);
+                    assert!(
+                        !d.advance_temporal_state(pose, 1., x, 0.5, false, 0.6, 67)
+                            .triggered
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn studio_edge_pause_does_not_confirm_until_extended_hold() {
         for x in [0.1, 0.9] {
             let mut d = GestureDetector::with_mode(GestureMode::StudioSixteen);
             for _ in 0..15 {
                 d.advance_temporal_state(HandGesture::None, 0., x, 0.5, false, 0.6, 67);
             }
-            for tick in 1..=11 {
+            for tick in 1..=21 {
                 let event =
                     d.advance_temporal_state(HandGesture::OpenPalm, 1., x, 0.5, false, 0.6, 67);
-                assert_eq!(event.triggered, tick == 11);
+                assert_eq!(event.triggered, tick == 21);
                 if tick == 8 {
                     assert!(d.hold_progress() < 1.);
                 }

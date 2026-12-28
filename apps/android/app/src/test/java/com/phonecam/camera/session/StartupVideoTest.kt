@@ -6,6 +6,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupVideoTest {
+    @Test fun lagWarningRequiresSustainedEvidenceOnEitherClock() {
+        for (bootDomain in listOf(false, true)) {
+            val monitor = EncoderLagMonitor()
+            fun sample(n: Int, age: Long): Boolean {
+                val now = 20_000_000L + n * 100_000L
+                val boot = now + 30_000_000L
+                return monitor.observe((if (bootDomain) boot else now) - age, now, boot)
+            }
+            for (i in 0..18) assertFalse(sample(i, 850_000))
+            assertFalse(sample(19, 120_000))
+            for (i in 20..39) assertFalse(sample(i, 850_000))
+            assertTrue(sample(40, 850_000))
+            assertFalse(sample(41, 850_000))
+        }
+    }
+
+    @Test fun pausesAndUnknownClocksDoNotTriggerLagWarning() {
+        val monitor = EncoderLagMonitor()
+        for (i in 1..60) {
+            val now = i * 1_000_000L
+            assertFalse(monitor.observe(now - 800_000, now, now))
+            assertFalse(monitor.observe(0, now, now))
+        }
+    }
+
     @Test fun autoLimitsOnlySoftwareAndNeverExceedsTheRequestedRate() {
         val input = ResolvedVideoConfig(1920, 1080, 60, 8_000_000, false, null)
         val sizes = listOf(1280 to 720, 1920 to 1080)

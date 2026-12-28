@@ -10,6 +10,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProCameraControlsTest {
+    @Test fun autoTriesHardwareAtFullSizeBeforeBoundedSoftwareFallback() {
+        val hw = listOf("vendor.avc")
+        val plan = H264Encoder.buildEncodePlan(1920, 1080, 60, 8_000_000, hw, true)
+        assertEquals("vendor.avc", plan.first().codecName)
+        assertEquals(1920, plan.first().width)
+        val fallback = plan.first { it.codecName == null }
+        assertEquals(1280, fallback.width)
+        assertEquals(30, fallback.fps)
+        assertEquals(4_000_000, fallback.bitrate)
+        val manual = H264Encoder.buildEncodePlan(1920, 1080, 60, 8_000_000, hw)
+        assertEquals(1920, manual.first { it.codecName == null }.width)
+        assertEquals(manual.toSet(), plan.toSet())
+    }
+
     @Test
     fun singleScanIsOnlyForUnlockedNormalAutoSessions() {
         val auto = android.hardware.camera2.CaptureRequest.CONTROL_AF_MODE_AUTO

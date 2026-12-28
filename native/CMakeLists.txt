@@ -40,3 +40,10 @@ add_subdirectory(virtual-camera)
 add_subdirectory(directshow-camera)
 enable_testing()
 add_subdirectory(tests)
+
+# Resolve the standby frame from the module itself, including in Frame Server.
+enable_language(RC)
+configure_file(standby.rc.in standby.rc @ONLY)
+foreach(target PhoneCamVirtualCamera PhoneCamDirectShowCam phonecam-native-tests)
+    target_sources(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/standby.rc")
+endforeach()
