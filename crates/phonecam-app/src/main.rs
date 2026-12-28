@@ -104,6 +104,8 @@ fn main() -> anyhow::Result<()> {
 
         let runtime = Runtime::new(&settings);
         logging::bind_runtime(runtime.clone());
+        #[cfg(windows)]
+        runtime.refresh_mic_inputs();
         if settings.auto_update_check {
             runtime.check_for_updates();
         }
@@ -596,6 +598,10 @@ fn apply_effect(
         SideEffect::OpenPlatformToolsUrl => open_platform_tools_url(runtime),
         SideEffect::ForgetDevice(target_id) => runtime.forget_device(target_id.as_deref()),
         SideEffect::SetTab(tab) => {
+            #[cfg(windows)]
+            if tab == Tab::Audio {
+                runtime.refresh_mic_inputs();
+            }
             view.update(cx, |app, cx| {
                 app.tab = tab;
                 cx.notify();
@@ -865,7 +871,16 @@ fn apply_effect(
         }
         SideEffect::SetMinimizeToTray(enabled) => runtime.set_minimize_to_tray(enabled),
         #[cfg(windows)]
-        SideEffect::SelectPcInput(pc) => runtime.select_pc_input(pc),
+        SideEffect::SelectPcInput(pc) => {
+            runtime.select_pc_input(pc);
+            if pc {
+                runtime.refresh_mic_inputs();
+            }
+        }
+        #[cfg(windows)]
+        SideEffect::RefreshMicInputs => runtime.refresh_mic_inputs(),
+        #[cfg(windows)]
+        SideEffect::SelectMicDevice(id) => runtime.select_mic_device(id),
         #[cfg(windows)]
         SideEffect::SetMicEcho(value) => {
             let mut s = runtime.state.lock();

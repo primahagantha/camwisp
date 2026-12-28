@@ -8,10 +8,54 @@ use std::{
 };
 
 extern "C" {
-    fn cw_mic_open(echo: i32, handle: *mut *mut c_void) -> i32;
+    fn cw_mic_list(
+        visit: unsafe extern "C" fn(*mut c_void, *const u16, usize, *const u16, usize),
+        context: *mut c_void,
+    ) -> i32;
+    fn cw_mic_open(echo: i32, endpoint: *const u16, handle: *mut *mut c_void) -> i32;
     fn cw_mic_read(handle: *mut c_void, dst: *mut u8, capacity: u32, count: *mut u32) -> i32;
     fn cw_mic_close(handle: *mut c_void);
 }
+type Inputs = Vec<(String, String)>;
+
+fn list_inputs() -> Result<Inputs, ()> {
+    unsafe extern "C" fn add(
+        ctx: *mut c_void,
+        id: *const u16,
+        n: usize,
+        name: *const u16,
+        m: usize,
+    ) {
+        // SAFETY: cw_mic_list calls synchronously on this thread with two live
+        // UTF-16 arrays and the exclusive list pointer supplied below.
+        let (list, key, label) = unsafe {
+            (
+                &mut *ctx.cast::<Inputs>(),
+                std::slice::from_raw_parts(id, n),
+                std::slice::from_raw_parts(name, m),
+            )
+        };
+        if let Ok(key) = String::from_utf16(key) {
+            list.push((key, String::from_utf16_lossy(label)));
+        }
+    }
+    let mut inputs = Inputs::new();
+    // SAFETY: add borrows inputs exclusively for the duration of this call.
+    let hr = unsafe { cw_mic_list(add, (&mut inputs as *mut Inputs).cast()) };
+    if hr < 0 {
+        return Err(());
+    }
+    let mut seen = std::collections::HashMap::new();
+    for (_, name) in &mut inputs {
+        let count = seen.entry(name.clone()).or_insert(0);
+        *count += 1;
+        if *count > 1 {
+            *name = format!("{name} ({count})");
+        }
+    }
+    Ok(inputs)
+}
+
 struct Capture(*mut c_void);
 impl Drop for Capture {
     fn drop(&mut self) {
@@ -20,12 +64,14 @@ impl Drop for Capture {
     }
 }
 impl Capture {
-    fn open(echo: bool) -> Result<Self, String> {
+    fn open(echo: bool, endpoint: Option<&str>) -> Result<Self, String> {
+        let wide = endpoint.map(|s| s.encode_utf16().chain([0]).collect::<Vec<_>>());
+        let id = wide.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
         let mut ptr = std::ptr::null_mut();
         // SAFETY: the out pointer is writable, and the bridge only transfers ownership on success.
-        let hr = unsafe { cw_mic_open(echo.into(), &mut ptr) };
+        let hr = unsafe { cw_mic_open(echo.into(), id, &mut ptr) };
         if hr < 0 || ptr.is_null() {
-            return Err(format!("Cannot start the Windows microphone ({hr:#x}). Check microphone access and the default communications devices."));
+            return Err(format!("Cannot start the Windows microphone ({hr:#x}). Check microphone access, refresh the device list and select an available input."));
         }
         Ok(Self(ptr))
     }
@@ -43,8 +89,56 @@ impl Capture {
 }
 
 impl Runtime {
+    pub fn refresh_mic_inputs(self: &Arc<Self>) {
+        {
+            let mut s = self.state.lock();
+            if s.mic_scanning {
+                return;
+            }
+            s.mic_scanning = true;
+        }
+        self.bump_state_version();
+        let rt = self.clone();
+        if std::thread::Builder::new()
+            .name("microphone-list".into())
+            .spawn(move || {
+                let found = list_inputs();
+                let mut s = rt.state.lock();
+                s.mic_scanning = false;
+                s.mic_scan_failed = found.is_err();
+                if let Ok(devices) = found {
+                    s.mic_inputs = devices.into();
+                }
+                drop(s);
+                rt.bump_state_version();
+            })
+            .is_err()
+        {
+            let mut s = self.state.lock();
+            s.mic_scanning = false;
+            s.mic_scan_failed = true;
+            drop(s);
+            self.bump_state_version();
+        }
+    }
+
+    pub fn select_mic_device(&self, id: Option<String>) {
+        let mut s = self.state.lock();
+        if s.mic_phase != MicPhase::Off
+            || id
+                .as_ref()
+                .is_some_and(|id| !s.mic_inputs.iter().any(|(key, _)| key == id))
+        {
+            return;
+        }
+        s.mic_device = id;
+        s.mic_error = None;
+        drop(s);
+        self.bump_state_version();
+    }
+
     pub fn pc_mic(self: &Arc<Self>, start: bool) {
-        let echo = {
+        let (echo, endpoint) = {
             let mut s = self.state.lock();
             if !start {
                 if matches!(s.mic_phase, MicPhase::Starting | MicPhase::Live) {
@@ -59,14 +153,14 @@ impl Runtime {
             }
             s.mic_phase = MicPhase::Starting;
             s.mic_error = None;
-            s.mic_echo
+            (s.mic_echo, s.mic_device.clone())
         };
         self.bump_state_version();
         let rt = self.clone();
         if std::thread::Builder::new()
             .name("communications-mic".into())
             .spawn(move || {
-                let result = rt.capture_voice(echo);
+                let result = rt.capture_voice(echo, endpoint.as_deref());
                 rt.finish_mic(result.err());
             })
             .is_err()
@@ -84,11 +178,11 @@ impl Runtime {
         drop(s);
         self.bump_state_version();
     }
-    fn capture_voice(&self, echo: bool) -> Result<(), String> {
+    fn capture_voice(&self, echo: bool, endpoint: Option<&str>) -> Result<(), String> {
         if self.state.lock().mic_phase != MicPhase::Starting {
             return Ok(());
         }
-        let mut mic = Capture::open(echo)?;
+        let mut mic = Capture::open(echo, endpoint)?;
         self.capture_blocks(|buf| mic.read(buf))
     }
 
@@ -178,6 +272,36 @@ fn rms(pcm: &[u8]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "requires Windows audio service; enumerates endpoints without starting capture"]
+    fn enumerate_active_inputs_without_opening_capture() {
+        let devices = list_inputs().unwrap();
+        let keys: std::collections::HashSet<_> = devices.iter().map(|(id, _)| id).collect();
+        assert_eq!(keys.len(), devices.len());
+        assert!(devices
+            .iter()
+            .all(|(id, label)| !id.is_empty() && !label.is_empty()));
+        println!("Capture endpoints: {}", devices.len());
+    }
+
+    #[test]
+    fn selecting_an_input_does_not_start_capture_or_replace_a_missing_device() {
+        let rt = Runtime::new(&Default::default());
+        rt.state.lock().mic_inputs =
+            vec![("a".into(), "USB".into()), ("b".into(), "USB (2)".into())].into();
+        rt.select_mic_device(Some("b".into()));
+        assert_eq!(rt.state.lock().mic_phase, MicPhase::Off);
+        rt.state.lock().mic_inputs = Default::default();
+        rt.select_mic_device(Some("a".into()));
+        assert_eq!(rt.state.lock().mic_device.as_deref(), Some("b"));
+        rt.state.lock().mic_phase = MicPhase::Live;
+        rt.select_mic_device(None);
+        assert_eq!(rt.state.lock().mic_device.as_deref(), Some("b"));
+        rt.state.lock().mic_phase = MicPhase::Off;
+        rt.select_mic_device(None);
+        assert!(rt.state.lock().mic_device.is_none());
+    }
+
     #[test]
     fn pc_mic_synthetic_blocks_reach_the_processed_meter_and_stop() {
         let rt = Runtime::new(&Default::default());

@@ -31,6 +31,11 @@ jobs:
       - run: python3 scripts/test_handoff_bench.py
       - run: python3 scripts/test_private_evidence_guard.py
       - run: python3 scripts/gesture_eval/test_episodes.py
+      - name: Test virtual microphone queue with synthetic PCM
+        run: |
+          cmake -S native/virtual-microphone -B target/audio-queue -DCMAKE_BUILD_TYPE=Release
+          cmake --build target/audio-queue
+          ctest --test-dir target/audio-queue --output-on-failure
       - name: Check website controls and WCAG in Chrome
         run: |
           npm ci --prefix scripts/web_audit --ignore-scripts --no-audit --no-fund

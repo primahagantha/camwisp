@@ -602,6 +602,11 @@ pub struct AppState {
     pub mic_phase: MicPhase,
     pub mic_echo: bool,
     pub mic_error: Option<String>,
+    // Session-only capture endpoints, separate from playback destinations.
+    pub mic_inputs: std::sync::Arc<[(String, String)]>,
+    pub mic_device: Option<String>,
+    pub mic_scanning: bool,
+    pub mic_scan_failed: bool,
     pub pc_level: f32,
     /// Latest smoothed A/V sync offset in milliseconds (positive = audio
     /// behind video), measured by the runtime's desktop-arrival estimator.
@@ -685,6 +690,10 @@ impl Default for AppState {
             mic_phase: MicPhase::Off,
             mic_echo: true,
             mic_error: None,
+            mic_inputs: Default::default(),
+            mic_device: None,
+            mic_scanning: false,
+            mic_scan_failed: false,
             pc_level: 0.,
             audio_sync_offset_ms: None,
             available_audio_devices: Vec::new(),

@@ -236,6 +236,8 @@ impl Controller {
             }
             SideEffect::SetTab(_)
             | SideEffect::SelectPcInput(_)
+            | SideEffect::RefreshMicInputs
+            | SideEffect::SelectMicDevice(_)
             | SideEffect::SetMicEcho(_)
             | SideEffect::StartPcMic(_)
             | SideEffect::SetVoice(_)

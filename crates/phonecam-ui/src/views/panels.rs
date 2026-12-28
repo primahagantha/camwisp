@@ -5506,10 +5506,70 @@ pub(super) fn audio_panel(
             );
         }
         if pc {
-            source = source.child(prose(
-                "Uses the Windows communications microphone. Closing this window stops capture.",
-            ));
-            if !busy {
+            let selected = state.mic_device.as_deref();
+            let chosen = state
+                .mic_inputs
+                .iter()
+                .find(|(key, _)| Some(key.as_str()) == selected);
+            let missing = selected.is_some() && chosen.is_none();
+            if busy {
+                let name = chosen
+                    .map(|(_, label)| label.as_str())
+                    .unwrap_or(if missing {
+                        "Selected microphone"
+                    } else {
+                        "Windows communications default"
+                    });
+                source = source.child(prose(format!("{name}. Close the window to stop capture.")));
+            } else {
+                source = source.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(pill_button_compact(
+                            "mic-system",
+                            "Windows default",
+                            selected.is_none(),
+                            false,
+                            focus.as_deref_mut(),
+                            |_, _| push_effect(SideEffect::SelectMicDevice(None)),
+                        ))
+                        .child(pill_button_compact(
+                            "mic-refresh",
+                            if state.mic_scanning {
+                                "Scanning..."
+                            } else {
+                                "Refresh"
+                            },
+                            false,
+                            state.mic_scanning,
+                            focus.as_deref_mut(),
+                            |_, _| push_effect(SideEffect::RefreshMicInputs),
+                        )),
+                );
+                for (idx, (id, name)) in state.mic_inputs.iter().enumerate() {
+                    let key = id.clone();
+                    source = source.child(pill_button_compact(
+                        format!("mic-input-{idx}"),
+                        name.clone(),
+                        selected == Some(id.as_str()),
+                        false,
+                        focus.as_deref_mut(),
+                        move |_, _| push_effect(SideEffect::SelectMicDevice(Some(key.clone()))),
+                    ));
+                }
+                if state.mic_scan_failed {
+                    source = source.child(prose(
+                        "Could not refresh microphones. Check Windows Sound settings and retry.",
+                    ));
+                } else if missing {
+                    source = source.child(prose("Selected microphone disconnected. Choose another input or reconnect it and refresh."));
+                } else if state.mic_inputs.is_empty() && !state.mic_scanning {
+                    source = source.child(prose(
+                        "No active microphones found. Connect one and refresh.",
+                    ));
+                }
                 source = source.child(
                     Toggle::new("Echo cancellation", state.mic_echo)
                         .id("mic-echo")
@@ -5528,7 +5588,7 @@ pub(super) fn audio_panel(
             source = source.child(
                 Button::new(text)
                     .id("mic-start")
-                    .disabled(state.mic_phase == MicPhase::Stopping)
+                    .disabled(state.mic_phase == MicPhase::Stopping || (!busy && missing))
                     .focus_with(focus.as_deref_mut(), "mic-start")
                     .on_click(move |_, _| push_effect(SideEffect::StartPcMic(!busy)))
                     .into_element(),
@@ -8093,6 +8153,12 @@ mod tests {
                 let state = AppState {
                     mic_phase: phase,
                     pc_input: true,
+                    mic_inputs: vec![
+                        ("a".into(), "Built-in microphone".into()),
+                        ("b".into(), "Long USB headset microphone name ".repeat(4)),
+                    ]
+                    .into(),
+                    mic_device: Some("b".into()),
                     pc_level: 0.95,
                     mic_error: (phase == MicPhase::Off).then(|| "Access denied".into()),
                     ..Default::default()

@@ -201,7 +201,7 @@ Yes. CamWisp is offline-first and requires zero internet access. Enable <strong>
 <summary><strong>How do I use my Android phone's microphone in Zoom, Discord, or OBS?</strong></summary>
 CamWisp Camera provides video. Windows will not list a separate CamWisp microphone. To use a headset directly, select it in your call app. For phone audio or processed PC audio, install a virtual audio cable such as <a href="https://vb-audio.com/Cable/">VB-CABLE</a> and reopen CamWisp and your call app.
 
-1. Open <strong>Audio</strong> (Ctrl+5). Choose Phone and enable <strong>Stream phone microphone</strong>, or choose your PC microphone.
+1. Open <strong>Audio</strong> (Ctrl+5). Choose Phone and enable <strong>Stream phone microphone</strong>, or choose <strong>PC microphone</strong> and select an active input. Use <strong>Refresh</strong> after connecting a device, then press <strong>Start microphone</strong>. This selection lasts for the current app session.
 2. Check the level meter. Under <strong>Destination</strong>, select <code>CABLE Input</code>.
 3. In the call app, choose <code>CABLE Output</code> as the microphone. Keep your headphones as the speaker output to avoid feeding the call back into itself.
 

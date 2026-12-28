@@ -96,6 +96,10 @@ pub enum SideEffect {
     #[cfg(windows)]
     SelectPcInput(bool),
     #[cfg(windows)]
+    RefreshMicInputs,
+    #[cfg(windows)]
+    SelectMicDevice(Option<String>),
+    #[cfg(windows)]
     SetMicEcho(bool),
     #[cfg(windows)]
     StartPcMic(bool),

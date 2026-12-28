@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(CamWispAudioPrototype LANGUAGES CXX)
+enable_testing()
+add_executable(camwisp-audio-queue-test queue_test.cpp)
+target_compile_features(camwisp-audio-queue-test PRIVATE cxx_std_17)
+add_test(NAME camwisp-audio-queue COMMAND camwisp-audio-queue-test)
