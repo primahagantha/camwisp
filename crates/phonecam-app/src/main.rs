@@ -663,15 +663,8 @@ fn apply_effect(
                     .ok();
             }
         }
-        SideEffect::SetMirror(mirror) => {
-            let rotation = runtime.state.lock().settings.output_rotation;
-            runtime.sync_output_transform(mirror, rotation);
-        }
-        SideEffect::SetRotation(rotation) => {
-            runtime.set_auto_rotate(false);
-            let mirror = runtime.state.lock().settings.output_mirror;
-            runtime.sync_output_transform(mirror, rotation);
-        }
+        SideEffect::SetMirror(mirror) => runtime.set_output_mirror(mirror),
+        SideEffect::SetRotation(rotation) => runtime.set_manual_rotation(rotation),
         SideEffect::SetOutputSize(width, height) => {
             let snapshot = {
                 let mut state = runtime.state.lock();

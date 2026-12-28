@@ -1378,26 +1378,51 @@ impl Runtime {
     /// they do not affect what the phone captures or encodes, and avoiding network traffic
     /// here allows rapid rotation toggling (0°/90°/180°/270°) without stalling video frames.
     pub fn sync_output_transform(&self, mirror: bool, rotation: u32) {
-        self.apply_output_transform(mirror, rotation, true);
+        self.apply_output_transform(Some(mirror), Some(rotation), true, false);
     }
 
-    fn apply_output_transform(&self, mirror: bool, rotation: u32, persist: bool) {
-        let normalized_rot = rotation % 360;
-        self.output_mirror.store(mirror, Ordering::Relaxed);
-        self.output_rotation
-            .store(normalized_rot, Ordering::Relaxed);
+    pub fn set_manual_rotation(&self, rotation: u32) {
+        self.apply_output_transform(None, Some(rotation), true, true);
+    }
+
+    pub fn set_output_mirror(&self, mirror: bool) {
+        self.apply_output_transform(Some(mirror), None, true, false);
+    }
+
+    fn apply_output_transform(
+        &self,
+        mirror: Option<bool>,
+        rotation: Option<u32>,
+        persist: bool,
+        lock_rotation: bool,
+    ) -> bool {
         {
             let mut state = self.state.lock();
+            // A sensor notification may have raced a manual lock or mirror click.
+            if !persist && !state.settings.auto_rotate {
+                return false;
+            }
+            if lock_rotation {
+                state.settings.auto_rotate = false;
+            }
+            let mirror = mirror.unwrap_or(state.settings.output_mirror);
+            let rotation = rotation.unwrap_or(state.settings.output_rotation) % 360;
+            self.output_mirror.store(mirror, Ordering::Relaxed);
+            self.output_rotation.store(rotation, Ordering::Relaxed);
             state.settings.output_mirror = mirror;
-            state.settings.output_rotation = normalized_rot;
+            state.settings.output_rotation = rotation;
             if persist {
                 let _ = crate::settings::save(&state.settings);
             }
         }
         if let Some(writer) = self.writer.lock().as_mut() {
-            writer.set_transform(mirror, normalized_rot);
+            writer.set_transform(
+                self.output_mirror.load(Ordering::Relaxed),
+                self.output_rotation.load(Ordering::Relaxed),
+            );
         }
         self.broadcast_state();
+        true
     }
 
     /// Increments the state mutation version counter.
@@ -5163,7 +5188,7 @@ impl Runtime {
     // Camera2 sends sensor-native pixels. Physical device turns have the
     // opposite sign for a front-facing sensor. Mirror is a separate user choice.
     fn follow_phone_orientation(&self, phone: &phonecam_protocol::PhoneState) -> bool {
-        let (mirror, target) = {
+        let target = {
             let s = self.state.lock();
             if !s.settings.auto_rotate {
                 return false;
@@ -5174,11 +5199,10 @@ impl Runtime {
             if target == s.settings.output_rotation {
                 return false;
             }
-            (s.settings.output_mirror, target)
+            target
         };
         // Sensor events are transient. Do not block the control reader on disk I/O.
-        self.apply_output_transform(mirror, target, false);
-        true
+        self.apply_output_transform(None, Some(target), false, false)
     }
 
     /// Configures automatically matching desktop output rotation to the phone's orientation.
@@ -7780,6 +7804,21 @@ mod tests {
         let image = rt.take_preview().unwrap();
         assert_eq!((image.width, image.height), (2, 4));
         assert!(rt.take_preview().is_none());
+    }
+
+    #[test]
+    fn manual_rotation_rejects_late_sensor_updates_and_preserves_mirror() {
+        let rt = Runtime::new(&Default::default());
+        rt.set_output_mirror(true);
+        assert!(rt.apply_output_transform(None, Some(270), false, false));
+        rt.set_manual_rotation(450);
+        assert!(!rt.apply_output_transform(None, Some(180), false, false));
+        assert_eq!(rt.output_rotation.load(Ordering::Relaxed), 90);
+        assert!(rt.output_mirror.load(Ordering::Relaxed));
+        rt.set_output_mirror(false);
+        assert_eq!(rt.state.lock().settings.output_rotation, 90);
+        assert!(!rt.state.lock().settings.auto_rotate);
+        assert!(rt.outbox.lock().is_empty());
     }
 
     #[test]
