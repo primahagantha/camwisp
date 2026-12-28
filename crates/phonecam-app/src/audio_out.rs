@@ -33,6 +33,8 @@ const MAX_COMPENSATION_US: i64 = 1_000_000;
 pub fn is_virtual_audio_cable(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("cable input")
+        || lower.contains("camwisp audio")
+        || lower.contains("camwisp send")
         || lower.contains("vb-audio")
         || lower.contains("vb-cable")
         || lower.contains("virtual audio")
@@ -674,6 +676,9 @@ mod tests {
 
     #[test]
     fn virtual_audio_cable_detection_matches_vb_cable_and_similar() {
+        assert!(is_virtual_audio_cable("Speakers (CamWisp Audio)"));
+        assert!(is_virtual_audio_cable("CamWisp Send"));
+        assert!(!is_virtual_audio_cable("CamWisp Camera"));
         assert!(is_virtual_audio_cable(
             "CABLE Input (VB-Audio Virtual Cable)"
         ));

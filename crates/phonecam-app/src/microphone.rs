@@ -45,6 +45,8 @@ fn list_inputs() -> Result<Inputs, ()> {
     if hr < 0 {
         return Err(());
     }
+    // Keep the call-facing return out of the list of recording sources.
+    inputs.retain(|(_, name)| !is_camwisp_return(name));
     let mut seen = std::collections::HashMap::new();
     for (_, name) in &mut inputs {
         let count = seen.entry(name.clone()).or_insert(0);
@@ -54,6 +56,11 @@ fn list_inputs() -> Result<Inputs, ()> {
         }
     }
     Ok(inputs)
+}
+
+fn is_camwisp_return(name: &str) -> bool {
+    let label = name.trim().to_ascii_lowercase();
+    label == "camwisp audio" || label.ends_with("(camwisp audio)")
 }
 
 struct Capture(*mut c_void);
@@ -282,6 +289,14 @@ mod tests {
             .iter()
             .all(|(id, label)| !id.is_empty() && !label.is_empty()));
         println!("Capture endpoints: {}", devices.len());
+    }
+
+    #[test]
+    fn call_return_is_not_a_pc_source() {
+        assert!(is_camwisp_return("Mikrofon (CamWisp Audio)"));
+        assert!(is_camwisp_return(" CAMWISP AUDIO "));
+        assert!(!is_camwisp_return("USB (CamWisp Audio Lab)"));
+        assert!(!is_camwisp_return("Microphone (DroidCam Audio)"));
     }
 
     #[test]

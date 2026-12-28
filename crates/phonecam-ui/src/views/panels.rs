@@ -5624,9 +5624,14 @@ pub(super) fn audio_panel(
         Some(dev) => dev.to_string().into(),
     };
     let sync_offset_ms = state.audio_sync_offset_ms;
+    let camwisp_route = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        lower.contains("camwisp audio") || lower.contains("camwisp send")
+    };
     let looks_like_cable = |name: &str| {
         let lower = name.to_ascii_lowercase();
-        lower.contains("cable input")
+        camwisp_route(name)
+            || lower.contains("cable input")
             || lower.contains("vb-audio")
             || lower.contains("vb-cable")
             || lower.contains("virtual audio")
@@ -5717,7 +5722,9 @@ pub(super) fn audio_panel(
                 ),
         );
     }
-    audio_content = audio_content.child(prose(if virtual_cable_detected {
+    audio_content = audio_content.child(prose(if state.available_audio_devices.iter().any(|d| camwisp_route(d)) {
+        "Choose CamWisp Send or Speakers (CamWisp Audio) here. Select Microphone (CamWisp Audio) in your call. Keep a different microphone as your PC source."
+    } else if virtual_cable_detected {
         "Choose the cable input here and its output as your call microphone. For VB-CABLE, use CABLE Input here and CABLE Output in the call."
     } else {
         "CamWisp Camera sends video only. To send processed audio to a call, install a virtual audio cable such as VB-CABLE, then reopen CamWisp."
