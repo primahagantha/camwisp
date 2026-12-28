@@ -6,6 +6,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupVideoTest {
+    @Test fun staleOpenTimeoutCannotRestartAnAlreadyConfiguredLens() {
+        val q = PendingLensSelection()
+        q.begin(4, "back")
+        assertTrue(q.pending(4))
+        assertFalse(q.pending(3))
+        assertTrue(q.finish(4) == null)
+        assertFalse(q.pending(4))
+        q.begin(5, "front")
+        assertFalse(q.pending(4))
+        assertTrue(q.pending(5))
+    }
+
+    @Test fun autoCanUseAnAdvertisedSmallerModeWhenHdIsMissing() {
+        val input = ResolvedVideoConfig(1920, 1080, 60, 8_000_000, false, null)
+        val sizes = listOf(640 to 480, 854 to 480, 960 to 540, 1920 to 1080)
+        val result = input.forRealtimeEncoder("auto", false, sizes)
+        assertTrue(result.width == 960 && result.height == 540 && result.fps == 30)
+        assertTrue(result.bitrate <= input.bitrate && result.substituted)
+        assertTrue(input.forRealtimeEncoder("manual", false, sizes) === input)
+        assertTrue(input.forRealtimeEncoder("auto", true, sizes) === input)
+        assertTrue(input.forRealtimeEncoder("auto", false, listOf(640 to 480)) === input)
+        assertTrue(input.forRealtimeEncoder("auto", false, listOf(854 to 480)).width == 854)
+    }
+
     @Test fun switchingKeepsOnlyTheFinalRequestForTheActiveSession() {
         val queue = PendingLensSelection()
         assertFalse(queue.defer(1L, "front"))

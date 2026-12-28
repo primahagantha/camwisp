@@ -1868,8 +1868,8 @@ class CameraController(private val context: Context) {
         }
     }
 
-    fun stop() {
-        closeDevice()
+    fun stop(switchingLens: Boolean = false) {
+        closeDevice(switchingLens = switchingLens)
     }
 
     fun release() {

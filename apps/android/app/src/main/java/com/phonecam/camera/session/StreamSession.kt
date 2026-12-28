@@ -541,7 +541,7 @@ class StreamSession(
     private sealed class SessionCommand {
         data class Desktop(val generation: Long, val message: DesktopMessage) : SessionCommand()
         data class LocalCamera(val lens: String) : SessionCommand()
-        data class Handoff(val ticket: Long, val applied: ResolvedVideoConfig?) : SessionCommand()
+        data class Handoff(val ticket: Long, val applied: ResolvedVideoConfig?, val openTimeout: Boolean = false) : SessionCommand()
         data class LocalVideo(val resolution: String, val fps: Int?) : SessionCommand()
     }
 
@@ -1637,7 +1637,7 @@ class StreamSession(
             lensQueue.begin(ticket, target.id)
             lensWatchdog = scope.launch {
                 delay(2_000)
-                commandChannel.trySend(SessionCommand.Handoff(ticket, null))
+                commandChannel.trySend(SessionCommand.Handoff(ticket, null, openTimeout = true))
             }
             runCatching {
                 camera.start(
@@ -1659,6 +1659,9 @@ class StreamSession(
 
     private fun finishHandoff(cmd: SessionCommand.Handoff) {
         if (lensTicket.get() != cmd.ticket || !_state.value.isStreaming) return
+        // Cancellation cannot retract a timeout already queued behind onStarted.
+        // A real camera error or a stalled encoder must still trigger recovery.
+        if (cmd.openTimeout && !lensQueue.pending(cmd.ticket)) return
         val active = encoder ?: return
         val applied = cmd.applied
         lensWatchdog?.cancel()
@@ -1685,7 +1688,7 @@ class StreamSession(
     }
 
     private fun restartForLens() {
-        stopStreaming(notifyPeer = false, keepVideoChannel = true)
+        stopStreaming(notifyPeer = false, keepVideoChannel = true, switchingLens = true)
         scheduleStreamRestart()
     }
 
@@ -2270,6 +2273,7 @@ class StreamSession(
     private fun stopStreaming(
         notifyPeer: Boolean,
         keepVideoChannel: Boolean = false,
+        switchingLens: Boolean = false,
     ) {
         lensTicket.incrementAndGet()
         lensWatchdog?.cancel()
@@ -2285,7 +2289,9 @@ class StreamSession(
         stopStatsLoop()
         // Stop Camera2 capture session first so no requests are delivered
         // into a surface that is about to be released by MediaCodec.
-        camera.stop()
+        // Use the same single device close for incompatible lens modes as for
+        // a reusable encoder. Camera2 must release the old surface first.
+        camera.stop(switchingLens = switchingLens)
         encoder?.stop()
         encoder = null
         // A camera switch keeps the channel: the desktop keeps its decoder and
@@ -2513,6 +2519,8 @@ internal class PendingLensSelection {
         return true
     }
 
+    fun pending(generation: Long): Boolean = ticket == generation
+
     fun finish(generation: Long): String? {
         if (ticket != generation) return null
         ticket = null
@@ -2563,15 +2571,23 @@ internal fun ResolvedVideoConfig.forRealtimeEncoder(
     supported: List<Pair<Int, Int>>,
 ): ResolvedVideoConfig {
     if (mode != "auto" || hardware || width < 1280 || height < 720 ||
-        (1280 to 720) !in supported || (width == 1280 && height == 720 && fps <= 30)
+        (width == 1280 && height == 720 && fps <= 30)
     ) return this
+    // Some cameras expose qHD or SD but no 720p encoder output. Keep the
+    // negotiated aspect ratio when choosing a substitute on those devices.
+    val (w, h) = if ((1280 to 720) in supported) 1280 to 720 else supported
+        .filter { (w, h) ->
+            w in 640..1280 && h in 360..720 &&
+                kotlin.math.abs(w * height.toLong() - h * width.toLong()) <= h * width.toLong() / 100
+        }
+        .maxByOrNull { (w, h) -> w * h } ?: return this
     val rate = minOf(fps, 30)
     return copy(
-        width = 1280, height = 720, fps = rate,
-        bitrate = minOf(bitrate, 4_000_000),
+        width = w, height = h, fps = rate,
+        bitrate = minOf(bitrate, VideoConfigResolver.recommendedBitrate(w, h, rate)),
         substituted = true,
         fpsMode = if (rate == fps) ResolvedVideoConfig.FPS_MODE_NORMAL_AE else ResolvedVideoConfig.FPS_MODE_FALLBACK,
-        notice = "Auto uses 720p at $rate fps to reduce software encoder delay. Select Manual for full resolution.",
+        notice = "Auto uses ${h}p at $rate fps to reduce software encoder delay. Select Manual for full resolution.",
     )
 }
 
