@@ -130,6 +130,8 @@ class CameraController(private val context: Context) {
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
     private var device: CameraDevice? = null
+    private val sessionLock = Any()
+    @Volatile
     private var session: CameraCaptureSession? = null
     private var requestBuilder: CaptureRequest.Builder? = null
     @Volatile
@@ -1093,11 +1095,10 @@ class CameraController(private val context: Context) {
             }
             val stateCallback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(configured: CameraCaptureSession) {
-                    if (generation != cameraGeneration) {
+                    if (!attachSession(generation, configured)) {
                         configured.close()
                         return
                     }
-                    session = configured
                     try {
                         if (highSpeed) {
                             // A high speed session only accepts the burst API, and
@@ -1845,9 +1846,8 @@ class CameraController(private val context: Context) {
             // Camera2 does not allow overlapping capture sessions on one device.
             // Close the old output set before creating the replacement; otherwise a
             // TextureView attach/detach can make the HAL report ERROR_CAMERA_DEVICE.
-            cameraGeneration++
-            runCatching { session?.close() }
-            session = null
+            val previousSession = detachSession()
+            runCatching { previousSession?.close() }
             // A completed session has a no-op callback. An in-flight one
             // still owes its caller the first successful configuration.
             createSession(
@@ -1877,6 +1877,23 @@ class CameraController(private val context: Context) {
         stopThread()
     }
 
+    // Serialize ownership changes only. Never call Camera2 while holding this lock.
+    private fun attachSession(generation: Long, configured: CameraCaptureSession): Boolean =
+        synchronized(sessionLock) {
+            if (generation != cameraGeneration) return@synchronized false
+            session = configured
+            true
+        }
+
+    // Device.close can block while the camera handler drains old results.
+    // Detach first so callbacks cannot update the next lens during teardown.
+    private fun detachSession(): CameraCaptureSession? = synchronized(sessionLock) {
+        val previous = session
+        session = null
+        cameraGeneration++
+        previous
+    }
+
     /**
      * Closes the open camera and its capture session, leaving the handler thread
      * running so the next camera can be opened on it.
@@ -1885,14 +1902,13 @@ class CameraController(private val context: Context) {
      * and stream restarts unless explicitly reset.
      */
     private fun closeDevice(awaitClosedMs: Long = CAMERA_CLOSE_TIMEOUT_MS, switchingLens: Boolean = false) {
-        cameraGeneration++
+        val previousSession = detachSession()
         val activeDevice = device
         val pendingLatch = if (activeDevice != null) closeLatch else null
         // CameraDevice.close aborts pending captures and closes its session.
         // Avoid a separate flush and stream unconfiguration on a lens handoff.
-        if (!switchingLens || activeDevice == null) runCatching { session?.close() }
-        runCatching { activeDevice?.close() }.onFailure { runCatching { session?.close() } }
-        session = null
+        if (!switchingLens || activeDevice == null) runCatching { previousSession?.close() }
+        runCatching { activeDevice?.close() }.onFailure { runCatching { previousSession?.close() } }
         device = null
         requestBuilder = null
         activeConfig = null
