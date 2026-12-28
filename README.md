@@ -98,6 +98,21 @@ Wi-Fi and Windows cameras work without ADB. For a USB phone, select **Android US
 
 Open **About** to see the installed version, project repository and release notes. A GitHub check runs on request or once per launch if you opt in. On Windows, stop video before choosing **Download and run setup**. CamWisp checks the release asset size and SHA-256 against GitHub metadata before opening the installer. Approve the Windows prompt, then quit CamWisp from the tray before continuing Setup. This check does not authenticate a publisher signature.
 
+## Benchmark CamWisp on your PC
+
+The **1.8.1 preview** measures CPU conversion and Studio effects separately from the live camera. At 30 fps a new frame is due every **33.33 ms**. At 60 fps the interval is **16.67 ms**. These are frame budgets, not measured latency.
+
+From the repository root, run the synthetic benchmarks locally with Rust installed.
+
+```sh
+cargo run --locked --release -p phonecam-media --example publish_bench
+cargo run --locked --release -p phonecam-media --example vision_bench
+```
+
+Compare the same resolution and effect across three runs. For live video, measure first preview, steady FPS and lens-switch gaps separately on USB and Wi-Fi. Keep all results private.
+
+[How to read the benchmark](https://primahagantha.github.io/camwisp/docs.html#benchmarks) · [Camera measurement protocol](docs/performance-1.8.1.md) · [Microphone setup](https://primahagantha.github.io/camwisp/docs.html#audio-input)
+
 ## Local controls
 
 These features are experimental. Availability depends on the camera, models and installed version.
@@ -184,7 +199,12 @@ Yes. CamWisp is offline-first and requires zero internet access. Enable <strong>
 
 <details>
 <summary><strong>How do I use my Android phone's microphone in Zoom, Discord, or OBS?</strong></summary>
-CamWisp streams uncompressed 48 kHz / 16 kHz PCM audio from your phone. Open the <strong>Output</strong> tab, install <a href="https://vb-audio.com/Cable/">VB-Audio Virtual Cable</a>, select <code>CABLE Input</code> as CamWisp's audio output device, and pick <code>CABLE Output</code> as your microphone in OBS, Zoom, or Discord. (A native virtual mic driver is on the roadmap.)
+CamWisp Camera provides video. Windows will not list a separate CamWisp microphone. To use a headset directly, select it in your call app. For phone audio or processed PC audio, install a virtual audio cable such as <a href="https://vb-audio.com/Cable/">VB-CABLE</a> and reopen CamWisp and your call app.
+
+1. Open <strong>Audio</strong> (Ctrl+5). Choose Phone and enable <strong>Stream phone microphone</strong>, or choose your PC microphone.
+2. Check the level meter. Under <strong>Destination</strong>, select <code>CABLE Input</code>.
+3. In the call app, choose <code>CABLE Output</code> as the microphone. Keep your headphones as the speaker output to avoid feeding the call back into itself.
+
 </details>
 
 <details>

@@ -57,7 +57,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=1.8.0-2" />
+  <link rel="stylesheet" href="styles.css?v=1.8.1-1" />
   <script src="app.js?v=1.8.0" defer></script>
 </head>
 <body>
@@ -377,14 +377,17 @@
     <section class="section" id="benchmarks">
       <div class="container">
         <div class="section-header">
-          <h2 class="section-title">Measured CPU benchmarks (v1.6.4).</h2>
-          <p class="section-subtitle">
-            Recorded from <code>publish_bench</code> and <code>vision_bench</code> compiled with <code>--release</code>. Core YUV conversion stays under 2 ms at 1080p; heavy CPU portrait bokeh exceeds the 16.67 ms 60 fps budget, so Eco Preview caps the window preview at 960p30.
-          </p>
+          <div class="section-kicker">1.8.1 preview &middot; Performance</div>
+          <h2 class="section-title">How much time does each frame get?</h2>
+          <p class="section-subtitle">At 30 fps, a new frame is due every 33.33 ms. At 60 fps, your PC has half that time to keep up. Run the CPU benchmarks on your PC to see what each effect costs.</p>
         </div>
-        <div class="hero-media">
-          <img loading="lazy" src="assets/benchmarks-v1.6.4.svg" alt="v1.6.4 CPU frame times compared with the 16.67 ms frame budget at 60 fps" />
-        </div>
+        <figure class="frame-budget">
+          <figcaption>Time between frames <span>Calculated targets, not measured latency</span></figcaption>
+          <div><strong>15 fps</strong><i aria-hidden="true"></i><span>66.67 ms</span></div>
+          <div><strong>30 fps</strong><i aria-hidden="true"></i><span>33.33 ms</span></div>
+          <div><strong>60 fps</strong><i aria-hidden="true"></i><span>16.67 ms</span></div>
+        </figure>
+        <a class="btn btn-secondary" href="docs.html#benchmarks">Run the benchmarks locally</a>
       </div>
     </section>
 

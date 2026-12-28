@@ -5564,11 +5564,11 @@ pub(super) fn audio_panel(
             || lower.contains("virtual audio")
             || lower.contains("voicemeeter")
     };
-    let virtual_cable_detected = selected_audio_out.is_some_and(looks_like_cable)
-        || state
-            .available_audio_devices
-            .iter()
-            .any(|dev| looks_like_cable(dev));
+    // A saved destination can outlive an uninstalled cable driver.
+    let virtual_cable_detected = state
+        .available_audio_devices
+        .iter()
+        .any(|dev| looks_like_cable(dev));
 
     let mut audio_content = div()
         .w_full()
@@ -5649,9 +5649,11 @@ pub(super) fn audio_panel(
                 ),
         );
     }
-    audio_content = audio_content.child(prose(
-        "For calls, select CABLE Input here and CABLE Output in your call app. Requires a virtual audio cable.",
-    ));
+    audio_content = audio_content.child(prose(if virtual_cable_detected {
+        "Choose the cable input here and its output as your call microphone. For VB-CABLE, use CABLE Input here and CABLE Output in the call."
+    } else {
+        "CamWisp Camera sends video only. To send processed audio to a call, install a virtual audio cable such as VB-CABLE, then reopen CamWisp."
+    }));
 
     let mut device_rows = div()
         .w_full()
@@ -5765,7 +5767,7 @@ pub(super) fn audio_panel(
         audio_content.into_any_element(),
         Some("Meter only keeps playback muted.".into()),
     );
-    children.push(section("Audio & Virtual Mic", vec![audio_element]));
+    children.push(section("Audio routing", vec![audio_element]));
 
     let current = state.settings.voice;
     let mut presets = div().flex().flex_wrap().gap(px(8.));

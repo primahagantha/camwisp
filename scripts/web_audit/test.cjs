@@ -27,6 +27,13 @@ async function run(browser, file, width) {
     return route.fulfill({path:resolve('assets',name)});
   });
   await page.goto(pathToFileURL(resolve('website',file)).href);
+  if (file === 'index.html') {
+    const chart = page.locator('#benchmarks .frame-budget');
+    assert.equal(await chart.locator('div').count(), 3);
+    assert(await chart.evaluate(el => el.scrollWidth <= el.clientWidth), 'frame budget overflow');
+    const widths = await chart.locator('i').evaluateAll(items => items.map(el => el.clientWidth));
+    assert(widths[2] > 0 && widths[0] > widths[1] && widths[1] > widths[2]);
+  }
   await page.evaluate(() => {
     window.activated = new Set();
     document.addEventListener('click', event => {

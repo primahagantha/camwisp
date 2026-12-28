@@ -60,7 +60,10 @@ fn main() {
     let mut tracker = AutoFramingTracker::default();
     let mut crop_dst = vec![0u8; 1920 * 1080 * 4];
 
-    println!("--- PhoneCam Vision & Effects CPU Benchmark (single-threaded) ---");
+    println!(
+        "--- CamWisp {} Vision & Effects CPU Benchmark (single-threaded) ---",
+        env!("CARGO_PKG_VERSION")
+    );
     bench_percentile("FaceDetector 320x180", 200, || {
         let r = face_det.detect(&frame_vision, 320, 180);
         std::hint::black_box(r);

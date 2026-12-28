@@ -64,7 +64,12 @@ class PagesTests(unittest.TestCase):
         home = pages["index.html"]
         self.assertNotIn("/download/v1.6.4/", home)
         self.assertIn('"softwareVersion": "1.6.6"', home)
-        self.assertIn("benchmarks-v1.6.4.svg", home)
+        self.assertNotIn("benchmarks-v1.6.4.svg", home + pages["docs.html"])
+        self.assertIn('href="docs.html#benchmarks"', home)
+        self.assertIn('id="benchmarks"', pages["docs.html"])
+        self.assertIn("Calculated targets", home)
+        for example in ("publish_bench", "vision_bench"):
+            self.assertIn(f"--example {example}", pages["docs.html"])
         self.assertIn("CamWisp-Setup-1.6.6.exe", pages["docs.html"])
         self.assertEqual(home.count("12.3 MB"), 11)
 

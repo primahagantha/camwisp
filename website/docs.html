@@ -77,7 +77,7 @@
         <a href="#features-guide">Features &amp; Studio Controls</a>
         <a href="#architecture">System Architecture</a>
         <a href="#security">Security &amp; Privacy</a>
-        <a href="#benchmarks">Benchmarks &amp; Footprint</a>
+        <a href="#benchmarks">Benchmarks</a>
         <a href="#troubleshooting">Troubleshooting</a>
       </nav>
     </div>
@@ -100,7 +100,7 @@
         <ul class="docs-nav-list">
           <li><a href="#architecture">System Architecture</a></li>
           <li><a href="#security">Security &amp; Privacy</a></li>
-          <li><a href="#benchmarks">Benchmarks &amp; Footprint</a></li>
+          <li><a href="#benchmarks">Benchmarks</a></li>
           <li><a href="#building">Building from Source</a></li>
         </ul>
       </div>
@@ -152,7 +152,15 @@ Get-FileHash .\CamWisp-v1.8.0-windows-x64.zip -Algorithm SHA256</code></pre>
       <section class="docs-section" id="features-guide">
         <h2>Features &amp; Studio Controls</h2>
         <h3 id="audio-input">Choose a microphone</h3>
-        <p>Press <kbd>Ctrl+5</kbd> for Audio. Choose Phone or PC microphone. On Windows, select your communications input in Sound settings. Choose echo cancellation before starting the PC microphone. Use Meter only to check the level without playback. Route processed sound through a virtual audio cable for calls.</p>
+        <p>CamWisp Camera sends video. It does not install a Windows recording device called CamWisp Microphone. If you want unprocessed headset audio, select your headset in the call app.</p>
+        <h4>Send phone audio or processed PC audio to a call</h4>
+        <ol>
+          <li>Install a virtual audio cable such as <a href="https://vb-audio.com/Cable/">VB-CABLE</a> on Windows. Follow the installer instructions, then reopen both apps.</li>
+          <li>Open <strong>Audio</strong> with <kbd>Ctrl+5</kbd>. Choose Phone and enable <strong>Stream phone microphone</strong>. Allow microphone access on Android. For PC audio, select your communications input in Windows Sound settings and choose PC microphone in CamWisp.</li>
+          <li>Speak and check the processed level. Choose <strong>CABLE Input</strong> under <strong>Destination</strong> in CamWisp.</li>
+          <li>In Zoom, Discord or OBS, select <strong>CABLE Output</strong> as the microphone. Use headphones as the speaker output so the call does not feed back into the microphone.</li>
+        </ol>
+        <p><strong>Meter moving but no sound?</strong> Meter only sends nothing to the call. Check the destination, then check microphone permission in Windows and in the browser. If both cable endpoints are missing, check the driver installation before restarting CamWisp.</p>
         <h3 id="vision-controls">Present from a fixed camera</h3>
         <p>Leave Face Tracking off and enable <strong>Focus on person</strong>. On supported phones, a stable face sets the focus area. Turn on <strong>Meter face exposure</strong> if your face looks dark. Manual focus pauses both controls. On a fixed-focus lens, move the phone farther away.</p>
         <p>Open Studio with <kbd>Ctrl+6</kbd>. Rotate the output until your face is upright. Try one effect at a time if the privacy cover appears. Gesture commands, autofocus and background edges depend on lighting, lens support and available processing time.</p>
@@ -216,68 +224,19 @@ Get-FileHash .\CamWisp-v1.8.0-windows-x64.zip -Algorithm SHA256</code></pre>
       </section>
 
       <section class="docs-section" id="benchmarks">
-        <h2>Benchmarks &amp; Footprint (v1.6.4)</h2>
-        <div class="hero-media" style="margin-bottom: 24px;">
-          <img src="assets/benchmarks-v1.6.4.svg" alt="CamWisp v1.6.4 single-threaded release CPU benchmark chart" style="width: 100%; height: auto; border-radius: 10px; display: block;" />
-        </div>
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Benchmark results">
-          <table>
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th>Measured Value</th>
-                <th>Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>1080p write_planes_nv12</code></td>
-                <td class="mono">0.20 ms/frame</td>
-                <td>Direct I420 → NV12 (FX Off, <code>publish_bench --release</code>)</td>
-              </tr>
-              <tr>
-                <td><code>1080p nv12+bgra (preview on)</code></td>
-                <td class="mono">1.60 ms/frame</td>
-                <td>FX Off path (<code>publish_bench --release</code>)</td>
-              </tr>
-              <tr>
-                <td><code>1080p bgra_to_nv12</code></td>
-                <td class="mono">0.88 ms/frame</td>
-                <td>AVX2 fused 2×2 chroma</td>
-              </tr>
-              <tr>
-                <td><code>FaceDetector 320×180</code></td>
-                <td class="mono">p50 0.315 ms (p95 0.425 ms)</td>
-                <td>Pure-Rust fallback (<code>vision_bench --release</code>)</td>
-              </tr>
-              <tr>
-                <td><code>Gesture CoreThree 320×180</code></td>
-                <td class="mono">p50 0.302 ms (p95 0.409 ms)</td>
-                <td>Pure-Rust fallback (<code>vision_bench --release</code>)</td>
-              </tr>
-              <tr>
-                <td><code>1080p LUT WarmStudio (1.0)</code></td>
-                <td class="mono">p50 6.440 ms (p95 8.908 ms)</td>
-                <td>Q6 tetrahedral 17×17×17 LUT</td>
-              </tr>
-              <tr>
-                <td><code>1080p AutoFraming crop 1.5×</code></td>
-                <td class="mono">p50 9.176 ms (p95 11.406 ms)</td>
-                <td>Bilinear sub-pixel crop</td>
-              </tr>
-              <tr>
-                <td><code>1080p PortraitBokeh+Matte</code></td>
-                <td class="mono">p50 51.906 ms (p95 59.302 ms)</td>
-                <td>4×4 box-filter + chroma gate + despill (exceeds 16.67 ms 60 fps budget; use Eco Preview / 30 fps)</td>
-              </tr>
-              <tr>
-                <td>Live Desktop RAM (v1.6.0 baseline)</td>
-                <td class="mono">111.3–112.1 MB WS</td>
-                <td>USB ADB TLS 1.3 streaming (720p30–1080p60)</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+        <h2>Local benchmarks for the 1.8.1 preview</h2>
+        <p>From the root of a CamWisp source checkout, record the revision and run both commands with Rust installed. They use synthetic frames and need no phone. Keep your results on your computer.</p>
+        <pre tabindex="0" role="region" aria-label="Benchmark commands"><code>git rev-parse --short HEAD
+cargo run --locked --release -p phonecam-media --example publish_bench
+cargo run --locked --release -p phonecam-media --example vision_bench</code></pre>
+        <h3>Compare the same workload</h3>
+        <p>Close other heavy applications. Run each example three times on the same power plan. Compare the middle result for each row across revisions. Check that the input dimensions, effect settings and CPU match.</p>
+        <ul>
+          <li><strong>Frame conversion.</strong> In <code>publish_bench</code>, compare NV12 alone with NV12 plus the desktop preview. Scaling from 720p to 1080p is a separate workload.</li>
+          <li><strong>Studio effects.</strong> In <code>vision_bench</code>, p50 is the median frame cost. The slowest 5% take at least the p95 time. These timings do not measure gesture accuracy.</li>
+          <li><strong>Live video.</strong> Test USB and Wi-Fi separately. Check the time to first preview, intervals between new frames and the longest gap during each lens switch. A CPU benchmark cannot tell you how long a frame takes to travel from phone to screen.</li>
+        </ul>
+        <p><a href="https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md">Read the 1.8.1 preview measurement protocol</a></p>
       </section>
 
       <section class="docs-section" id="preview-181">
