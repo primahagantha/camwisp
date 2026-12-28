@@ -33,3 +33,18 @@ The test APK used a separate application ID. Three front camera runs per transpo
 One additional switch run per link submitted 303 frames. Back at frame 36, front at 82, then six alternating requests 85 ms apart starting at frame 125, ending on front. No manual restart. Maximum gaps were 760 ms on USB and 780 ms on Wi-Fi. Each run logged three encoder starts in total. Rapid requests can collapse to the last selection. These results do not establish gapless switching. Hardware AVC and a sustained thermal run still need testing.
 
 The Studio 16 detector now requires 1.35 seconds for an outer-edge palm or thumb and one second of initial observation for a palm. A local replay of 90 clips from imsparsh/gesture-recognition used complete 30-frame train clips 60–89 per label (zero based) for left swipe, right swipe and Stop. With pose_probe --clips, 256 × 256 and 67 ms per frame, false commands across 60 swipe clips went from 11 to 0. Stop produced 19 palm events across 30 clips both times. This is a regression set used during tuning, with no participant split. It cannot establish field accuracy or false commands per hour.
+
+## 1.8.1 candidate · front camera and lens stress
+
+One Windows PC, one Android device, separate debug package, 720p30 software AVC, GPUI release-mode lab receiver, Studio 16 enabled. Virtual camera and audio off. The receiver measured submission to the preview, before display scanout. USB timing control stayed attached during LAN tests, with no lab reverse mapping and the LAN peer checked. Each run starts fresh and includes 1,805 submissions.
+
+At frames 450 through 1210, switch lenses every 40 preview frames. At 1350, submit six alternating requests spaced 85 ms apart. The burst may coalesce. Verify the final front lens, one encoder start, 20 alternating Camera2 callbacks and unchanged video, control and encoder object identities. The first and last FPS windows use frames 30–449 and 1480–1799. Overall FPS includes every pause. The switch metric is the largest inter-preview gap in each 40-frame switch window. Startup includes the test command or tap, connection and first image. Frame age uses calibrated phone video timestamps. Use `python scripts/handoff_bench.py <prefix>` on private lab captures. This analyzer does not control the device or ship in the app.
+
+| Run | Startup ms | Preview fps before / after | Overall fps | Age p50 / p95 ms | Switch gap p50 / p95 ms |
+|---|---:|---:|---:|---:|---:|
+| USB initial | 1058 | 30.19 / 30.06 | 25.31 | 132.4 / 148.4 | 601 / 634 |
+| Wi-Fi initial | 994 | 30.13 / 28.68 | 24.88 | 136.3 / 162.3 | 599 / 644 |
+| USB revised, physical rotation | 841 | 28.96 / 30.05 | 25.11 | 132.4 / 149.9 | 600 / 643 |
+| Wi-Fi revised | 1049 | 29.86 / 29.89 | 25.18 | 137.6 / 156.8 | 598 / 638 |
+
+All four completed without manual stream restart. On the revised USB run the front camera changed from landscape to portrait at submission 326. A 459 ms gap followed at 338, with a 554 ms gap already present in the video timestamps. A separate USB rotation attempt lost the physical ADB connection and was excluded from timing. The revised Wi-Fi run still had individual gaps up to 149 ms in the first window. These are individual observations, insufficient to attribute differences to the UI wake changes. The [500 ms p95 target](https://github.com/primahagantha/camwisp/issues/18) remains unmet. Test hardware AVC, high-speed fallback, thermal soak, active virtual camera and audio separately before generalizing.

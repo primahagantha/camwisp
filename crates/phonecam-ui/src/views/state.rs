@@ -485,7 +485,7 @@ impl Default for Settings {
             voice: Default::default(),
             audio_output_device: None,
             auto_start_stream: true,
-            auto_rotate: false,
+            auto_rotate: true,
             show_debug_console: false,
         }
     }
@@ -1398,7 +1398,7 @@ mod tests {
         assert!(!s.portrait_blur);
         assert!(!s.stream_audio);
         assert!(s.auto_start_stream);
-        assert!(!s.auto_rotate);
+        assert!(s.auto_rotate);
         assert!(!s.show_debug_console);
         assert_eq!(s.window_height, 720.0);
         assert!((s.lut_strength - 1.0).abs() < 1e-6);

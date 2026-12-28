@@ -847,8 +847,28 @@ impl Render for AppView {
                             .top(px(0.))
                             .right(px(0.))
                             .p(px(20.))
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.))
                             .opacity(0.)
                             .hover(|s| s.opacity(1.))
+                            .children(
+                                (self.state.settings.hand_gestures
+                                    || self.state.settings.auto_framing)
+                                    .then(|| {
+                                        let phone = self.inputs.is_none()
+                                            && !self.state.pc_input
+                                            && self
+                                                .state
+                                                .core
+                                                .as_ref()
+                                                .is_some_and(|c| c.phone.is_some());
+                                        widgets::Button::new("Reset view")
+                                            .id("reset-full")
+                                            .focus_with(Some(&mut focus_ctx), "reset-full")
+                                            .on_click(move |_, _| preview::reset_view(phone))
+                                    }),
+                            )
                             .child(studio::button(
                                 widgets::Button::new("Exit full screen"),
                                 "exit-full",
@@ -1122,8 +1142,15 @@ impl Render for AppView {
 
         root = root.child(content_row);
 
-        if let Some(toast) = self.state.toast.clone() {
-            root = root.child(panels::toast(&toast));
+        if let Some(toast) = self.state.toast.as_deref() {
+            // Only the normal phone stage already renders the confirmation chip.
+            let shown_on_stage = !self.focus_preview
+                && self.inputs.is_none()
+                && matches!(content, StageContent::Picture)
+                && self.state.gesture_action.as_deref() == Some(toast);
+            if !shown_on_stage {
+                root = root.child(panels::toast(toast));
+            }
         }
 
         if let Some(prefs) = prefs_overlay_el {

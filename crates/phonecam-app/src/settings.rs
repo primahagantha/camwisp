@@ -813,7 +813,7 @@ mod tests {
     fn auto_start_and_auto_rotate_defaults_and_parse() {
         let defaults = parse("{}");
         assert!(defaults.auto_start_stream);
-        assert!(!defaults.auto_rotate);
+        assert!(defaults.auto_rotate);
         assert!(!defaults.show_debug_console);
 
         let toggled = parse(

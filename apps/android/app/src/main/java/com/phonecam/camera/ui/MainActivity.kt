@@ -903,7 +903,7 @@ private fun StatusScreen(
     onEnableBlackout: () -> Unit,
     onPreviewTap: (Float, Float, Int, Boolean) -> Unit = { _, _, _, _ -> },
 ) {
-    val showStreamPanel = cameraGranted && state.phase == SessionState.Phase.STREAMING
+    val showStreamPanel = cameraGranted && state.showCapturePreview
 
     if (isLandscape && showStreamPanel) {
         // Two-column Landscape Studio layout:

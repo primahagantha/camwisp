@@ -3346,9 +3346,9 @@ pub fn capture_panel_with_ui(
                 .id("quick-auto-rotate")
                 .focus_with(focus.as_deref_mut(), "quick-auto-rotate")
                 .detail(Some(if state.settings.auto_rotate {
-                    "Follows phone orientation"
+                    "Portrait or landscape • choose an angle to lock"
                 } else {
-                    "Orientation locked"
+                    "Locked • turn on to follow the phone"
                 }))
                 .on_change(|enabled, _window, _cx| push_effect(SideEffect::SetAutoRotate(enabled)))
                 .into_element(),

@@ -68,6 +68,12 @@ Select **Studio 16** in the hand gesture controls. It keeps the ten poses below 
 
 Presenter tracking uses position and overlap. After about 1.1 seconds without a match, automatic selection resumes. The camera decides whether it can focus at the requested point. A Windows webcam uses its driver for focus.
 
+### Recover the full picture
+
+After a zoom gesture, check the confirmation above the preview. **Reset view** centers the frame, clears the tracking lock and requests 1× phone zoom. If your hand is outside the shot, use the button instead of stepping back. In full screen, move the pointer to the upper right. With gestures enabled, hold **Shaka** (thumb and pinky extended) for a hands-free reset. Tracking can follow you again afterwards. Mirror and rotation stay as selected.
+
+**Auto-rotate with phone** follows portrait and landscape on new profiles. Picking a manual angle locks the orientation. Turn auto-rotate back on to resume following the phone. [See measured USB and Wi-Fi preview performance](docs/performance-1.8.1.md).
+
 ### Studio 10 gesture guide
 
 Turn on **Hand gestures** to use the default Studio 10 set. Hold a pose beside your face for at least half a second, then lower your hand. In Studio 16 allow a full second on startup. A palm near the frame edge needs an additional 200 ms. The illustrated guide shows each finger position. On Windows webcam input, the source app controls optical zoom and focus.

@@ -407,8 +407,9 @@ pub struct PublishScratch {
     pub matte_unrotated: Vec<u8>,
     /// Pre-allocated downscaled preview staging buffer used when `preview_eco_mode` is enabled.
     pub preview_eco_buf: Vec<u8>,
-    /// Desktop `now_us()` of the last preview frame pushed into `self.frames`.
-    pub last_preview_push_us: i64,
+    // Pace Eco on capture timestamps, independent of TCP and decode jitter.
+    eco_deadline_us: Option<u64>,
+    eco_previous_us: u64,
     last_preview_transform: Option<(u32, bool)>,
     /// Cached resized virtual-background BGRA buffer synced to `Runtime::bg_image_gen`.
     pub cached_bg_bgra: Vec<u8>,
@@ -434,6 +435,30 @@ pub struct PublishScratch {
 }
 
 impl PublishScratch {
+    fn eco_due(&mut self, pts: u64, reset: bool) -> bool {
+        const PERIOD: u64 = 1_000_000 / 30;
+        const TOLERANCE: u64 = 4_000;
+        let previous = std::mem::replace(&mut self.eco_previous_us, pts);
+        let Some(deadline) = self
+            .eco_deadline_us
+            .filter(|_| !reset && pts > previous && pts - previous < 3 * PERIOD)
+        else {
+            self.eco_deadline_us = Some(pts.saturating_add(PERIOD));
+            return true;
+        };
+        if pts.saturating_add(TOLERANCE) < deadline {
+            return false;
+        }
+        // Keep phase after a small amount of jitter. Never build up a debt
+        // after a stall, reconnect or genuine low-FPS frame.
+        self.eco_deadline_us = Some(
+            deadline
+                .max(pts.saturating_sub(TOLERANCE))
+                .saturating_add(PERIOD),
+        );
+        true
+    }
+
     // A held face is valid for composition only. Meter on two distinct observations.
     fn meter_subject(
         &mut self,
@@ -646,7 +671,8 @@ impl Default for PublishScratch {
             was_auto_framing: false,
             matte_unrotated: Vec::new(),
             preview_eco_buf: Vec::new(),
-            last_preview_push_us: 0,
+            eco_deadline_us: None,
+            eco_previous_us: 0,
             last_preview_transform: None,
             cached_bg_bgra: Vec::new(),
             cached_bg_dims: (0, 0),
@@ -899,6 +925,39 @@ pub struct Runtime {
 }
 
 const MAX_PHONE_CONNECTIONS: usize = 16;
+fn sensor_rotation(
+    phone: &phonecam_protocol::PhoneState,
+    caps: Option<&CapabilitiesPayload>,
+) -> Option<u32> {
+    let turn = phone.orientation?;
+    if !matches!(turn, 0 | 90 | 180 | 270) {
+        return None;
+    }
+    // Older senders report only the output angle, without lens metadata.
+    let Some(caps) = caps else { return Some(turn) };
+    let cameras = &caps.cameras;
+    let camera = cameras
+        .iter()
+        .find(|c| {
+            Some(c.id.as_str()) == phone.physical_camera_id.as_deref()
+                && (phone.camera == "unknown" || c.facing.as_str() == phone.camera)
+        })
+        .or_else(|| cameras.iter().find(|c| c.facing.as_str() == phone.camera))?;
+    let mount = camera.orientation_degrees;
+    if !matches!(mount, 0 | 90 | 180 | 270) {
+        return None;
+    }
+    Some(
+        (mount
+            + if camera.facing.as_str() == "front" {
+                360 - turn
+            } else {
+                turn
+            })
+            % 360,
+    )
+}
+
 fn reserve_phone_slot(slots: &std::sync::atomic::AtomicUsize) -> bool {
     let mut current = slots.load(Ordering::Acquire);
     while current < MAX_PHONE_CONNECTIONS {
@@ -1319,6 +1378,10 @@ impl Runtime {
     /// they do not affect what the phone captures or encodes, and avoiding network traffic
     /// here allows rapid rotation toggling (0°/90°/180°/270°) without stalling video frames.
     pub fn sync_output_transform(&self, mirror: bool, rotation: u32) {
+        self.apply_output_transform(mirror, rotation, true);
+    }
+
+    fn apply_output_transform(&self, mirror: bool, rotation: u32, persist: bool) {
         let normalized_rot = rotation % 360;
         self.output_mirror.store(mirror, Ordering::Relaxed);
         self.output_rotation
@@ -1327,7 +1390,9 @@ impl Runtime {
             let mut state = self.state.lock();
             state.settings.output_mirror = mirror;
             state.settings.output_rotation = normalized_rot;
-            let _ = crate::settings::save(&state.settings);
+            if persist {
+                let _ = crate::settings::save(&state.settings);
+            }
         }
         if let Some(writer) = self.writer.lock().as_mut() {
             writer.set_transform(mirror, normalized_rot);
@@ -1367,14 +1432,22 @@ impl Runtime {
     /// Spurious condvar wakeups are absorbed, so callers can simply re-check
     /// their own state after a `true` return and retry after `false`.
     pub fn wait_ui_wake(&self, timeout: std::time::Duration) -> bool {
-        let observed = self.ui_wake_gen.load(Ordering::SeqCst);
+        let mut observed = self.ui_wake_gen.load(Ordering::SeqCst);
+        self.wait_ui_since(&mut observed, timeout)
+    }
+
+    /// Keep this cursor across waits so a producer racing the watcher between
+    /// forwarding a wake and parking again cannot strand a completed frame.
+    pub fn wait_ui_since(&self, observed: &mut u64, timeout: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         let mut guard = self
             .ui_wake_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         loop {
-            if self.ui_wake_gen.load(Ordering::SeqCst) != observed {
+            let current = self.ui_wake_gen.load(Ordering::SeqCst);
+            if current != *observed {
+                *observed = current;
                 return true;
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1386,7 +1459,7 @@ impl Runtime {
                 .wait_timeout(guard, remaining)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             guard = next_guard;
-            if result.timed_out() && self.ui_wake_gen.load(Ordering::SeqCst) == observed {
+            if result.timed_out() && self.ui_wake_gen.load(Ordering::SeqCst) == *observed {
                 return false;
             }
         }
@@ -2072,11 +2145,16 @@ impl Runtime {
                         let mut state = self.state.lock();
                         state.capabilities = Some(capabilities);
                     }
-                    self.broadcast_state();
+                    let phone = self.session.phone_state.lock().clone();
+                    if !phone
+                        .as_ref()
+                        .is_some_and(|p| self.follow_phone_orientation(p))
+                    {
+                        self.broadcast_state();
+                    }
                 }
                 PhoneToDesktop::State(phone_state) => {
                     let streaming = phone_state.streaming;
-                    let phone_orientation = phone_state.orientation;
                     if let Some(rate) = phone_state.audio_sample_rate.filter(|&r| r > 0) {
                         let prev = self.audio_sample_rate.swap(rate, Ordering::Relaxed);
                         if prev != rate {
@@ -2094,33 +2172,13 @@ impl Runtime {
                     }
                     self.reconcile_video_downgrade(&phone_state);
                     *self.session.phone_thermal.lock() = phone_state.thermal;
+                    self.follow_phone_orientation(&phone_state);
                     *self.session.phone_state.lock() = Some(phone_state);
                     // The phase rules live in the core and are unit tested there.
                     let next = phase_after_phone_state(self.session.phase(), streaming);
                     *self.session.phase.lock() = next;
 
-                    let mut applied_auto_rotate = false;
-                    if let Some(deg) = phone_orientation {
-                        let (should_rotate, mirror, cur_rot) = {
-                            let s = self.state.lock();
-                            (
-                                s.settings.auto_rotate,
-                                s.settings.output_mirror,
-                                s.settings.output_rotation % 360,
-                            )
-                        };
-                        let target_rot = deg % 360;
-                        if should_rotate
-                            && matches!(target_rot, 0 | 90 | 180 | 270)
-                            && target_rot != cur_rot
-                        {
-                            self.sync_output_transform(mirror, target_rot);
-                            applied_auto_rotate = true;
-                        }
-                    }
-                    if !applied_auto_rotate {
-                        self.broadcast_state();
-                    }
+                    self.broadcast_state();
                 }
                 PhoneToDesktop::Stats(stats) => {
                     self.session
@@ -3112,6 +3170,16 @@ impl Runtime {
                     phonecam_media::GestureMode::StudioTen
                         | phonecam_media::GestureMode::StudioSixteen
                 );
+            if gesture_event.gesture == phonecam_media::HandGesture::ShakaCall {
+                scratch.tracker.reset_framing();
+                self.pending_framing_preset.lock().take();
+                if !scratch.local_source
+                    && (auto_framing || studio)
+                    && (f32::from_bits(self.zoom_bits.load(Ordering::Relaxed)) - 1.).abs() > 0.01
+                {
+                    self.set_zoom(1.);
+                }
+            }
             let msg: Option<&'static str> = if scratch.local_source
                 && gesture_event.gesture == phonecam_media::HandGesture::Horns
             {
@@ -3204,6 +3272,14 @@ impl Runtime {
             };
 
             if let Some(msg) = msg {
+                let zoom_label;
+                let msg = if let Some(name) = msg.strip_suffix(" · Zoom requested") {
+                    let requested = f32::from_bits(self.zoom_bits.load(Ordering::Relaxed));
+                    zoom_label = format!("{name} · Requested {requested:.2}×");
+                    zoom_label.as_str()
+                } else {
+                    msg
+                };
                 let expires = now_ms().saturating_add(2_500);
                 self.gesture_action_expires_at_ms
                     .store(expires, Ordering::Relaxed);
@@ -3616,8 +3692,16 @@ impl Runtime {
                             {
                                 let mut state = self.state.lock();
                                 state.active_gesture = None;
-                                state.set_toast(msg, 2500);
-                                state.gesture_action = Some(msg.to_string());
+                                let label = match action {
+                                    phonecam_media::StudioAction::Closer
+                                    | phonecam_media::StudioAction::Wider
+                                    | phonecam_media::StudioAction::Pinch(_) => {
+                                        format!("{msg} · {:.2}×", scratch.tracker.target_zoom)
+                                    }
+                                    _ => msg.to_string(),
+                                };
+                                state.set_toast(label.clone(), 2500);
+                                state.gesture_action = Some(label);
                             }
                             self.bump_state_version();
                         }
@@ -3930,11 +4014,11 @@ impl Runtime {
         } else {
             (planes.width, planes.height)
         };
-        if eco_preview
-            && scratch.last_size == Some(dims)
-            && scratch.last_preview_transform == Some((rotation, mirror))
-            && now.saturating_sub(scratch.last_preview_push_us) < 33_000
-        {
+        let changed = scratch.last_size != Some(dims)
+            || scratch.last_preview_transform != Some((rotation, mirror));
+        if !eco_preview {
+            scratch.eco_deadline_us = None;
+        } else if !scratch.eco_due(pts_us, changed) {
             return;
         }
         scratch.last_preview_transform = Some((rotation, mirror));
@@ -3967,7 +4051,6 @@ impl Runtime {
         };
 
         {
-            scratch.last_preview_push_us = now;
             let (frame_buf, frame_w, frame_h) = if eco_preview && pub_width.max(pub_height) > 960 {
                 let (ew, eh) = downscale_bgra_max_edge(
                     &scratch.spare,
@@ -4728,6 +4811,12 @@ impl Runtime {
 
     /// Resets the One-Euro `AutoFramingTracker` and background `AsyncVisionPipeline`.
     pub fn reset_auto_framing(&self) {
+        self.pending_framing_preset.lock().take();
+        {
+            let mut state = self.state.lock();
+            state.active_gesture = None;
+            state.gesture_action = None;
+        }
         self.auto_framing_reset_gen.fetch_add(1, Ordering::AcqRel);
         if let Some(vision) = self.vision.get() {
             vision.reset();
@@ -5071,33 +5160,44 @@ impl Runtime {
         self.broadcast_state();
     }
 
+    // Camera2 sends sensor-native pixels. Physical device turns have the
+    // opposite sign for a front-facing sensor. Mirror is a separate user choice.
+    fn follow_phone_orientation(&self, phone: &phonecam_protocol::PhoneState) -> bool {
+        let (mirror, target) = {
+            let s = self.state.lock();
+            if !s.settings.auto_rotate {
+                return false;
+            }
+            let Some(target) = sensor_rotation(phone, s.capabilities.as_ref()) else {
+                return false;
+            };
+            if target == s.settings.output_rotation {
+                return false;
+            }
+            (s.settings.output_mirror, target)
+        };
+        // Sensor events are transient. Do not block the control reader on disk I/O.
+        self.apply_output_transform(mirror, target, false);
+        true
+    }
+
     /// Configures automatically matching desktop output rotation to the phone's orientation.
     pub fn set_auto_rotate(&self, enabled: bool) {
-        let mut applied_now = false;
-        let mirror = {
+        {
             let mut state = self.state.lock();
             state.settings.auto_rotate = enabled;
             let _ = crate::settings::save(&state.settings);
-            state.settings.output_mirror
-        };
+        }
         if enabled {
-            let orientation = self
-                .session
-                .phone_state
-                .lock()
+            let phone = self.session.phone_state.lock().clone();
+            if phone
                 .as_ref()
-                .and_then(|p| p.orientation);
-            if let Some(deg) = orientation {
-                let target_rot = deg % 360;
-                if matches!(target_rot, 0 | 90 | 180 | 270) {
-                    self.sync_output_transform(mirror, target_rot);
-                    applied_now = true;
-                }
+                .is_some_and(|p| self.follow_phone_orientation(p))
+            {
+                return;
             }
         }
-        if !applied_now {
-            self.broadcast_state();
-        }
+        self.broadcast_state();
     }
 
     /// Asks the phone to stop, leaving the virtual camera running.
@@ -7369,6 +7469,16 @@ mod tests {
     }
 
     #[test]
+    fn ui_wake_between_waits_is_consumed_exactly_once() {
+        let runtime = Runtime::new(&Default::default());
+        let mut cursor = runtime.ui_wake_gen.load(Ordering::SeqCst);
+        runtime.bump_state_version();
+        runtime.bump_state_version();
+        assert!(runtime.wait_ui_since(&mut cursor, std::time::Duration::ZERO));
+        assert!(!runtime.wait_ui_since(&mut cursor, std::time::Duration::ZERO));
+    }
+
+    #[test]
     fn ui_wake_times_out_and_notifies() {
         let settings = phonecam_ui::views::state::Settings::default();
         let runtime = Runtime::new(&settings);
@@ -7445,6 +7555,52 @@ mod tests {
         assert_eq!(state.status.connects, 2);
         let latency = state.core.as_ref().unwrap().stats.latency_ms;
         assert!((latency - 18.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn phone_rotation_handles_both_lenses_and_ignores_bad_samples() {
+        use phonecam_protocol::{CameraCapability, CameraFacing, PhoneState};
+        let caps = CapabilitiesPayload {
+            device: phonecam_protocol::DeviceCapabilities {
+                model: "test".into(),
+                android_version: 34,
+                app_version: "1.8.1".into(),
+            },
+            cameras: vec![
+                CameraCapability {
+                    id: "0".into(),
+                    facing: CameraFacing::Back,
+                    orientation_degrees: 90,
+                    ..Default::default()
+                },
+                CameraCapability {
+                    id: "1".into(),
+                    facing: CameraFacing::Front,
+                    orientation_degrees: 270,
+                    ..Default::default()
+                },
+            ],
+        };
+        for (turn, back, front) in [(0, 90, 270), (90, 180, 180), (180, 270, 90), (270, 0, 0)] {
+            for (facing, expected) in [("front", front), ("back", back)] {
+                let phone = PhoneState {
+                    camera: facing.into(),
+                    orientation: Some(turn),
+                    physical_camera_id: Some("0".into()),
+                    ..Default::default()
+                };
+                assert_eq!(sensor_rotation(&phone, Some(&caps)), Some(expected));
+                assert_eq!(sensor_rotation(&phone, None), Some(turn));
+            }
+        }
+        for bad in [None, Some(45), Some(u32::MAX)] {
+            let phone = PhoneState {
+                camera: "back".into(),
+                orientation: bad,
+                ..Default::default()
+            };
+            assert_eq!(sensor_rotation(&phone, Some(&caps)), None);
+        }
     }
 
     #[test]
@@ -7580,6 +7736,23 @@ mod tests {
     }
 
     #[test]
+    fn eco_pacing_stress_uses_source_clock_and_never_bursts_after_gaps() {
+        for fps in [15u64, 24, 30, 60] {
+            let mut scratch = PublishScratch::default();
+            let mut accepted = 0;
+            for i in 0..fps * 600 {
+                let pts = i * 1_000_000 / fps + [0, 1800, 400, 1300][i as usize % 4];
+                accepted += u64::from(scratch.eco_due(pts, false));
+            }
+            assert_eq!(accepted, fps.min(30) * 600);
+            assert!(scratch.eco_due(900_000_000, false));
+            assert!(!scratch.eco_due(900_001_000, false));
+            assert!(scratch.eco_due(123, false));
+            assert!(scratch.eco_due(124, true));
+        }
+    }
+
+    #[test]
     fn preview_mirror_and_rotation_bypass_eco_throttle_and_reject_old_geometry() {
         let settings = phonecam_ui::views::state::Settings {
             vcam_enabled: false,
@@ -7594,13 +7767,15 @@ mod tests {
         rt.state.lock().settings.output_mirror = !settings.output_mirror;
         rt.bump_state_version();
         assert!(rt.take_preview().is_none());
-        scratch.last_preview_push_us = i64::MAX;
+        scratch.eco_deadline_us = Some(1_000_000);
+        scratch.eco_previous_us = 122;
         rt.publish(frame.clone(), &mut scratch);
         assert_eq!(rt.take_preview().unwrap().pts_us, 123);
         rt.state.lock().settings.output_rotation = 90;
         rt.bump_state_version();
         rt.return_buffer(Vec::with_capacity(128));
-        scratch.last_preview_push_us = i64::MAX;
+        scratch.eco_deadline_us = Some(1_000_000);
+        scratch.eco_previous_us = 122;
         rt.publish(frame, &mut scratch);
         let image = rt.take_preview().unwrap();
         assert_eq!((image.width, image.height), (2, 4));
@@ -8473,7 +8648,20 @@ LUT_3D_SIZE 2
             runtime.outbox.lock().last(),
             Some(DesktopToPhone::SetImage { zoom, .. }) if (*zoom - 2.0).abs() < 0.01
         ));
-        assert!(runtime.state.lock().gesture_action.is_some());
+        assert_eq!(
+            runtime.state.lock().gesture_action.as_deref(),
+            Some("V-Sign · Requested 2.00×")
+        );
+        scratch.tracker.set_zoom(2.);
+        scratch.tracker.set_tracking_locked(true);
+        let mut reset = peace;
+        reset.event.gesture = phonecam_media::HandGesture::ShakaCall;
+        runtime.process_async_gesture(&mut scratch, reset, true, false);
+        assert_eq!(scratch.tracker.target_zoom, 1.);
+        assert!(!scratch.tracker.is_tracking_locked());
+        assert!(
+            matches!(runtime.outbox.lock().last(), Some(DesktopToPhone::SetImage { zoom, .. }) if *zoom == 1.)
+        );
 
         // Expiring past the ~2.5s window clears the HUD chip cleanly.
         let future = now_ms() + 3_000;

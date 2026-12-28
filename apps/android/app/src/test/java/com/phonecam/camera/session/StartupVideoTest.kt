@@ -6,6 +6,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupVideoTest {
+    @Test fun creatingViewfinderDoesNotClaimStreamingOrStartItDuringPairing() {
+        val waiting = SessionState(phase = SessionState.Phase.CONNECTING)
+        assertFalse(waiting.showCapturePreview)
+        val opening = waiting.copy(preparingCapture = true)
+        assertTrue(opening.showCapturePreview)
+        assertFalse(opening.isStreaming)
+        assertTrue(opening.copy(phase = SessionState.Phase.STREAMING).showCapturePreview)
+        assertFalse(opening.afterStreamStopped(true).showCapturePreview)
+        assertFalse(opening.failed("test").showCapturePreview)
+    }
+
+    @Test fun handoffNeedsAnExactCommonCameraMode() {
+        val sizes = listOf(1280 to 720)
+        val rates = mapOf("1280x720" to 60)
+        assertTrue(canReuseEncoder(1280, 720, 30, sizes, rates))
+        assertFalse(canReuseEncoder(1280, 720, 60, sizes, rates))
+        assertFalse(canReuseEncoder(1280, 720, 30, emptyList(), rates))
+        assertFalse(canReuseEncoder(1280, 720, 30, sizes, mapOf("1280x720" to 24)))
+        assertFalse(canReuseEncoder(1280, 720, 30, sizes, emptyMap()))
+    }
+
+    @Test fun phoneTurnHasHysteresisAcrossEveryDiagonalAndWrap() {
+        for (previous in listOf(0, 90, 180, 270)) {
+            assertTrue(physicalTurnFromDisplay(physicalTurnFromDisplay(previous)) == previous)
+            for (direction in listOf(-1, 1)) {
+                fun sample(delta: Int) = (previous + direction * delta + 360) % 360
+                for (delta in 0..54) assertTrue(stableOrientation(sample(delta), previous) == previous)
+                assertTrue(stableOrientation(sample(55), previous) == sample(90))
+                assertTrue(stableOrientation(sample(45), sample(90)) == sample(90))
+            }
+        }
+        assertTrue(stableOrientation(-1, 90) == null)
+        assertTrue(stableOrientation(360, 90) == null)
+    }
+
     @Test fun lagWarningRequiresSustainedEvidenceOnEitherClock() {
         for (bootDomain in listOf(false, true)) {
             val monitor = EncoderLagMonitor()

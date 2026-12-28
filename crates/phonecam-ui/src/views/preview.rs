@@ -801,6 +801,13 @@ fn empty_body(content: &StageContent, mut focus: Option<&mut FocusContext<'_>>) 
         .into_any_element()
 }
 
+pub(super) fn reset_view(phone: bool) {
+    if phone {
+        push_effect(SideEffect::SetZoom(1.0));
+    }
+    push_effect(SideEffect::ResetAutoFraming);
+}
+
 pub(crate) fn clean_gesture_text(raw: &str) -> String {
     raw.trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
         .trim()
@@ -919,7 +926,12 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
     }
 
     if let Some(label) = resolved_gesture_chip_label(state) {
-        items.push(chip(label, Tone::Ok));
+        let confirmed = state.gesture_action.is_some() && state.gesture_action == state.toast;
+        items.push(if confirmed {
+            chip(format!("Gesture · {label}"), Tone::Ok)
+        } else {
+            chip(label, Tone::Warn)
+        });
     }
 
     if items.is_empty() && !has_framing_overlay(state) {
@@ -1216,6 +1228,29 @@ pub fn live_studio_hud(
             focus.as_deref_mut(),
             Box::new(move |_w, _cx| push_effect(SideEffect::SetRotation(next_rot))),
         ));
+    if state.settings.hand_gestures
+        || state.settings.auto_framing
+        || state
+            .core
+            .as_ref()
+            .and_then(|c| c.phone.as_ref())
+            .is_some_and(|p| (p.zoom - 1.0).abs() > 0.01)
+    {
+        let phone = !state.pc_input && state.core.as_ref().is_some_and(|c| c.phone.is_some());
+        bar = bar.child(hud_btn(
+            "hud-reset-view",
+            "Reset view",
+            if state.settings.hand_gestures {
+                "Center and return to 1×. Or hold Shaka (thumb and pinky out)."
+            } else {
+                "Center and return to 1×"
+            },
+            false,
+            false,
+            focus.as_deref_mut(),
+            Box::new(move |_, _| reset_view(phone)),
+        ));
+    }
     if let Some((cropped, toggle)) = crop {
         bar = bar.child(hud_btn(
             "hud-fit",
@@ -1922,6 +1957,21 @@ mod tests {
         });
         let pairing = stage_content(&pairing_state, 0);
         let _compact = pairing_stage_with_context(&pairing, None, 680.0, None);
+    }
+
+    #[test]
+    fn reset_view_restores_phone_zoom_and_framing_without_touching_local_devices() {
+        use super::super::effects::drain_effects;
+        drain_effects();
+        reset_view(true);
+        assert!(
+            matches!(drain_effects().as_slice(), [SideEffect::SetZoom(z), SideEffect::ResetAutoFraming] if *z == 1.)
+        );
+        reset_view(false);
+        assert!(matches!(
+            drain_effects().as_slice(),
+            [SideEffect::ResetAutoFraming]
+        ));
     }
 
     #[test]

@@ -160,6 +160,7 @@ class CameraController(private val context: Context) {
         val targetSurface: Surface,
         val targetSize: Size,
         val resolved: ResolvedVideoConfig,
+        val onStarted: (ResolvedVideoConfig) -> Unit,
         val onError: (String) -> Unit,
     )
 
@@ -235,6 +236,7 @@ class CameraController(private val context: Context) {
             request: CaptureRequest,
             result: TotalCaptureResult,
         ) {
+            if (session !== this@CameraController.session) return
             result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { lastFocusDistance = it }
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { lastExposureTimeNs = it }
             result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { lastSensitivityIso = it }
@@ -468,7 +470,7 @@ class CameraController(private val context: Context) {
         keepThread: Boolean = true,
     ) {
         if (keepThread && thread != null) {
-            closeDevice()
+            closeDevice(discardPending = lastCameraId != cameraId)
         } else {
             stop()
         }
@@ -526,14 +528,22 @@ class CameraController(private val context: Context) {
 
         var inUseRetries = 0
         val callback = object : CameraDevice.StateCallback() {
+            // A late callback from a previous open must never unblock a new close.
+            private var opened: CameraDevice? = null
+            private val closed = CountDownLatch(1)
+            private fun signalClosed(camera: CameraDevice) {
+                if (camera === opened) closed.countDown()
+            }
+
             override fun onOpened(camera: CameraDevice) {
                 if (generation != cameraGeneration) {
-                    closeLatch?.countDown()
+                    signalClosed(camera)
                     camera.close()
                     return
                 }
                 inUseRetries = 0
-                closeLatch = CountDownLatch(1)
+                opened = camera
+                closeLatch = closed
                 device = camera
                 createSession(
                     camera,
@@ -548,28 +558,28 @@ class CameraController(private val context: Context) {
             }
 
             override fun onClosed(camera: CameraDevice) {
-                closeLatch?.countDown()
+                signalClosed(camera)
             }
 
             override fun onDisconnected(camera: CameraDevice) {
                 camera.close()
                 if (generation != cameraGeneration) {
-                    closeLatch?.countDown()
+                    signalClosed(camera)
                     return
                 }
                 device = null
-                closeLatch?.countDown()
+                signalClosed(camera)
                 onError("The camera was disconnected. Unplugging the phone or another app taking the camera can cause this.")
             }
 
             override fun onError(camera: CameraDevice, error: Int) {
                 camera.close()
                 if (generation != cameraGeneration) {
-                    closeLatch?.countDown()
+                    signalClosed(camera)
                     return
                 }
                 device = null
-                closeLatch?.countDown()
+                signalClosed(camera)
                 if ((error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) &&
                     generation == cameraGeneration &&
                     inUseRetries < MAX_IN_USE_RETRIES
@@ -793,7 +803,7 @@ class CameraController(private val context: Context) {
             if (generation != cameraGeneration) return
             // Kept so the session can be rebuilt around a viewfinder that appears
             // later, without reopening the camera.
-            sessionRequest = SessionRequest(targetSurface, targetSize, resolved, onError)
+            sessionRequest = SessionRequest(targetSurface, targetSize, resolved, onStarted, onError)
 
             val characteristics = getCharacteristics(camera.id)
             val afMode = characteristics?.let { selectAfMode(it) } ?: CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
@@ -882,7 +892,7 @@ class CameraController(private val context: Context) {
                     ?: Range(effectiveResolved.fps, effectiveResolved.fps)
             }
             activeConfig = effectiveResolved
-            sessionRequest = SessionRequest(targetSurface, targetSize, effectiveResolved, onError)
+            sessionRequest = SessionRequest(targetSurface, targetSize, effectiveResolved, onStarted, onError)
 
             val preferFastIsp = effectiveResolved.fps >= 60
 
@@ -1075,6 +1085,10 @@ class CameraController(private val context: Context) {
                                 "(${effectiveResolved.bitrate}bps, fpsRange=$fpsRange, highSpeed=$highSpeed, mode=${effectiveResolved.fpsMode}, preview=$attachPreview) " +
                                 "camera=${camera.id}",
                         )
+                        if (generation != cameraGeneration) return
+                        // Deliver readiness exactly once, even when TextureView
+                        // attaches while the first configuration is still pending.
+                        sessionRequest = sessionRequest?.copy(onStarted = {})
                         onStarted(effectiveResolved)
                     } catch (t: Throwable) {
                         Log.e(TAG, "setRepeatingRequest failed", t)
@@ -1083,6 +1097,7 @@ class CameraController(private val context: Context) {
                 }
 
                 override fun onConfigureFailed(configured: CameraCaptureSession) {
+                    if (generation != cameraGeneration) return
                     if (highSpeed && attachPreview) {
                         Log.w(TAG, "high-speed session failed with preview surface for ${targetSize.width}x${targetSize.height}; retrying high-speed encoder-only")
                         createSession(
@@ -1776,14 +1791,14 @@ class CameraController(private val context: Context) {
             cameraGeneration++
             runCatching { session?.close() }
             session = null
-            // Rebuild around the new output set. `onStarted` is not re-invoked: the
-            // stream configuration did not change, only where frames are mirrored.
+            // A completed session has a no-op callback. An in-flight one
+            // still owes its caller the first successful configuration.
             createSession(
                 camera = camera,
                 targetSurface = request.targetSurface,
                 targetSize = request.targetSize,
                 resolved = request.resolved,
-                onStarted = {},
+                onStarted = request.onStarted,
                 onError = request.onError,
                 previewSurface = surface,
                 generation = cameraGeneration,
@@ -1812,10 +1827,11 @@ class CameraController(private val context: Context) {
      * Manual pro controls (EV, WB, Focus) are preserved across camera switches
      * and stream restarts unless explicitly reset.
      */
-    private fun closeDevice(awaitClosedMs: Long = CAMERA_CLOSE_TIMEOUT_MS) {
+    private fun closeDevice(awaitClosedMs: Long = CAMERA_CLOSE_TIMEOUT_MS, discardPending: Boolean = false) {
         cameraGeneration++
         val activeDevice = device
         val pendingLatch = if (activeDevice != null) closeLatch else null
+        if (discardPending) runCatching { session?.abortCaptures() }
         runCatching { session?.close() }
         runCatching { activeDevice?.close() }
         session = null

@@ -14,7 +14,7 @@ def percentiles(samples):
     return {f"p{p}": round(values[math.ceil(len(values)*p/100)-1], 1) for p in (50, 95)}
 
 
-def report(frames, samples, clocks):
+def calibrated_age(frames, samples, clocks):
     if len(frames) < 30 or len(samples) < 3 or len(clocks) != 2:
         raise ValueError("incomplete capture")
     if any(b[2] <= a[2] or b[3] < a[3] for a,b in zip(frames, frames[1:])):
@@ -33,6 +33,11 @@ def report(frames, samples, clocks):
     age = [(f[3]-f[2]-offset)/1000 for f in frames]
     if min(age)<0:
         raise ValueError("negative age")
+    return age, domain
+
+
+def report(frames, samples, clocks):
+    age, domain = calibrated_age(frames, samples, clocks)
     delays = {"rotation": [], "mirror": []}
     for i in range(10, min(len(frames),280),35):
         key = "rotation" if (i//35)%2 == 0 else "mirror"

@@ -279,47 +279,44 @@ fn ui_fallback_timeout(runtime: &Runtime) -> Duration {
     Duration::from_millis(FALLBACK_MS)
 }
 
-/// Bridges the runtime's condvar to the pump task: blocks in `wait_ui_wake`
-/// and forwards every producer notify, plus the fallback tick, to the
-/// task's waker. The pump also arms its own fallback timer (see
-/// `wait_for_ui_wake`), so the pump keeps its cadence even if this thread
-/// could not start.
-fn spawn_ui_wake_watcher(runtime: std::sync::Arc<Runtime>, wake: std::sync::Arc<UiWake>) {
+/// One watcher owns periodic ticks. Detached timers per frame would keep
+/// waking subsequent waits long after the original event was consumed.
+fn spawn_ui_wake_watcher(runtime: std::sync::Arc<Runtime>, wake: std::sync::Arc<UiWake>) -> bool {
     let spawned = std::thread::Builder::new()
         .name("phonecam-ui-wake".to_string())
-        .spawn(move || loop {
-            let notified = runtime.wait_ui_wake(ui_fallback_timeout(&runtime));
-            if !notified && !runtime.running.load(Ordering::Relaxed) {
-                break;
+        .spawn(move || {
+            let mut observed = 0;
+            loop {
+                let notified = runtime.wait_ui_since(&mut observed, ui_fallback_timeout(&runtime));
+                wake.signal();
+                if !notified && !runtime.running.load(Ordering::Relaxed) {
+                    break;
+                }
             }
-            wake.signal();
         });
     if let Err(err) = spawned {
-        tracing::warn!(
-            ?err,
-            "could not start UI wake watcher; pump relies on its fallback timer"
-        );
+        tracing::warn!(?err, "UI wake watcher unavailable, polling for preview");
+        return false;
+    }
+    true
+}
+
+async fn wait_for_ui_wake(
+    cx: &gpui::AsyncApp,
+    wake: &std::sync::Arc<UiWake>,
+    runtime: &Runtime,
+    watching: bool,
+) {
+    if watching {
+        wake.wait().await;
+    } else {
+        cx.background_executor()
+            .timer(ui_fallback_timeout(runtime).min(Duration::from_millis(16)))
+            .await;
     }
 }
 
-/// Waits for the next producer event via `wake`, with a GPUI background
-/// timer fallback signalling the same slot, so either source resolves the
-/// wait and periodic work still runs when idle.
-async fn wait_for_ui_wake(cx: &gpui::AsyncApp, wake: &std::sync::Arc<UiWake>, runtime: &Runtime) {
-    let fallback = ui_fallback_timeout(runtime);
-    let executor = cx.background_executor();
-    let timer_executor = executor.clone();
-    let timer_wake = wake.clone();
-    executor
-        .spawn(async move {
-            timer_executor.timer(fallback).await;
-            timer_wake.signal();
-        })
-        .detach();
-    wake.wait().await;
-}
-
-/// Copies the runtime snapshot and the newest picture into the view whenever
+/// The pump updates the visible preview and app state when
 /// the runtime signals a change, instead of polling on a fixed timer.
 fn start_ui_pump(
     cx: &mut App,
@@ -329,7 +326,7 @@ fn start_ui_pump(
     hwnd: Option<isize>,
 ) {
     let wake = UiWake::new();
-    spawn_ui_wake_watcher(runtime.clone(), wake.clone());
+    let watching = spawn_ui_wake_watcher(runtime.clone(), wake.clone());
     cx.spawn(async move |cx| {
         let mut last_state_version = 0u64;
         let (mut last_title, mut last_tooltip) = {
@@ -374,7 +371,7 @@ fn start_ui_pump(
             };
 
             if !state_changed && frame.is_none() {
-                wait_for_ui_wake(cx, &wake, &runtime).await;
+                wait_for_ui_wake(cx, &wake, &runtime, watching).await;
                 continue;
             }
 
@@ -433,7 +430,7 @@ fn start_ui_pump(
             if state_changed {
                 last_state_version = current_version;
             }
-            wait_for_ui_wake(cx, &wake, &runtime).await;
+            wait_for_ui_wake(cx, &wake, &runtime, watching).await;
         }
     })
     .detach();
@@ -671,6 +668,7 @@ fn apply_effect(
             runtime.sync_output_transform(mirror, rotation);
         }
         SideEffect::SetRotation(rotation) => {
+            runtime.set_auto_rotate(false);
             let mirror = runtime.state.lock().settings.output_mirror;
             runtime.sync_output_transform(mirror, rotation);
         }

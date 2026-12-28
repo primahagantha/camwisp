@@ -73,6 +73,7 @@ data class SessionState(
     val actualResolution: String? = null,
     val actualFps: Int? = null,
     val actualFpsMode: String? = null,
+    val preparingCapture: Boolean = false,
     val bitrate: Int = 0,
     val mirror: Boolean = false,
     val rotation: Int = 0,
@@ -126,6 +127,9 @@ data class SessionState(
         RECONNECTING,
         ERROR,
     }
+
+    val showCapturePreview: Boolean
+        get() = isStreaming || (phase == Phase.CONNECTING && preparingCapture)
 
     val isStreaming: Boolean
         get() = phase == Phase.STREAMING
@@ -237,6 +241,7 @@ fun SessionState.searchPhaseRestored(previous: SessionState.Phase): SessionState
  */
 fun SessionState.failed(message: String): SessionState = copy(
     phase = SessionState.Phase.ERROR,
+    preparingCapture = false,
     error = message,
     notice = null,
     noticeKind = NoticeKind.Substitution,
@@ -508,13 +513,13 @@ class StreamSession(
     )
 
     @Volatile
-    private var deviceOrientation: Int = getDisplayRotationDegrees(context)
+    private var deviceOrientation: Int = physicalTurnFromDisplay(getDisplayRotationDegrees(context))
     private var orientationListener: OrientationEventListener? = null
 
     private var control: PeerConnection? = null
-    private var video: PeerConnection? = null
-    private var videoChannel: VideoChannel? = null
-    private var encoder: H264Encoder? = null
+    @Volatile private var video: PeerConnection? = null
+    @Volatile private var videoChannel: VideoChannel? = null
+    @Volatile private var encoder: H264Encoder? = null
     private var controlJob: Job? = null
 
     /**
@@ -530,6 +535,8 @@ class StreamSession(
 
     private sealed class SessionCommand {
         data class Desktop(val generation: Long, val message: DesktopMessage) : SessionCommand()
+        data class LocalCamera(val lens: String) : SessionCommand()
+        data class Handoff(val ticket: Long, val applied: ResolvedVideoConfig?) : SessionCommand()
         data class LocalVideo(val resolution: String, val fps: Int?) : SessionCommand()
     }
 
@@ -561,6 +568,8 @@ class StreamSession(
      * state instead of spinning silently.
      */
     private var cameraStartFailures = 0
+    private val lensTicket = AtomicLong()
+    private var lensWatchdog: Job? = null
 
     /**
      * The pending reconnect attempt, held so any teardown or new connect can
@@ -755,13 +764,13 @@ class StreamSession(
     }
 
     private fun startOrientationListener() {
-        deviceOrientation = getDisplayRotationDegrees(context)
+        deviceOrientation = physicalTurnFromDisplay(getDisplayRotationDegrees(context))
         runCatching {
             Handler(Looper.getMainLooper()).post {
                 runCatching {
                     val listener = object : OrientationEventListener(context) {
                         override fun onOrientationChanged(orientation: Int) {
-                            val snapped = snapOrientationDegrees(orientation) ?: return
+                            val snapped = stableOrientation(orientation, deviceOrientation) ?: return
                             if (snapped != deviceOrientation) {
                                 deviceOrientation = snapped
                                 val phase = _state.value.phase
@@ -1045,6 +1054,7 @@ class StreamSession(
                 Log.i("awaiting pairing approval on the desktop")
                 _state.value = _state.value.copy(
                     phase = SessionState.Phase.CONNECTING,
+                    preparingCapture = false,
                     notice = "Check your PC and approve only the matching request: " + (jsonBody?.get("deviceId")?.jsonPrimitive?.contentOrNullSafe()?.removePrefix("android-") ?: identity.deviceName),
                     // Not a substitution, so it gets its own heading; see
                     // [NoticeKind].
@@ -1292,7 +1302,7 @@ class StreamSession(
         val reportedOrientation = if (orientationListener != null) {
             deviceOrientation
         } else {
-            getDisplayRotationDegrees(context).also { deviceOrientation = it }
+            physicalTurnFromDisplay(getDisplayRotationDegrees(context)).also { deviceOrientation = it }
         }
         sendControlMessage(
             PhoneMessage.State(
@@ -1329,6 +1339,8 @@ class StreamSession(
                         runCatching { handleDesktopMessage(cmd.message) }
                             .onFailure { Log.w("command ${cmd.message.javaClass.simpleName} failed: ${it.javaClass.simpleName}") }
                     }
+                    is SessionCommand.LocalCamera -> selectCamera(cmd.lens)
+                    is SessionCommand.Handoff -> finishHandoff(cmd)
                     is SessionCommand.LocalVideo -> {
                         runCatching { applyVideoSelection(cmd.resolution, cmd.fps, requestedBitrate = null) }
                             .onFailure { Log.w("local video change failed: ${it.javaClass.simpleName}") }
@@ -1585,15 +1597,9 @@ class StreamSession(
         restartJob?.cancel()
         restartJob = null
 
-        // A switch that lands on the same stream configuration is a change of
-        // capture source, not a new stream: the encoder keeps running, so its
-        // input Surface, its codec configuration and its presentation clock all
-        // survive. The desktop therefore sees the same SPS/PPS and never rebuilds
-        // its decoder. Tearing the encoder down and starting another one is what
-        // used to cost a quarter second of deliberate delay plus a codec start,
-        // and is what the camera switch used to look like on the PC: a freeze.
-        camera.setZoom(target.id, 1f)
-        camera.setTorch(false)
+        val ticket = lensTicket.incrementAndGet()
+        lensWatchdog?.cancel()
+        lensWatchdog = null
         _state.value = _state.value.copy(
             selectedCameraId = target.id,
             error = null,
@@ -1602,26 +1608,76 @@ class StreamSession(
             zoom = 1f,
             torch = false,
         )
-        sendState()
-
-        if (!wasStreaming) return
-
-        // Physical camera sensor switch (e.g. Back vs Front) requires a clean capture session
-        // and encoder re-initialization to prevent Qualcomm Camera2 HAL NULL payload crashes,
-        // orientation mismatch, and missing IDR reference frames. We keep the TCP video channel
-        // alive (keepVideoChannel = true) so the connection never drops.
-        stopStreaming(notifyPeer = false, keepVideoChannel = true)
-        restartJob = scope.launch {
-            delay(100L)
-            if (isActive) startStreaming(force = false)
+        if (!wasStreaming) {
+            sendState()
+            return
         }
+
+        val active = encoder
+        val surface = active?.surface
+        if (active != null && surface != null && surface.isValid &&
+            _state.value.isStreaming && videoChannel?.isRunning == true && video?.isOpen == true &&
+            runCatching {
+                canReuseEncoder(active.configuredWidth, active.configuredHeight, active.configuredFps,
+                    camera.supportedSizes(target.id), camera.resolutionMaxFps(target.id))
+            }.getOrDefault(false)
+        ) {
+            // CameraController closes the old CameraDevice and awaits onClosed before
+            // opening the new sensor. The input Surface stays owned by MediaCodec.
+            lensWatchdog = scope.launch {
+                delay(2_000)
+                commandChannel.trySend(SessionCommand.Handoff(ticket, null))
+            }
+            runCatching {
+                camera.start(
+                    cameraId = target.id,
+                    targetSurface = surface,
+                    requestedResolution = "${active.configuredWidth}x${active.configuredHeight}",
+                    requestedFps = active.configuredFps,
+                    requestedBitrate = active.configuredBitrate,
+                    previewSurface = previewSurface?.takeIf { _state.value.previewEnabled && it.isValid },
+                    onStarted = { commandChannel.trySend(SessionCommand.Handoff(ticket, it)) },
+                    onError = { commandChannel.trySend(SessionCommand.Handoff(ticket, null)) },
+                    keepThread = true,
+                )
+            }.onFailure { commandChannel.trySend(SessionCommand.Handoff(ticket, null)) }
+            return
+        }
+        restartForLens()
+    }
+
+    private fun finishHandoff(cmd: SessionCommand.Handoff) {
+        if (lensTicket.get() != cmd.ticket || !_state.value.isStreaming) return
+        val active = encoder ?: return
+        val applied = cmd.applied
+        lensWatchdog?.cancel()
+        if (applied == null || applied.fps != active.configuredFps ||
+            applied.width != active.configuredWidth || applied.height != active.configuredHeight
+        ) {
+            restartForLens()
+            return
+        }
+        camera.setAntibandingMode(_state.value.antiFlicker)
+        active.requestKeyframe()
+        sendState()
+        // Some OEM codecs accept a second producer but never emit another frame.
+        val count = encodedFrames.get()
+        lensWatchdog = scope.launch {
+            delay(1_200)
+            if (encodedFrames.get() == count) commandChannel.trySend(SessionCommand.Handoff(cmd.ticket, null))
+        }
+    }
+
+    private fun restartForLens() {
+        stopStreaming(notifyPeer = false, keepVideoChannel = true)
+        scheduleStreamRestart()
     }
 
     private fun scheduleStreamRestart(delayMs: Long = VIDEO_RESTART_DELAY_MS) {
         restartJob?.cancel()
         restartJob = scope.launch {
             delay(delayMs)
-            if (isActive && !_state.value.isStreaming) startStreaming()
+            if (isActive && !_state.value.isStreaming) startStreaming(retry = true)
         }
     }
 
@@ -1813,7 +1869,7 @@ class StreamSession(
 
     // ---------------------------------------------------------------- streaming
 
-    private fun startStreaming(force: Boolean = false) {
+    private fun startStreaming(force: Boolean = false, retry: Boolean = false) {
         val currentChannel = videoChannel
         val currentConn = video
         val isSocketHealthy = currentChannel != null && currentChannel.isRunning &&
@@ -1840,7 +1896,7 @@ class StreamSession(
         restartJob = null
         // A start the user or the desktop asked for is a fresh attempt: the
         // stepped-retry budget belongs to the failures it is about to replace.
-        cameraStartFailures = 0
+        if (!retry) cameraStartFailures = 0
         Log.i("start streaming requested host=${_state.value.host} port=${_state.value.port} camera=${_state.value.selectedCameraId} force=$force")
         val host = _state.value.host ?: return
         val port = _state.value.port ?: return
@@ -1858,8 +1914,10 @@ class StreamSession(
         // and closed again, the phase never left CONNECTING, and neither end
         // reported an error. Tearing the in-flight attempt down before dialling
         // keeps the newest request authoritative and leaves nothing half-open.
-        // In-flight attempts are protected from cancellation above
+        // Prepare the viewfinder before Camera2 creates its output list. Attaching
+        // after STREAMING otherwise rebuilds the session during the first frames.
         _state.value = _state.value.copy(
+            preparingCapture = true,
             phase = SessionState.Phase.CONNECTING,
             error = null,
             notice = null,
@@ -1933,10 +1991,9 @@ class StreamSession(
                         onClosed = { error ->
                             scope.launch {
                                 Log.w("video channel closed: ${error?.javaClass?.simpleName ?: "EOF"}")
-                                if (video === videoConnection) {
-                                    video = null
-                                    videoChannel = null
-                                }
+                                if (video !== videoConnection) return@launch
+                                video = null
+                                videoChannel = null
                                 if (_state.value.isStreaming && control?.isOpen == true) {
                                     Log.i("video channel lost while streaming; restarting video stream")
                                     startStreaming(force = true)
@@ -2066,6 +2123,7 @@ class StreamSession(
                     activeEncoder: H264Encoder,
                     encoderSubstituted: Boolean,
                 ) {
+                    if (encoder !== activeEncoder || _state.value.selectedCameraId != cameraId) return
                     cameraStartFailures = 0
                     camera.setAntibandingMode(_state.value.antiFlicker)
                     val appliedRes = "${applied.width}x${applied.height}"
@@ -2083,6 +2141,7 @@ class StreamSession(
                     }
                     _state.value = _state.value.copy(
                         phase = SessionState.Phase.STREAMING,
+                        preparingCapture = false,
                         actualResolution = appliedRes,
                         actualFps = applied.fps,
                         actualFpsMode = effectiveFpsMode,
@@ -2159,7 +2218,7 @@ class StreamSession(
                                         }
                                     },
                                     onError = { message ->
-                                        scope.launch { retryCameraStart(message) }
+                                        scope.launch { if (encoder === reconciledEncoder) retryCameraStart(message) }
                                     },
                                 )
                             } else {
@@ -2168,7 +2227,7 @@ class StreamSession(
                         }
                     },
                     onError = { message ->
-                        scope.launch { retryCameraStart(message) }
+                        scope.launch { if (encoder === h264) retryCameraStart(message) }
                     },
                 )
             } finally {
@@ -2195,6 +2254,9 @@ class StreamSession(
         notifyPeer: Boolean,
         keepVideoChannel: Boolean = false,
     ) {
+        lensTicket.incrementAndGet()
+        lensWatchdog?.cancel()
+        lensWatchdog = null
         restartJob?.cancel()
         restartJob = null
         streamingJob?.cancel()
@@ -2225,6 +2287,7 @@ class StreamSession(
         // CONNECTED, but a teardown must not overwrite the retry or error state
         // that describes the connection. See [afterStreamStopped].
         _state.value = _state.value.afterStreamStopped(control?.isOpen == true).copy(
+            preparingCapture = false,
             actualResolution = null,
             actualFps = null,
             actualFpsMode = null,
@@ -2292,15 +2355,7 @@ class StreamSession(
             if (_state.value.capabilities.isEmpty()) pendingCameraId = facingOrId
             return
         }
-        if (target.id == _state.value.selectedCameraId) return
-
-        val wasStreaming = _state.value.isStreaming
-        selectCamera(facingOrId)
-        Log.i("camera switched on the phone to ${_state.value.selectedCameraId}")
-        // A running stream restarts on the new camera and reports the change, and
-        // its real resolution, once the camera is up; sending here as well would
-        // tell the desktop "not streaming" for the moment in between.
-        if (!wasStreaming) sendState()
+        commandChannel.trySend(SessionCommand.LocalCamera(target.id))
     }
 
     /**
@@ -2422,6 +2477,23 @@ class StreamSession(
         const val SEARCH_RESULT_MS = 4000L
     }
 }
+
+// Display rotation is the inverse of OrientationEventListener's physical turn.
+internal fun physicalTurnFromDisplay(display: Int): Int = (360 - display) % 360
+
+internal fun stableOrientation(angle: Int, previous: Int): Int? {
+    if (angle !in 0..359) return null
+    val distance = kotlin.math.abs(angle - previous)
+    // Ten degrees of hysteresis beyond the diagonal avoids repeated portrait flips.
+    if (minOf(distance, 360 - distance) < 55) return previous
+    return snapOrientationDegrees(angle)
+}
+
+internal fun canReuseEncoder(
+    width: Int, height: Int, fps: Int,
+    sizes: List<Pair<Int, Int>>, rates: Map<String, Int>,
+): Boolean = fps in 1..30 && (width to height) in sizes &&
+    (rates["${width}x$height"] ?: 0) >= fps
 
 internal fun snapOrientationDegrees(angle: Int): Int? {
     if (angle < 0) return null
