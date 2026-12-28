@@ -3,6 +3,8 @@ name: phonecam-troubleshoot
 description: Step-by-step diagnostic guide for Wi-Fi discovery, USB ADB reverse, video encoder fallbacks, and audio sync.
 ---
 
+**Private test evidence stays local.** Never send or commit test outputs to GitHub or other external services, including images, camera or audio samples, screenshots, reports, logs, traces, timings, identifiers, model outputs and even anonymized aggregates. This covers commit messages, patches, PRs, issues, comments, CI inputs and artifacts, websites, release notes and installers. Keep evidence in ignored local storage under `.codex/result/` or `target/`. Only publish source, synthetic fixtures, procedures and intended acceptance criteria. Review every staged path and diff, all outgoing commits and package contents before a push. Never force-add ignored files or bypass privacy checks. Release approval does not authorize sharing test evidence.
+
 # PhoneCam Diagnostic & Troubleshooting Skill Guide
 
 This skill guide provides a systematic, step-by-step diagnostic procedure for resolving connectivity failures, network discovery issues, ADB reverse tunneling errors, video encoding/decoding anomalies, shared memory framebus synchronization stalls, and audio/video synchronization drift.

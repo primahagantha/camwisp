@@ -3,6 +3,8 @@ name: phonecam-media-cv
 description: Technical and algorithmic guide for pure-Rust Computer Vision face detection, zero-allocation PTZ tracking, and 6 OBSBOT hand gestures.
 ---
 
+**Private test evidence stays local.** Never send or commit test outputs to GitHub or other external services, including images, camera or audio samples, screenshots, reports, logs, traces, timings, identifiers, model outputs and even anonymized aggregates. This covers commit messages, patches, PRs, issues, comments, CI inputs and artifacts, websites, release notes and installers. Keep evidence in ignored local storage under `.codex/result/` or `target/`. Only publish source, synthetic fixtures, procedures and intended acceptance criteria. Review every staged path and diff, all outgoing commits and package contents before a push. Never force-add ignored files or bypass privacy checks. Release approval does not authorize sharing test evidence.
+
 # Pure-Rust Computer Vision & Gesture Recognition Skill Guide
 
 This skill guide provides an exhaustive technical and algorithmic specification of the pure-Rust Computer Vision (CV) subsystem implemented in `phonecam-media`. It covers face detection, zero-allocation PTZ auto-framing tracking, the 6 OBSBOT-style hand gesture classifiers, mathematical formulations, debounce/cooldown state machines, and stage HUD integration.

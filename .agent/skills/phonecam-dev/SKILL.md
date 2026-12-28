@@ -3,6 +3,8 @@ name: phonecam-dev
 description: Developer skill reference for AI agents and human contributors to build, test, package, and debug CamWisp across desktop and Android.
 ---
 
+**Private test evidence stays local.** Never send or commit test outputs to GitHub or other external services, including images, camera or audio samples, screenshots, reports, logs, traces, timings, identifiers, model outputs and even anonymized aggregates. This covers commit messages, patches, PRs, issues, comments, CI inputs and artifacts, websites, release notes and installers. Keep evidence in ignored local storage under `.codex/result/` or `target/`. Only publish source, synthetic fixtures, procedures and intended acceptance criteria. Review every staged path and diff, all outgoing commits and package contents before a push. Never force-add ignored files or bypass privacy checks. Release approval does not authorize sharing test evidence.
+
 # CamWisp Developer Skill Guide
 
 Start with AGENTS.md, especially 1.16. Use offline tests first. For media changes run the scalar transform comparison, gesture hold/release tests, loopback end_to_end and native CTest. Check the Android software fallback and manual selection in StartupVideoTest. Run scripts/test_preview_latency.py before interpreting a lab run. Record the selected codec, negotiated resolution, p50/p95 and missing scenarios per version. Never invoke device scripts without scoped permission. Verify both release-gate.json and the published stable download target.

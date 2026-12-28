@@ -3,6 +3,8 @@ name: phonecam-semver
 description: Complete reference for Semantic Versioning 2.0.0 (SemVer), automated semantic release workflows, Conventional Commits version calculation, and cross-platform multi-crate synchronization.
 ---
 
+**Private test evidence stays local.** Never send or commit test outputs to GitHub or other external services, including images, camera or audio samples, screenshots, reports, logs, traces, timings, identifiers, model outputs and even anonymized aggregates. This covers commit messages, patches, PRs, issues, comments, CI inputs and artifacts, websites, release notes and installers. Keep evidence in ignored local storage under `.codex/result/` or `target/`. Only publish source, synthetic fixtures, procedures and intended acceptance criteria. Review every staged path and diff, all outgoing commits and package contents before a push. Never force-add ignored files or bypass privacy checks. Release approval does not authorize sharing test evidence.
+
 # PhoneCam Semantic Versioning (SemVer 2.0.0) & Semantic Release Guide
 
 This skill guide provides the definitive standard for version management, Semantic Versioning 2.0.0 specification compliance, automated semantic release pipelines, Conventional Commits analysis, and multi-project version synchronization across the PhoneCam ecosystem (Rust workspace, Android Kotlin, Windows NSIS installer, and CI/CD automation).

@@ -62,3 +62,20 @@ ehthumbs.db
 .idea/
 *.swp
 *.swo
+
+# Local-only agent work and private test evidence
+/.codex/
+/.swarm/
+**/test-results/
+**/playwright-report/
+**/phonecam-artifacts/
+**/lab-results/
+**/benchmark-results/
+**/private-captures/
+*-android-clock.txt
+*-clock[12].txt
+*.motion.csv
+*.hprof
+*.dmp
+*.pcap
+*.pcapng

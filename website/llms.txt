@@ -16,5 +16,5 @@ Use the release notes for version-specific claims. Linux support is experimental
 [Microphone setup](https://primahagantha.github.io/camwisp/docs.html#audio-input) covers Android audio and the Windows communications microphone. Echo cancellation is optional for PC input. Hardware H.264 decoding is opt-in. [Test results](https://github.com/primahagantha/camwisp/blob/v1.8.0/docs/performance-1.8.md) include device limitations.
 
 ## 1.8.1 development preview
-- [Latency test](https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md) compares software AVC 1080p and Auto 720p on a single Android phone. No optical latency or hardware codec claim.
+- [Latency test](https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md) explains how to compare USB and Wi-Fi locally. No optical latency or hardware codec claim.
 - [Open CamWisp](https://primahagantha.github.io/camwisp/open.html) links to Android or GitHub. Pair only inside CamWisp.

@@ -6,6 +6,8 @@ Every agent/contributor must adhere to these invariants.
 
 ---
 
+**Private test evidence stays local.** Never send or commit test outputs to GitHub or other external services, including images, camera or audio samples, screenshots, reports, logs, traces, timings, identifiers, model outputs and even anonymized aggregates. This covers commit messages, patches, PRs, issues, comments, CI inputs and artifacts, websites, release notes and installers. Keep evidence in ignored local storage under `.codex/result/` or `target/`. Only publish source, synthetic fixtures, procedures and intended acceptance criteria. Review every staged path and diff, all outgoing commits and package contents before a push. Never force-add ignored files or bypass privacy checks. Release approval does not authorize sharing test evidence.
+
 ## 1. Non-Negotiable Architectural Invariants
 
 ### 1.1 Single Native Process Architecture
@@ -87,7 +89,7 @@ Every agent/contributor must adhere to these invariants.
 - A public QR can contain only the fixed open page URL. Pairing data stays in the local scanner. A link must never approve pairing, supply a host or request camera capture.
 - Before live tests, obtain explicit scope for the device, lens and transport. Use isolated test profiles, a separate APK ID and one designated test port. No clearing data, resetting devices, altering production pairings, recording media or removing unrelated tunnels.
 - Compare Auto and fixed video modes. Respect manual settings. Keep stale transforms out of the preview and preserve the single decode, bounded memory and privacy timeout. Check StudioSixteen separately from the default gesture mode. Reject invalid model outputs without rearming a gesture.
-- For each version follow [the measurement protocol](docs/performance-1.8.1.md). Report unavailable results and test duration. Publish only aggregate, reproducible results. A preview submission timestamp cannot establish optical latency. Gesture accuracy requires labelled holdouts, negatives and false activations per hour.
+- For each version follow [the measurement protocol](docs/performance-1.8.1.md). Report unavailable results and test duration privately. Keep all results local, including aggregates. A preview submission timestamp cannot establish optical latency. Gesture accuracy requires labelled holdouts, negatives and false activations per hour.
 - Keep the release gate closed for development, including local installers. Public release requires explicit authorization for the matching version.
 
 ## 2. Workspace & Crate Organization

@@ -21,7 +21,7 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 ### 1.8.1 preview · local testing
 
-If your picture trails your movements, try **Auto**. On one phone using software AVC, median video timestamp to desktop preview was 133 ms at 720p over both USB and Wi-Fi. At 1080p the same phone measured 904 ms and 863 ms respectively. Manual resolution remains available. [See the setup, p95 and limits](docs/performance-1.8.1.md).
+If your picture trails your movements, try **Auto** or start at 720p30. Manual resolution remains available. [Compare USB and Wi-Fi locally](docs/performance-1.8.1.md).
 
 The pairing screen now offers **Use phone camera** to open CamWisp or find it on GitHub. Return to **Back to pairing** and scan inside CamWisp to connect. The public QR carries no pairing data. The private QR works offline.
 
@@ -72,7 +72,7 @@ Presenter tracking uses position and overlap. After about 1.1 seconds without a 
 
 After a zoom gesture, check the confirmation above the preview. **Reset view** centers the frame, clears the tracking lock and requests 1× phone zoom. If your hand is outside the shot, use the button instead of stepping back. In full screen, move the pointer to the upper right. With gestures enabled, hold **Shaka** (thumb and pinky extended) for a hands-free reset. Tracking can follow you again afterwards. Mirror and rotation stay as selected.
 
-**Auto-rotate with phone** follows portrait and landscape on new profiles. Picking a manual angle locks the orientation. Turn auto-rotate back on to resume following the phone. [See measured USB and Wi-Fi preview performance](docs/performance-1.8.1.md).
+**Auto-rotate with phone** follows portrait and landscape on new profiles. Picking a manual angle locks the orientation. Turn auto-rotate back on to resume following the phone. [Measure preview performance locally](docs/performance-1.8.1.md).
 
 ### Studio 10 gesture guide
 
