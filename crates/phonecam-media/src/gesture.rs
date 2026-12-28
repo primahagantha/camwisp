@@ -1981,7 +1981,9 @@ impl GestureDetector {
                     self.dropout_grace_ms = 0;
                     self.challenger_frames = 0;
                 } else if best_gesture != HandGesture::None && best_conf >= min_conf {
-                    self.palm_interrupted |= self.dropout_grace_ms != 0;
+                    // A single class flip also clears motion history without ending the hold.
+                    self.palm_interrupted |=
+                        self.dropout_grace_ms != 0 || self.challenger_frames != 0;
                     self.dropout_grace_ms = 0;
                     // Compare against the start of the hold so gradual swipes cannot accumulate dwell.
                     let edge_pose = self.mode == GestureMode::StudioSixteen
@@ -3636,38 +3638,39 @@ mod tests {
     }
 
     #[test]
-    fn studio_swipe_with_a_missing_frame_cannot_complete_a_palm_hold() {
-        for sign in [-1., 1.] {
-            for reverse in [false, true] {
-                let mut d = GestureDetector::with_mode(GestureMode::StudioSixteen);
-                let mut step = |pose, x, dt| {
-                    d.advance_temporal_state(pose, 1., x, 0.5, false, 0.6, dt)
-                        .triggered
-                };
-                for _ in 0..16 {
-                    step(HandGesture::None, 0.5, 67);
-                }
-                for i in 0..9 {
-                    let dx = if reverse && i > 4 { 8 - i } else { i };
-                    let x = 0.5 + sign * dx as f32 * if reverse { 0.016 } else { 0.009 };
-                    let pose = if i == 3 {
-                        HandGesture::None
-                    } else {
-                        HandGesture::OpenPalm
+    fn studio_swipe_with_a_detection_gap_cannot_complete_a_palm_hold() {
+        for interruption in [HandGesture::None, HandGesture::Fist] {
+            for sign in [-1., 1.] {
+                for reverse in [false, true] {
+                    let mut d = GestureDetector::with_mode(GestureMode::StudioSixteen);
+                    let mut step = |pose, x, dt| {
+                        d.advance_temporal_state(pose, 1., x, 0.5, false, 0.6, dt)
+                            .triggered
                     };
-                    assert!(!step(pose, x, 67));
+                    for _ in 0..16 {
+                        step(HandGesture::None, 0.5, 67);
+                    }
+                    for i in 0..9 {
+                        let dx = if reverse && i > 4 { 8 - i } else { i };
+                        let x = 0.5 + sign * dx as f32 * if reverse { 0.016 } else { 0.009 };
+                        let pose = if i == 3 {
+                            interruption
+                        } else {
+                            HandGesture::OpenPalm
+                        };
+                        assert!(!step(pose, x, 67));
+                    }
+                    assert!(!step(HandGesture::OpenPalm, 0.5, 350));
+                    assert_eq!(
+                        (0..18)
+                            .filter(|_| step(HandGesture::OpenPalm, 0.5, 67))
+                            .count(),
+                        1
+                    );
                 }
-                assert!(!step(HandGesture::OpenPalm, 0.5, 350));
-                assert_eq!(
-                    (0..18)
-                        .filter(|_| step(HandGesture::OpenPalm, 0.5, 67))
-                        .count(),
-                    1
-                );
             }
         }
     }
-
     #[test]
     fn learned_palm_motion_rejects_horizontal_drift() {
         let mut d = super::PalmMotion::default();
