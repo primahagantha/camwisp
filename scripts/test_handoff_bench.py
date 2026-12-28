@@ -1,5 +1,5 @@
 import unittest
-from handoff_bench import stress
+from handoff_bench import stress, verify_requests
 
 
 class HandoffTest(unittest.TestCase):
@@ -20,6 +20,14 @@ class HandoffTest(unittest.TestCase):
         self.assertAlmostEqual(result["before"]["preview_fps"], 30, delta=.01)
         self.assertLess(result["overall"]["preview_fps"], 30)
         self.assertEqual(result["gaps_ms"][0], 633)
+
+    def test_burst_needs_matching_phone_receipts_in_window(self):
+        expected = ["back", "front"] * 3
+        rows = [["LABREQ", lens, str(100 + i)] for i, lens in enumerate(expected)]
+        verify_requests(rows, 100, 106, expected)
+        for invalid in ([], rows[:-1], rows * 2, [["LABSTART", "front", "100"]]):
+            self.assertRaises(ValueError, verify_requests, invalid, 100, 106, expected)
+        self.assertRaises(ValueError, verify_requests, rows, 101, 107, expected)
 
     def test_rejects_reconnect(self):
         self.events[-1][-1] = "4"

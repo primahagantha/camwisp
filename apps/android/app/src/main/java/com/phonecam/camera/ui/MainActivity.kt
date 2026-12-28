@@ -120,6 +120,7 @@ import com.phonecam.camera.protocol.ReportDevice
 import com.phonecam.camera.protocol.ReportSession
 import com.phonecam.camera.session.NoticeKind
 import com.phonecam.camera.session.SessionState
+import com.phonecam.camera.session.ViewfinderHost
 import com.phonecam.camera.session.connectedTransport
 import com.phonecam.camera.transport.DiscoveredServer
 import com.phonecam.camera.ui.components.CameraCapabilitySection
@@ -549,84 +550,49 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissU
                 }
             },
     ) {
-        if (isLandscape) {
-            // Adaptive Landscape Studio Shell:
-            // Sleek 68dp left NavigationRail + 44dp top StudioTopBar = +100dp more
-            // vertical room than stacked bottom chrome, so nothing is ever clipped.
-            Scaffold(
-                snackbarHost = { SnackbarHost(snackbarHost) },
-                containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            ) { insets ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(insets),
-                ) {
+        // Keep one composition path down to the TextureView on configuration changes.
+        // Replacing the scaffold also detaches the preview from the live Camera2 session.
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHost) },
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (!isLandscape) {
+                    StudioBottomBar(
+                        selected = destination,
+                        onSelect = { destinationOrdinal = it.ordinal },
+                    )
+                }
+            },
+        ) { insets ->
+            Row(Modifier.fillMaxSize().padding(insets)) {
+                if (isLandscape) {
                     StudioNavigationRail(
                         selected = destination,
                         onSelect = { destinationOrdinal = it.ordinal },
                     )
                     VerticalHairline()
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight(),
-                    ) {
-                        StudioTopBar(
-                            state = state,
-                            isRunning = isRunning,
-                            isLandscape = true,
-                            onStart = startOrRequestCamera,
-                            onStop = { viewModel.stopSession() },
-                            modifier = Modifier.windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.End),
-                            ),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .windowInsetsPadding(
-                                    WindowInsets.safeDrawing.only(
-                                        WindowInsetsSides.End + WindowInsetsSides.Bottom,
-                                    ),
-                                ),
-                        ) {
-                            renderDestination()
-                        }
-                    }
                 }
-            }
-        } else {
-            // Clean Portrait Studio Shell:
-            // Compact StudioTopBar at top, generous scrolling body, clean NavigationBar at bottom.
-            Scaffold(
-                snackbarHost = { SnackbarHost(snackbarHost) },
-                containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                topBar = {
+                Column(Modifier.weight(1f).fillMaxHeight()) {
                     StudioTopBar(
                         state = state,
                         isRunning = isRunning,
-                        isLandscape = false,
+                        isLandscape = isLandscape,
                         onStart = startOrRequestCamera,
                         onStop = { viewModel.stopSession() },
+                        modifier = if (isLandscape) {
+                            Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+                        } else Modifier,
                     )
-                },
-                bottomBar = {
-                    StudioBottomBar(
-                        selected = destination,
-                        onSelect = { destinationOrdinal = it.ordinal },
-                    )
-                },
-            ) { insets ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(insets),
-                ) {
-                    renderDestination()
+                    Box(
+                        Modifier.weight(1f).fillMaxWidth().then(
+                            if (isLandscape) Modifier.windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom),
+                            ) else Modifier,
+                        ),
+                    ) {
+                        renderDestination()
+                    }
                 }
             }
         }
@@ -905,116 +871,99 @@ private fun StatusScreen(
 ) {
     val showStreamPanel = cameraGranted && state.showCapturePreview
 
-    if (isLandscape && showStreamPanel) {
-        // Two-column Landscape Studio layout:
-        // Left (weight 1.25f): full-height undistorted stream-ratio camera stage.
-        // Right (weight 1f): independently scrollable banners + ConnectionCard.
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .weight(1.25f)
-                    .fillMaxHeight(),
-                contentAlignment = Alignment.Center,
-            ) {
-                StreamPreviewOrSaving(
-                    state = state,
-                    previewEnabled = previewEnabled,
-                    onSurfaceAvailable = onSurfaceAvailable,
-                    onPreviewEnabled = onPreviewEnabled,
-                    onEnableBlackout = onEnableBlackout,
-                    onPreviewTap = onPreviewTap,
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                StatusBanners(
-                    state = state,
-                    cameraGranted = cameraGranted,
-                    notificationGranted = notificationGranted,
-                    notificationNoteDismissed = notificationNoteDismissed,
-                    permissionRequested = permissionRequested,
-                    notice = notice,
-                    noticeKind = noticeKind,
-                    buildReport = buildReport,
-                    onRequestCamera = onRequestCamera,
-                    onDismissNotificationNote = onDismissNotificationNote,
-                    onRetry = onRetry,
-                    onCancelConnect = onCancelConnect,
-                    onScanQr = onScanQr,
-                    onAcknowledgeNotice = onAcknowledgeNotice,
-                )
-                ConnectionCard(
-                    state = state,
-                    isRunning = isRunning,
-                    pairedServerName = pairedServerName,
-                    pairedAddress = pairedAddress,
-                    onScanQr = onScanQr,
-                    onSearch = onSearch,
-                    onConnectDiscovered = onConnectDiscovered,
-                    onConnectManual = onConnectManual,
-                    onForget = onForget,
-                )
-                // Status facts belong to the Status tab (requested vs actual
-                // quality, transport, battery/thermal) — moved here from Output.
-                StatusCard(state = state)
-            }
+    val host = LocalLifecycleOwner.current
+    DisposableEffect(host, cameraGranted, previewEnabled) {
+        val observer = LifecycleEventObserver { _, _ ->
+            ViewfinderHost.visible = cameraGranted && previewEnabled &&
+                host.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
         }
-    } else {
-        ScreenScroll {
-            StatusBanners(
-                state = state,
-                cameraGranted = cameraGranted,
-                notificationGranted = notificationGranted,
-                notificationNoteDismissed = notificationNoteDismissed,
-                permissionRequested = permissionRequested,
-                notice = notice,
-                noticeKind = noticeKind,
-                buildReport = buildReport,
-                onRequestCamera = onRequestCamera,
-                onDismissNotificationNote = onDismissNotificationNote,
-                onRetry = onRetry,
-                onCancelConnect = onCancelConnect,
-                onScanQr = onScanQr,
-                onAcknowledgeNotice = onAcknowledgeNotice,
-            )
+        host.lifecycle.addObserver(observer)
+        onDispose {
+            host.lifecycle.removeObserver(observer)
+            ViewfinderHost.visible = false
+        }
+    }
+    val split = isLandscape && showStreamPanel
+    val banners: @Composable () -> Unit = {
+        StatusBanners(
+            state = state,
+            cameraGranted = cameraGranted,
+            notificationGranted = notificationGranted,
+            notificationNoteDismissed = notificationNoteDismissed,
+            permissionRequested = permissionRequested,
+            notice = notice,
+            noticeKind = noticeKind,
+            buildReport = buildReport,
+            onRequestCamera = onRequestCamera,
+            onDismissNotificationNote = onDismissNotificationNote,
+            onRetry = onRetry,
+            onCancelConnect = onCancelConnect,
+            onScanQr = onScanQr,
+            onAcknowledgeNotice = onAcknowledgeNotice,
+        )
+    }
+    val details: @Composable () -> Unit = {
+        ConnectionCard(
+            state = state,
+            isRunning = isRunning,
+            pairedServerName = pairedServerName,
+            pairedAddress = pairedAddress,
+            onScanQr = onScanQr,
+            onSearch = onSearch,
+            onConnectDiscovered = onConnectDiscovered,
+            onConnectManual = onConnectManual,
+            onForget = onForget,
+        )
 
+        // Status facts belong to the Status tab (requested vs actual
+        // quality, transport, battery/thermal) — moved here from Output.
+        StatusCard(state = state)
+    }
+    val scroll = rememberScrollState()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            modifier = if (split) {
+                Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)
+            } else {
+                Modifier.widthIn(max = 720.dp).fillMaxSize().verticalScroll(scroll)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            },
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!split) banners()
             if (showStreamPanel) {
-                StreamPreviewOrSaving(
-                    state = state,
-                    previewEnabled = previewEnabled,
-                    onSurfaceAvailable = onSurfaceAvailable,
-                    onPreviewEnabled = onPreviewEnabled,
-                    onEnableBlackout = onEnableBlackout,
-                    onPreviewTap = onPreviewTap,
-                )
+                // Only the constraints change on rotation. The same AndroidView keeps
+                // its producer surface until the user hides the preview or leaves.
+                Row(
+                    modifier = if (split) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = if (split) Modifier.weight(1.25f).fillMaxHeight() else Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        StreamPreviewOrSaving(
+                            state = state,
+                            previewEnabled = previewEnabled,
+                            onSurfaceAvailable = onSurfaceAvailable,
+                            onPreviewEnabled = onPreviewEnabled,
+                            onEnableBlackout = onEnableBlackout,
+                            onPreviewTap = onPreviewTap,
+                        )
+                    }
+                    if (split) {
+                        Column(
+                            modifier = Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            banners()
+                            details()
+                        }
+                    }
+                }
             }
-
-            ConnectionCard(
-                state = state,
-                isRunning = isRunning,
-                pairedServerName = pairedServerName,
-                pairedAddress = pairedAddress,
-                onScanQr = onScanQr,
-                onSearch = onSearch,
-                onConnectDiscovered = onConnectDiscovered,
-                onConnectManual = onConnectManual,
-                onForget = onForget,
-            )
-
-            // Status facts belong to the Status tab (requested vs actual
-            // quality, transport, battery/thermal) — moved here from Output.
-            StatusCard(state = state)
+            if (!split) details()
         }
     }
 }

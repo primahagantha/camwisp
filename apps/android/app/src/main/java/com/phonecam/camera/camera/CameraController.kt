@@ -390,8 +390,13 @@ class CameraController(private val context: Context) {
         return selectHighSpeedRange(characteristics, targetSize, attachPreview = false) != null
     }
 
+    // The stream map is immutable for the cached CameraCharacteristics. Avoid
+    // probing every resolution during both lens eligibility and session setup.
+    private val fpsByCamera = ConcurrentHashMap<String, Map<String, Int>>()
+
     /** Verified per-size maximum FPS map (`"WxH" -> maxFps`) for [cameraId]. */
     fun resolutionMaxFps(cameraId: String): Map<String, Int> {
+        fpsByCamera[cameraId]?.let { return it }
         val characteristics = getCharacteristics(cameraId) ?: return emptyMap()
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return emptyMap()
         val aeMax = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
@@ -402,6 +407,7 @@ class CameraController(private val context: Context) {
             val hsPairs = CameraCapabilityProbe.highSpeedRangesForSize(map, w, h)
             out["${w}x$h"] = CameraCapabilityProbe.computeMaxFpsForSize(durationNs, aeMax, hsPairs)
         }
+        if (out.isNotEmpty()) fpsByCamera[cameraId] = out
         return out
     }
 
@@ -468,9 +474,10 @@ class CameraController(private val context: Context) {
          * Keep the camera handler thread alive across teardown and reconfiguration.
          */
         keepThread: Boolean = true,
+        expectViewfinder: Boolean = false,
     ) {
         if (keepThread && thread != null) {
-            closeDevice(discardPending = lastCameraId != cameraId)
+            closeDevice(switchingLens = lastCameraId != cameraId)
         } else {
             stop()
         }
@@ -545,16 +552,24 @@ class CameraController(private val context: Context) {
                 opened = camera
                 closeLatch = closed
                 device = camera
-                createSession(
-                    camera,
-                    targetSurface,
-                    targetSize,
-                    resolved,
-                    onStarted,
-                    onError,
-                    this@CameraController.previewSurface,
-                    generation,
-                )
+                // A late TextureView would tear down a just-created encoder-only
+                // session. Give the initial viewfinder a bounded opportunity to
+                // join the original output list without blocking Camera2 callbacks.
+                val openedAt = SystemClock.elapsedRealtime()
+                fun configure() {
+                    if (generation != cameraGeneration || device !== camera) return
+                    val viewfinder = this@CameraController.previewSurface
+                    val remaining = viewfinderWaitMs(
+                        expectViewfinder, viewfinder?.isValid == true,
+                        SystemClock.elapsedRealtime() - openedAt,
+                    )
+                    if (remaining > 0L && handler?.postDelayed({ configure() }, remaining) == true) return
+                    createSession(
+                        camera, targetSurface, targetSize, resolved,
+                        onStarted, onError, viewfinder, generation,
+                    )
+                }
+                configure()
             }
 
             override fun onClosed(camera: CameraDevice) {
@@ -798,6 +813,7 @@ class CameraController(private val context: Context) {
         previewSurface: Surface?,
         generation: Long,
         allowHighSpeed: Boolean = true,
+        allowFpsHint: Boolean = true,
     ) {
         try {
             if (generation != cameraGeneration) return
@@ -1059,6 +1075,11 @@ class CameraController(private val context: Context) {
                 }
             }
 
+            var hinted = false
+            fun retryWithoutHint() {
+                createSession(camera, targetSurface, targetSize, resolved, onStarted, onError,
+                    previewSurface, generation, allowHighSpeed, allowFpsHint = false)
+            }
             val stateCallback = object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(configured: CameraCaptureSession) {
                     if (generation != cameraGeneration) {
@@ -1098,6 +1119,10 @@ class CameraController(private val context: Context) {
 
                 override fun onConfigureFailed(configured: CameraCaptureSession) {
                     if (generation != cameraGeneration) return
+                    if (hinted) {
+                        retryWithoutHint()
+                        return
+                    }
                     if (highSpeed && attachPreview) {
                         Log.w(TAG, "high-speed session failed with preview surface for ${targetSize.width}x${targetSize.height}; retrying high-speed encoder-only")
                         createSession(
@@ -1198,7 +1223,25 @@ class CameraController(private val context: Context) {
                     callbackExecutor,
                     stateCallback,
                 )
-                camera.createCaptureSession(config)
+                // Give the HAL the same AE range before allocating streams.
+                // Retry the original configuration before sacrificing preview on OEM rejection.
+                if (allowFpsHint) {
+                    hinted = runCatching {
+                        if (characteristics?.availableSessionKeys?.contains(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE) != true) {
+                            return@runCatching false
+                        }
+                        val hint = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+                        hint.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+                        config.setSessionParameters(hint.build())
+                        true
+                    }.getOrDefault(false)
+                }
+                try {
+                    camera.createCaptureSession(config)
+                } catch (error: IllegalArgumentException) {
+                    if (!hinted) throw error
+                    retryWithoutHint()
+                }
             } else {
                 @Suppress("DEPRECATION")
                 camera.createCaptureSession(surfaces, stateCallback, handler)
@@ -1827,13 +1870,14 @@ class CameraController(private val context: Context) {
      * Manual pro controls (EV, WB, Focus) are preserved across camera switches
      * and stream restarts unless explicitly reset.
      */
-    private fun closeDevice(awaitClosedMs: Long = CAMERA_CLOSE_TIMEOUT_MS, discardPending: Boolean = false) {
+    private fun closeDevice(awaitClosedMs: Long = CAMERA_CLOSE_TIMEOUT_MS, switchingLens: Boolean = false) {
         cameraGeneration++
         val activeDevice = device
         val pendingLatch = if (activeDevice != null) closeLatch else null
-        if (discardPending) runCatching { session?.abortCaptures() }
-        runCatching { session?.close() }
-        runCatching { activeDevice?.close() }
+        // CameraDevice.close aborts pending captures and closes its session.
+        // Avoid a separate flush and stream unconfiguration on a lens handoff.
+        if (!switchingLens || activeDevice == null) runCatching { session?.close() }
+        runCatching { activeDevice?.close() }.onFailure { runCatching { session?.close() } }
         session = null
         device = null
         requestBuilder = null
@@ -1903,6 +1947,11 @@ class CameraController(private val context: Context) {
         const val MAX_VIDEO_WIDTH = 3840
         const val MAX_VIDEO_HEIGHT = 2160
         const val TAG = "CameraController"
+        internal fun viewfinderWaitMs(expected: Boolean, ready: Boolean, elapsedMs: Long): Long {
+            if (!expected || ready) return 0L
+            return (340L - elapsedMs.coerceIn(0L, 340L)).coerceAtMost(12L)
+        }
+
         private const val CAMERA_CLOSE_TIMEOUT_MS = 1_500L
         private const val MAX_IN_USE_RETRIES = 10
         private const val MAX_IN_USE_BACKOFF_MS = 2_000L

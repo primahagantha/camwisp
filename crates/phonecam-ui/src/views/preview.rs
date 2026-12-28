@@ -840,7 +840,7 @@ pub(crate) fn resolved_gesture_chip_label(state: &AppState) -> Option<String> {
         } else {
             "Palm: tracking lock needs Auto-Framing".to_string()
         }),
-        phonecam_media::HandGesture::PeaceV => Some("V-Sign: Zoom 2.0x".to_string()),
+        phonecam_media::HandGesture::PeaceV => Some("V-Sign: Toggle zoom".to_string()),
         phonecam_media::HandGesture::IndexPoint => Some("Index: 1.5x zoom".to_string()),
         phonecam_media::HandGesture::ShakaCall => Some("Shaka: Reset framing".to_string()),
         phonecam_media::HandGesture::PinchOk => Some("Pinch: 2.2x macro".to_string()),
@@ -849,6 +849,25 @@ pub(crate) fn resolved_gesture_chip_label(state: &AppState) -> Option<String> {
         }
         phonecam_media::HandGesture::None => None,
         pose => Some(pose.display_name().into()),
+    })
+}
+
+// Describe the pending command, never claim it fired before confirmation.
+fn gesture_hint(candidate: &str, tracking: bool, locked: bool) -> Option<&'static str> {
+    Some(match candidate {
+        "Open Palm" if !tracking => "Turn on Auto-Framing first",
+        "Open Palm" if locked => "Unlock tracking",
+        "Open Palm" => "Lock tracking",
+        "Peace / V-Sign" | "Thumbs Up" => "Toggle zoom",
+        "Shaka / Call" => "Recenter and reset zoom",
+        "Pointing Up" => "Zoom to 1.5×",
+        "Pinch / OK" => "Zoom to 2.2×",
+        "Fist" => "Return to wide view",
+        "Three" => "Zoom to 1.25×",
+        "Love" => "Zoom to 1.75×",
+        "Horns" => "Request autofocus",
+        "Two Ls · Zoom" => "Spread or close both hands",
+        _ => return None,
     })
 }
 
@@ -870,7 +889,13 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
             .filter(|s| !s.is_empty())
         {
             let clamped = progress.clamp(0.0, 1.0);
-            let held_secs = clamped * 0.5;
+            // Duration varies with pose, mode and proximity to frame edges.
+            let percent = (clamped * 100.) as u32;
+            let hint = gesture_hint(
+                &candidate,
+                state.settings.auto_framing,
+                state.tracking_locked,
+            );
             items.push(
                 div()
                     .id("stage-gesture-hold-hud")
@@ -893,6 +918,12 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
                             .text_color(Text::PRIMARY)
                             .child(format!("Hold {candidate}")),
                     )
+                    .children(hint.map(|text| {
+                        div()
+                            .text_size(px(Type::TWO_XS))
+                            .text_color(Text::BODY)
+                            .child(text)
+                    }))
                     .child(
                         div()
                             .font(numeric_font(Fonts::SANS))
@@ -900,9 +931,9 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
                             .text_color(Text::PRIMARY)
                             .child(match state.gesture_score {
                                 Some(score) => {
-                                    format!("{held_secs:.1}s / 0.5s  ·  Match {score}/100")
+                                    format!("{percent}%  ·  Match {score}/100")
                                 }
-                                None => format!("{held_secs:.1}s / 0.5s"),
+                                None => format!("{percent}%"),
                             }),
                     )
                     .child(
@@ -1923,6 +1954,27 @@ mod tests {
         let clean = zebra_report(0.0, 0.0);
         assert_eq!(zebra_over_label(&clean), None);
         assert_eq!(zebra_under_label(&clean), None);
+    }
+
+    #[test]
+    fn coach_explains_pending_actions_without_assuming_zoom_direction() {
+        assert_eq!(
+            gesture_hint("Peace / V-Sign", true, false),
+            Some("Toggle zoom")
+        );
+        assert_eq!(
+            gesture_hint("Open Palm", true, true),
+            Some("Unlock tracking")
+        );
+        assert_eq!(
+            gesture_hint("Open Palm", false, true),
+            Some("Turn on Auto-Framing first")
+        );
+        assert_eq!(
+            gesture_hint("Shaka / Call", false, false),
+            Some("Recenter and reset zoom")
+        );
+        assert_eq!(gesture_hint("unknown", true, false), None);
     }
 
     #[test]

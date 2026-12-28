@@ -6,6 +6,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupVideoTest {
+    @Test fun switchingKeepsOnlyTheFinalRequestForTheActiveSession() {
+        val queue = PendingLensSelection()
+        assertFalse(queue.defer(1L, "front"))
+        for (length in 1..100) {
+            val ticket = length.toLong()
+            queue.begin(ticket, "back")
+            repeat(length) { assertTrue(queue.defer(ticket, if (it % 2 == 0) "front" else "back")) }
+            assertFalse(queue.defer(ticket + 1, "other"))
+            assertTrue(queue.finish(ticket - 1) == null)
+            assertTrue(queue.finish(ticket) == if (length % 2 == 0) null else "front")
+            assertTrue(queue.finish(ticket) == null)
+            assertFalse(queue.defer(ticket, "front"))
+        }
+    }
+
+    @Test fun staleHandoffCannotOverrideANewerLensOrReconnect() {
+        val queue = PendingLensSelection()
+        queue.begin(1, "front")
+        assertTrue(queue.defer(1, "wide"))
+        queue.begin(3, "back")
+        assertTrue(queue.finish(1) == null)
+        assertTrue(queue.defer(3, "tele"))
+        assertTrue(queue.finish(3) == "tele")
+    }
+
     @Test fun creatingViewfinderDoesNotClaimStreamingOrStartItDuringPairing() {
         val waiting = SessionState(phase = SessionState.Phase.CONNECTING)
         assertFalse(waiting.showCapturePreview)

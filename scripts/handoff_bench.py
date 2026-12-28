@@ -39,6 +39,14 @@ def stress(rows, commands, events):
                 overall=cadence(rows), gaps_ms=gaps, switch_ms=percentiles(gaps))
 
 
+def verify_requests(traces, start, end, expected):
+    """A desktop enqueue marker alone cannot prove phone-side delivery."""
+    received = sorted((int(row[2]), row[1]) for row in traces
+                      if row[0] == "LABREQ" and start <= int(row[2]) < end)
+    if not expected or [lens for _, lens in received] != expected:
+        raise ValueError("unverified burst delivery")
+
+
 def analyze(prefix):
     def read(suffix):
         return Path(prefix+suffix).read_text(encoding="utf-8-sig").splitlines()
@@ -51,6 +59,9 @@ def analyze(prefix):
     if not rows or [line[1] for line in log if line[0] == "burst"] != ["1350"]:
         raise ValueError("missing burst or preview")
     traces = [line.split() for line in read("-trace.log") if line.strip()]
+    if len(rows) < 1801:
+        raise ValueError("incomplete preview")
+    verify_requests(traces, rows[1350][2], rows[1480][2], ["back", "front"] * 3)
     events = sorted((e for e in traces if e[0] in ("LABSTART", "LABLENS")
                      and rows[0][2]-500000 <= int(e[2]) <= rows[-1][2]), key=lambda e: int(e[2]))
     samples = [list(map(int, e[1:])) for e in traces if e[0] == "LABCLK"

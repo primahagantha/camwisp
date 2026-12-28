@@ -2781,11 +2781,11 @@ fn hand_gesture_guide_card_with_ui(
                 "Gesture commands paused while Finger pointer is on."
             } else if gestures_enabled {
                 if studio {
-                    "Hold for 0.5 s away from your face. Lower your hand between poses. Fist returns to wide view. Four extra poses need hand models."
+                    "Hold beside your face until the preview bar fills. Lower your hand between poses. Fist returns to wide view. Four extra poses need hand models."
                 } else if is_all_six {
-                    "With Face Tracking, hold two L shapes beside your face for 0.5s. Spread to zoom in, bring closer to zoom out. Lower both hands to finish."
+                    "With Face Tracking, hold two L shapes beside your face until the bar fills. Spread to zoom in, bring closer to zoom out. Lower both hands to finish."
                 } else {
-                    "Hold Palm (Lock), V-Sign (2.0x Zoom), or Shaka (Reset) for 0.5s"
+                    "Hold until the bar fills. Palm locks tracking, V toggles zoom and Shaka resets the view."
                 }
             } else {
                 "Off. Enable to trigger zoom or tracking lock with hand poses"
@@ -3142,7 +3142,7 @@ fn hand_gesture_guide_card_with_ui(
                                             .font(Fonts::mono())
                                             .text_size(px(Type::TWO_XS))
                                             .text_color(Text::MUTED)
-                                            .child("Hold 0.5s · Cooldown 1.5s"),
+                                            .child("Hold until the bar fills"),
                                     ),
                             ),
                     )
@@ -3187,7 +3187,7 @@ fn hand_gesture_guide_card_with_ui(
 
         container = container
             .child(prose(
-                "Hold any pose steady in frame for 0.5s until the stage progress bar fills (1.5s cooldown between triggers).",
+                "Gesture coach (experimental) previews the action while you hold. Lower your hand before the bar fills to cancel.",
             ))
             .child(
                 div()

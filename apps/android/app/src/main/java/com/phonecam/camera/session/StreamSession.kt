@@ -370,6 +370,11 @@ fun SessionState.overlayHintVisible(): Boolean = appliedScreenMode() == "black"
 val SessionState.hasLiveHealth: Boolean
     get() = isStreaming
 
+/** Whether the visible Status screen can attach a viewfinder on startup. */
+internal object ViewfinderHost {
+    @Volatile var visible = false
+}
+
 /**
  * Process-wide handoff for preview taps, published by the view model and
  * collected by the live [StreamSession], which forwards each tap to
@@ -569,6 +574,7 @@ class StreamSession(
      */
     private var cameraStartFailures = 0
     private val lensTicket = AtomicLong()
+    private val lensQueue = PendingLensSelection()
     private var lensWatchdog: Job? = null
 
     /**
@@ -1584,6 +1590,10 @@ class StreamSession(
             return
         }
 
+        // Do not close a sensor still being configured. Fold requests into the
+        // final selection for this handoff only, including a return to its target.
+        if (lensQueue.defer(lensTicket.get(), target.id)) return
+
         // Re-selecting the camera already in use must not restart the stream: a
         // tap on the selected icon would otherwise blink the picture on the PC.
         if (target.id == _state.value.selectedCameraId) {
@@ -1624,6 +1634,7 @@ class StreamSession(
         ) {
             // CameraController closes the old CameraDevice and awaits onClosed before
             // opening the new sensor. The input Surface stays owned by MediaCodec.
+            lensQueue.begin(ticket, target.id)
             lensWatchdog = scope.launch {
                 delay(2_000)
                 commandChannel.trySend(SessionCommand.Handoff(ticket, null))
@@ -1651,6 +1662,11 @@ class StreamSession(
         val active = encoder ?: return
         val applied = cmd.applied
         lensWatchdog?.cancel()
+        val next = lensQueue.finish(cmd.ticket)
+        if (next != null) {
+            selectCamera(next)
+            return
+        }
         if (applied == null || applied.fps != active.configuredFps ||
             applied.width != active.configuredWidth || applied.height != active.configuredHeight
         ) {
@@ -2165,6 +2181,7 @@ class StreamSession(
                     requestedResolution = "${encWidth}x${encHeight}",
                     requestedFps = encFps,
                     requestedBitrate = encBitrate,
+                    expectViewfinder = ViewfinderHost.visible && _state.value.previewEnabled && !retry && !force,
                     // Whatever the UI has on screen right now. A viewfinder that
                     // appears later is attached through `setPreviewSurface`, which
                     // rebuilds the session without reopening the camera.
@@ -2475,6 +2492,34 @@ class StreamSession(
 
         /** How long a finished outcome stays on screen before fading to Idle. */
         const val SEARCH_RESULT_MS = 4000L
+    }
+}
+
+/** Owned by the session command worker. Stop and reconnect invalidate the ticket. */
+internal class PendingLensSelection {
+    private var ticket: Long? = null
+    private var opening: String? = null
+    private var latest: String? = null
+
+    fun begin(generation: Long, lens: String) {
+        ticket = generation
+        opening = lens
+        latest = null
+    }
+
+    fun defer(generation: Long, lens: String): Boolean {
+        if (ticket != generation) return false
+        latest = lens.takeUnless { it == opening }
+        return true
+    }
+
+    fun finish(generation: Long): String? {
+        if (ticket != generation) return null
+        ticket = null
+        opening = null
+        val next = latest
+        latest = null
+        return next
     }
 }
 
