@@ -452,8 +452,7 @@ fn start_android(runtime: &std::sync::Arc<Runtime>) {
     if runtime.state.lock().settings.auto_connect_usb {
         runtime.refresh_usb();
     }
-    runtime.check_vcam();
-    runtime.refresh_audio_devices();
+    runtime.start_device_checks();
     runtime.broadcast_state();
 }
 fn start_effect_pump(

@@ -6162,12 +6162,39 @@ impl Runtime {
     /// Checked at startup rather than assumed, because an interrupted install, a
     /// moved DLL or a developer build beside an installed copy all leave a camera
     /// that is not registered while the UI would otherwise claim it is.
-    pub fn check_vcam(&self) {
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|p| p.to_path_buf()));
+    pub fn start_device_checks(self: &Arc<Self>) {
+        // Neither driver enumeration nor a registrar timeout may stall GPUI.
+        let audio = Arc::clone(self);
+        std::thread::spawn(move || audio.refresh_audio_devices());
+        self.start_vcam_probe(|| {
+            let exe = std::env::current_exe().ok();
+            crate::vcam::check_host_vcam(exe.as_deref().and_then(|p| p.parent()))
+        });
+    }
 
-        let report = crate::vcam::check_host_vcam(exe_dir.as_deref());
+    fn start_vcam_probe(
+        self: &Arc<Self>,
+        probe: impl FnOnce() -> crate::vcam::VcamStatusReport + Send + 'static,
+    ) -> std::thread::JoinHandle<()> {
+        let rt = Arc::clone(self);
+        let generation = self.vcam_op_gen.load(Ordering::SeqCst);
+        self.vcam_starting.store(true, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let report = probe();
+            {
+                // Serialize only publication. A user operation owns its own status.
+                let _guard = rt.vcam_op_lock.lock();
+                if generation != rt.vcam_op_gen.load(Ordering::SeqCst) {
+                    return;
+                }
+                rt.apply_vcam_report(report);
+                rt.vcam_starting.store(false, Ordering::Relaxed);
+            }
+            rt.broadcast_state();
+        })
+    }
+
+    fn apply_vcam_report(&self, report: crate::vcam::VcamStatusReport) {
         let backend_label = report.backend_label().map(str::to_string);
         *self.vcam_backend.lock() = backend_label.clone();
         {
@@ -7804,6 +7831,36 @@ mod tests {
         let image = rt.take_preview().unwrap();
         assert_eq!((image.width, image.height), (2, 4));
         assert!(rt.take_preview().is_none());
+    }
+
+    #[test]
+    fn slow_startup_probe_yields_to_newer_camera_operation() {
+        let rt = Runtime::new(&Default::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = rt.start_vcam_probe(move || {
+            rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            crate::vcam::parse_status_output(false, "")
+        });
+        assert!(rt.vcam_starting.load(Ordering::Relaxed));
+        {
+            let _guard = rt.vcam_op_lock.try_lock().unwrap();
+            rt.vcam_op_gen.fetch_add(1, Ordering::SeqCst);
+            rt.vcam_registered.store(true, Ordering::Relaxed);
+        }
+        tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(rt.vcam_registered.load(Ordering::Relaxed));
+        assert!(rt.vcam_starting.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn startup_probe_finishes_without_user_operation() {
+        let rt = Runtime::new(&Default::default());
+        rt.start_vcam_probe(|| crate::vcam::parse_status_output(false, ""))
+            .join()
+            .unwrap();
+        assert!(!rt.vcam_starting.load(Ordering::Relaxed));
+        assert!(!rt.vcam_registered.load(Ordering::Relaxed));
     }
 
     #[test]
