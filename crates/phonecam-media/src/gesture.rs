@@ -1346,6 +1346,8 @@ pub struct GestureDetector {
     observed_ms: u32,
     motion: PalmMotion,
     hold_origin: (f32, f32),
+    palm_span: (f32, f32),
+    palm_interrupted: bool,
     held_ms: u32,
     cooldown_remaining_ms: u32,
     dropout_grace_ms: u32,
@@ -1434,6 +1436,8 @@ impl GestureDetector {
             observed_ms: 0,
             motion: PalmMotion::default(),
             hold_origin: (0., 0.),
+            palm_span: (0., 0.),
+            palm_interrupted: false,
             held_ms: 0,
             cooldown_remaining_ms: 0,
             dropout_grace_ms: 0,
@@ -1457,6 +1461,12 @@ impl GestureDetector {
             self.mode = mode;
             self.reset();
         }
+    }
+
+    fn begin_hold_at(&mut self, x: f32, y: f32) {
+        self.hold_origin = (x, y);
+        self.palm_span = (x, x);
+        self.palm_interrupted = false;
     }
 
     // Swipes often pause close to the edge before crossing the image.
@@ -1971,24 +1981,40 @@ impl GestureDetector {
                     self.dropout_grace_ms = 0;
                     self.challenger_frames = 0;
                 } else if best_gesture != HandGesture::None && best_conf >= min_conf {
+                    self.palm_interrupted |= self.dropout_grace_ms != 0;
                     self.dropout_grace_ms = 0;
                     // Compare against the start of the hold so gradual swipes cannot accumulate dwell.
                     let edge_pose = self.mode == GestureMode::StudioSixteen
                         && matches!(best_gesture, HandGesture::OpenPalm | HandGesture::ThumbsUp)
                         && self.at_swipe_edge();
+                    // A dropout can reset the learned motion window without
+                    // cancelling dwell. Keep the span for this candidate until
+                    // the hold resets, including changes of direction.
+                    let crossed = if self.mode == GestureMode::StudioSixteen
+                        && self.current_candidate == HandGesture::OpenPalm
+                        && best_gesture == HandGesture::OpenPalm
+                    {
+                        let (lo, hi) = &mut self.palm_span;
+                        *lo = lo.min(best_cx);
+                        *hi = hi.max(best_cx);
+                        self.palm_interrupted && *hi - *lo > 0.05
+                    } else {
+                        false
+                    };
                     let dx = (best_cx - self.hold_origin.0).abs();
                     if self.current_candidate == best_gesture
-                        && ((edge_pose && dx > 0.04)
+                        && (crossed
+                            || (edge_pose && dx > 0.04)
                             || ((best_gesture == HandGesture::OpenPalm
                                 || (self.mode == GestureMode::StudioSixteen
                                     && best_gesture == HandGesture::ThumbsUp))
                                 && dx.hypot(best_cy - self.hold_origin.1) > 0.075))
                     {
                         self.held_ms = 0;
-                        self.hold_origin = (best_cx, best_cy);
+                        self.begin_hold_at(best_cx, best_cy);
                     }
                     if self.current_candidate == HandGesture::None {
-                        self.hold_origin = (best_cx, best_cy);
+                        self.begin_hold_at(best_cx, best_cy);
                         self.phase = GesturePhase::Candidate;
                         self.current_candidate = best_gesture;
                         self.held_ms = hold_dt_ms;
@@ -2010,7 +2036,7 @@ impl GestureDetector {
                         }
                         if self.challenger_frames >= CHALLENGER_SWITCH_FRAMES {
                             self.phase = GesturePhase::Candidate;
-                            self.hold_origin = (best_cx, best_cy);
+                            self.begin_hold_at(best_cx, best_cy);
                             self.current_candidate = best_gesture;
                             self.held_ms = hold_dt_ms;
                             self.challenger = HandGesture::None;
@@ -3605,6 +3631,39 @@ mod tests {
                 if tick == 8 {
                     assert!(d.hold_progress() < 1.);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn studio_swipe_with_a_missing_frame_cannot_complete_a_palm_hold() {
+        for sign in [-1., 1.] {
+            for reverse in [false, true] {
+                let mut d = GestureDetector::with_mode(GestureMode::StudioSixteen);
+                let mut step = |pose, x, dt| {
+                    d.advance_temporal_state(pose, 1., x, 0.5, false, 0.6, dt)
+                        .triggered
+                };
+                for _ in 0..16 {
+                    step(HandGesture::None, 0.5, 67);
+                }
+                for i in 0..9 {
+                    let dx = if reverse && i > 4 { 8 - i } else { i };
+                    let x = 0.5 + sign * dx as f32 * if reverse { 0.016 } else { 0.009 };
+                    let pose = if i == 3 {
+                        HandGesture::None
+                    } else {
+                        HandGesture::OpenPalm
+                    };
+                    assert!(!step(pose, x, 67));
+                }
+                assert!(!step(HandGesture::OpenPalm, 0.5, 350));
+                assert_eq!(
+                    (0..18)
+                        .filter(|_| step(HandGesture::OpenPalm, 0.5, 67))
+                        .count(),
+                    1
+                );
             }
         }
     }
