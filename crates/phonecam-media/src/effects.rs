@@ -3436,7 +3436,7 @@ impl AutoFramingTracker {
         let src_row_bytes = src_w * 4;
         let dst_row_bytes = dst_w * 4;
 
-        for dy in 0..dst_h {
+        composite_rows(&mut dst[..dst_bytes], dst_row_bytes, |dy, dst_row| {
             let fy = crop_y + (dy as f32 + 0.5) * inv_dst_h - 0.5;
             let fy_fp = ((fy * 256.0).round() as i64).clamp(0, max_y_fp);
             let y0 = (fy_fp >> 8) as usize;
@@ -3446,7 +3446,6 @@ impl AutoFramingTracker {
 
             let row0 = &src[y0 * src_row_bytes..(y0 + 1) * src_row_bytes];
             let row1 = &src[y1 * src_row_bytes..(y1 + 1) * src_row_bytes];
-            let dst_row = &mut dst[dy * dst_row_bytes..(dy + 1) * dst_row_bytes];
             let sx0s = &scratch.scale_x0[..dst_w];
             let sx1s = &scratch.scale_x1[..dst_w];
             let swxs = &scratch.scale_wx[..dst_w];
@@ -3485,7 +3484,7 @@ impl AutoFramingTracker {
                 dst_px[2] = ((r + 32_768) >> 16) as u8;
                 dst_px[3] = 0xFF;
             }
-        }
+        });
     }
 
     /// Crops and bilinear-rescales a BGRA source image into a destination buffer.
@@ -4612,7 +4611,10 @@ pub fn apply_studio_vignette(bgra: &mut [u8], width: u32, height: u32, strength:
     }
     let w = width as usize;
     let h = height as usize;
-    if w == 0 || h == 0 || bgra.len() < w * h * 4 {
+    let Some(bytes) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+        return;
+    };
+    if bytes == 0 || bgra.len() < bytes || !strength.is_finite() {
         return;
     }
     let cx = (w as f32 - 1.0) * 0.5;
@@ -4622,10 +4624,9 @@ pub fn apply_studio_vignette(bgra: &mut [u8], width: u32, height: u32, strength:
     // Max corner darkening ~32% at strength = 1.0 so center skin tones stay untouched.
     let drop = 0.32 * s;
 
-    for y in 0..h {
+    composite_rows(&mut bgra[..bytes], w * 4, |y, bgra| {
         let ny = (y as f32 - cy) * inv_ry;
         let ny2 = ny * ny;
-        let row_off = y * w * 4;
         for x in 0..w {
             let nx = (x as f32 - cx) * inv_rx;
             let r2 = (nx * nx + ny2) * 0.5; // 0 at center, ~1.0 at extreme corners
@@ -4635,12 +4636,12 @@ pub fn apply_studio_vignette(bgra: &mut [u8], width: u32, height: u32, strength:
             let t = ((r2 - 0.25) / 0.75).clamp(0.0, 1.0);
             let gain = (1.0 - drop * t * t).clamp(0.4, 1.0);
             let gain_q8 = (gain * 256.0).round() as u32;
-            let i = row_off + x * 4;
+            let i = x * 4;
             bgra[i] = ((bgra[i] as u32 * gain_q8) >> 8) as u8;
             bgra[i + 1] = ((bgra[i + 1] as u32 * gain_q8) >> 8) as u8;
             bgra[i + 2] = ((bgra[i + 2] as u32 * gain_q8) >> 8) as u8;
         }
-    }
+    });
 }
 
 /* ------------------------------------------------------------------ */

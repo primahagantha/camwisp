@@ -64,6 +64,7 @@ pub struct Driver {
 #[derive(Default)]
 pub struct Inputs {
     pub driver: Driver,
+    pub cadence: Option<(f32, f32)>,
     pub expanded: bool,
     pub names: Vec<String>,
     pub generation: u64,
@@ -76,6 +77,37 @@ pub struct Inputs {
     pub transform: Composition,
     pub previous_transform: Option<Composition>,
     pub feedback: Option<String>,
+}
+
+impl Inputs {
+    /// Keep undo meaningful when a user presses the already-selected preset.
+    pub fn apply_view(&mut self, next: Composition) -> bool {
+        if !next.valid() || next == self.transform {
+            return false;
+        }
+        self.previous_transform = Some(self.transform);
+        self.transform = next;
+        true
+    }
+}
+
+#[test]
+fn camera_view_undo_survives_repeat_and_invalid_changes() {
+    let mut inputs = Inputs::default();
+    let original = inputs.transform;
+    let mirrored = Composition {
+        preview: true,
+        ..original
+    };
+    assert!(inputs.apply_view(mirrored));
+    assert!(!inputs.apply_view(mirrored));
+    assert!(!inputs.apply_view(Composition {
+        rotation: 35,
+        ..original
+    }));
+    assert!(inputs.apply_view(inputs.previous_transform.unwrap()));
+    assert_eq!(inputs.transform, original);
+    assert_eq!(inputs.previous_transform, Some(mirrored));
 }
 
 pub fn mark(size: f32) -> impl IntoElement {
@@ -569,7 +601,12 @@ fn driver_panel(input: &Inputs, focus: &mut FocusContext<'_>) -> AnyElement {
                 .map_or("Auto", String::as_str)
         ))
         .child(format!("Negotiated · {}", driver.actual))
-        .child("Frame rate shown here is the driver setting. Delivered FPS may vary.")
+        .child(div().font(super::widgets::numeric_font(Fonts::MONO)).child(
+            input.cadence.map_or_else(|| "Measuring frame rate...".to_owned(), |(source,preview)| {
+                format!("Input {source:.1} / Preview {preview:.1} fps")
+            })
+        ))
+        .child("Last 2 seconds. Input counts camera samples. Preview counts frames sent to the window.")
         .children(
             driver
                 .warning

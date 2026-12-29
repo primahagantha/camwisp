@@ -369,6 +369,102 @@ pub fn output_size_for(
     // NV12 cannot represent an odd size.
     (width & !1, height & !1)
 }
+/// Box-filter each I420 plane independently. Fall back to full processing
+/// when halving would produce odd chroma geometry or lose an edge.
+#[cfg(windows)]
+fn half_preview<'a>(source: YuvPlanes<'_>, storage: &'a mut Vec<u8>) -> Option<YuvPlanes<'a>> {
+    fn reduce(src: &[u8], stride: usize, width: usize, dst: &mut [u8]) -> Option<()> {
+        let step = stride.checked_mul(2)?;
+        if stride < width * 2 {
+            return None;
+        }
+        for (y, row) in dst.chunks_exact_mut(width).enumerate() {
+            let start = y.checked_mul(step)?;
+            let top = src.get(start..)?.get(..width * 2)?;
+            let bottom = src.get(start.checked_add(stride)?..)?.get(..width * 2)?;
+            for ((out, a), b) in row
+                .iter_mut()
+                .zip(top.chunks_exact(2))
+                .zip(bottom.chunks_exact(2))
+            {
+                *out = ((u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1]) + 2)
+                    >> 2) as u8;
+            }
+        }
+        Some(())
+    }
+    let (w, h) = (source.width as usize, source.height as usize);
+    if w.max(h) <= 960 || w.max(h) > 4096 || w.min(h) < 4 || (w | h) & 3 != 0 {
+        return None;
+    }
+    let n = w * h / 4;
+    storage.resize(n + n / 2, 0);
+    let (y, uv) = storage.split_at_mut(n);
+    let (u, v) = uv.split_at_mut(n / 4);
+    reduce(source.y, source.y_stride, w / 2, y)?;
+    reduce(source.u, source.u_stride, w / 4, u)?;
+    reduce(source.v, source.v_stride, w / 4, v)?;
+    Some(YuvPlanes {
+        width: source.width / 2,
+        height: source.height / 2,
+        y,
+        u,
+        v,
+        y_stride: w / 2,
+        u_stride: w / 4,
+        v_stride: w / 4,
+    })
+}
+
+#[cfg(all(windows, test))]
+#[test]
+fn private_eco_preserves_chroma_and_never_publishes_a_reduced_frame() {
+    let mut luma = vec![10; 1284 * 720];
+    luma[1284] = 30;
+    let chroma_u = vec![40; 642 * 360];
+    let chroma_v = vec![210; 642 * 360];
+    let input = YuvPlanes {
+        width: 1280,
+        height: 720,
+        y: &luma,
+        u: &chroma_u,
+        v: &chroma_v,
+        y_stride: 1284,
+        u_stride: 642,
+        v_stride: 642,
+    };
+    let mut storage = Vec::new();
+    let f = half_preview(input, &mut storage).unwrap();
+    assert_eq!(
+        (f.width, f.height, f.y[0], f.u[0], f.v[0]),
+        (640, 360, 15, 40, 210)
+    );
+    assert!(half_preview(YuvPlanes { y: &[], ..input }, &mut storage).is_none());
+    assert!(half_preview(
+        YuvPlanes {
+            width: 1278,
+            ..input
+        },
+        &mut storage
+    )
+    .is_none());
+    let rt = Runtime::new(&phonecam_ui::views::Settings {
+        vcam_enabled: true,
+        preview_enabled: true,
+        ..Default::default()
+    });
+    let mut scratch = PublishScratch::default();
+    rt.publish_planes_inner(
+        half_preview(input, &mut storage).unwrap(),
+        1,
+        &mut scratch,
+        false,
+    );
+    assert!(rt.writer.lock().is_none() && scratch.commit.is_none());
+    let preview = rt.take_preview().unwrap();
+    assert_eq!((preview.width, preview.height), (640, 360));
+}
+
 /// Buffers reused across frames so the publish path allocates nothing.
 ///
 /// Owned by the video thread, because that is the only thread that touches them.
@@ -400,6 +496,8 @@ pub struct PublishScratch {
     pub last_gesture_event_id: u64,
     /// Generation counter matching `Runtime::auto_framing_reset_gen`.
     local_source: bool,
+    #[cfg(windows)]
+    local_eco_yuv: Vec<u8>,
     pub last_reset_gen: u64,
     /// Previous `auto_framing` toggle state so toggling off/on resets the tracker cleanly.
     pub was_auto_framing: bool,
@@ -667,6 +765,8 @@ impl Default for PublishScratch {
             last_vision_seq: 0,
             last_gesture_event_id: 0,
             local_source: false,
+            #[cfg(windows)]
+            local_eco_yuv: Vec::new(),
             last_reset_gen: 0,
             was_auto_framing: false,
             matte_unrotated: Vec::new(),
@@ -804,6 +904,7 @@ pub struct Runtime {
     pub active_usb_serial: Mutex<Option<String>>,
     /// Current digital zoom value stored as `f32::to_bits`.
     zoom_bits: AtomicU32,
+    switch_deadline_ms: AtomicI64,
     /// Atomic mirror of `settings.output_mirror` for lock-free per-frame reads.
     output_mirror: AtomicBool,
     // One snapshot per webcam frame. Bits 0/1 select preview/output, bits 2/3 the quarter turn.
@@ -1097,6 +1198,7 @@ impl Runtime {
             connects: Arc::new(AtomicU32::new(0)),
             active_usb_serial: Mutex::new(None),
             zoom_bits: AtomicU32::new(1.0f32.to_bits()),
+            switch_deadline_ms: AtomicI64::new(0),
             output_mirror: AtomicBool::new(settings.output_mirror),
             webcam_transform: AtomicU32::new(0),
             output_rotation: AtomicU32::new(settings.output_rotation % 360),
@@ -2953,6 +3055,20 @@ impl Runtime {
     pub fn publish_local(&self, planes: YuvPlanes<'_>, scratch: &mut PublishScratch) -> bool {
         scratch.local_source = true;
         scratch.commit = None;
+        // Reduce the private working set before expensive FX. The virtual writer
+        // must never observe this buffer, even if sharing starts mid-frame.
+        if self.preview_eco_mode.load(Ordering::Relaxed)
+            && self.portrait_blur.load(Ordering::Relaxed)
+            && !self.vcam_enabled.load(Ordering::Acquire)
+        {
+            let mut storage = std::mem::take(&mut scratch.local_eco_yuv);
+            if let Some(small) = half_preview(planes, &mut storage) {
+                self.publish_planes_inner(small, now_us() as u64, scratch, false);
+                scratch.local_eco_yuv = storage;
+                return false;
+            }
+            scratch.local_eco_yuv = storage;
+        }
         self.publish_planes(planes, now_us() as u64, scratch);
         matches!(scratch.commit, Some(Ok(())))
     }
@@ -3463,6 +3579,16 @@ impl Runtime {
     /// asynchronously on [`phonecam_media::AsyncVisionPipeline`] so the 60 FPS video
     /// thread never stalls.
     fn publish_planes(&self, planes: YuvPlanes<'_>, pts_us: u64, scratch: &mut PublishScratch) {
+        self.publish_planes_inner(planes, pts_us, scratch, true);
+    }
+
+    fn publish_planes_inner(
+        &self,
+        planes: YuvPlanes<'_>,
+        pts_us: u64,
+        scratch: &mut PublishScratch,
+        allow_output: bool,
+    ) {
         self.placeholder_published.store(false, Ordering::Relaxed);
 
         // Timestamped at the producer, so the interval is the real one.
@@ -3478,7 +3604,7 @@ impl Runtime {
                 .store(intervals.len(), Ordering::Relaxed);
         }
 
-        let vcam_enabled = self.vcam_enabled.load(Ordering::Relaxed);
+        let vcam_enabled = allow_output && self.vcam_enabled.load(Ordering::Acquire);
         let preview_needed = self.preview_enabled.load(Ordering::Relaxed)
             && self.window_visible.load(Ordering::Relaxed);
         let (preview_mirror, mirror, rotation) = if scratch.local_source {
@@ -4449,6 +4575,16 @@ impl Runtime {
         self.zoom_bits.store(1.0f32.to_bits(), Ordering::Relaxed);
         {
             let mut state = self.state.lock();
+            state.pending_camera_id = state
+                .core
+                .as_ref()
+                .and_then(|core| core.phone.as_ref())
+                .filter(|phone| phone.streaming && phone.physical_camera_id.is_some())
+                .and_then(|_| state.capabilities.as_ref())
+                .and_then(|caps| caps.cameras.iter().find(|camera| camera.id == id))
+                .map(|camera| camera.id.clone());
+            self.switch_deadline_ms
+                .store(now_ms().saturating_add(5000), Ordering::Relaxed);
             state.settings.camera = id.clone();
             let _ = crate::settings::save(&state.settings);
         }
@@ -4514,30 +4650,25 @@ impl Runtime {
     pub fn set_zoom(&self, zoom: f32) {
         let (mirror, rotation, min_zoom, max_zoom) = {
             let state = self.state.lock();
-            let active_camera = state
-                .core
-                .as_ref()
-                .and_then(|c| c.phone.as_ref())
-                .map(|p| p.camera.as_str())
-                .unwrap_or(state.settings.camera.as_str());
+            if state.pending_camera_id.is_some() {
+                return;
+            }
+            let phone = state.core.as_ref().and_then(|c| c.phone.as_ref());
             let cam_cap = state.capabilities.as_ref().and_then(|caps| {
-                caps.cameras
-                    .iter()
-                    .find(|c| c.id == active_camera || c.facing.as_str() == active_camera)
-                    .or_else(|| caps.cameras.first())
+                phonecam_protocol::CameraCapability::resolve(
+                    &caps.cameras,
+                    phone,
+                    &state.settings.camera,
+                )
             });
-            let min_z = cam_cap
-                .map(|c| if c.min_zoom > 0.0 { c.min_zoom } else { 1.0 })
-                .unwrap_or(0.5);
-            let max_z = cam_cap
-                .map(|c| {
-                    if c.max_zoom > min_z {
-                        c.max_zoom
-                    } else {
-                        (min_z + 1.0).max(8.0)
-                    }
-                })
-                .unwrap_or(10.0);
+            let (min_z, max_z) = match cam_cap {
+                Some(camera) => match camera.zoom_range() {
+                    Some(range) => range,
+                    None => return,
+                },
+                None if state.capabilities.is_none() => (0.5, 10.0),
+                None => return,
+            };
             (
                 state.settings.output_mirror,
                 state.settings.output_rotation % 360,
@@ -4548,9 +4679,8 @@ impl Runtime {
         let safe_zoom = if zoom.is_finite() { zoom } else { 1.0 };
         let clamped = safe_zoom.clamp(min_zoom, max_zoom);
         self.zoom_bits.store(clamped.to_bits(), Ordering::Relaxed);
-        if let Some(phone) = self.session.phone_state.lock().as_mut() {
-            phone.zoom = clamped;
-        }
+        // Keep the last phone report intact. The UI shows pending requests
+        // separately until Camera2 reports the applied ratio.
         self.send_to_phone(DesktopToPhone::SetImage {
             mirror,
             rotation,
@@ -6132,6 +6262,23 @@ impl Runtime {
             core.pairing = previous.pairing.clone();
         }
 
+        if let Some(target) = &state.pending_camera_id {
+            let confirmed = core
+                .phone
+                .as_ref()
+                .and_then(|p| p.physical_camera_id.as_ref())
+                == Some(target);
+            let expired = now_ms() >= self.switch_deadline_ms.load(Ordering::Relaxed);
+            if confirmed || expired || core.phone.is_none() {
+                state.pending_camera_id = None;
+                if !confirmed && expired && core.phone.is_some() {
+                    state.set_toast(
+                        "Camera switch not confirmed. Check the active lens and try again.",
+                        3500,
+                    );
+                }
+            }
+        }
         state.core = Some(core);
         state.vcam.backend = self.vcam_backend.lock().clone();
         state.local_ip = local_ipv4_addresses()
@@ -8535,6 +8682,57 @@ mod tests {
     }
 
     #[test]
+    fn requested_zoom_does_not_overwrite_phone_feedback() {
+        let runtime = Runtime::new(&Default::default());
+        *runtime.session.phone_state.lock() = Some(phonecam_protocol::PhoneState {
+            zoom: 1.0,
+            ..Default::default()
+        });
+        runtime.set_zoom(2.);
+        assert_eq!(
+            runtime.session.phone_state.lock().as_ref().unwrap().zoom,
+            1.
+        );
+        assert!(
+            matches!(runtime.outbox.lock().last(),Some(DesktopToPhone::SetImage{zoom,..}) if *zoom==2.)
+        );
+    }
+
+    #[test]
+    fn only_matching_lens_confirmation_or_timeout_clears_switch() {
+        let runtime = Runtime::new(&Default::default());
+        runtime.state.lock().pending_camera_id = Some("wide".into());
+        runtime
+            .switch_deadline_ms
+            .store(i64::MAX, Ordering::Relaxed);
+        *runtime.session.phone_state.lock() = Some(phonecam_protocol::PhoneState {
+            physical_camera_id: Some("other".into()),
+            streaming: true,
+            ..Default::default()
+        });
+        runtime.broadcast_state();
+        assert_eq!(
+            runtime.state.lock().pending_camera_id.as_deref(),
+            Some("wide")
+        );
+        runtime.set_zoom(0.5);
+        assert!(runtime.outbox.lock().is_empty());
+        runtime
+            .session
+            .phone_state
+            .lock()
+            .as_mut()
+            .unwrap()
+            .physical_camera_id = Some("wide".into());
+        runtime.broadcast_state();
+        assert!(runtime.state.lock().pending_camera_id.is_none());
+        runtime.state.lock().pending_camera_id = Some("other".into());
+        runtime.switch_deadline_ms.store(0, Ordering::Relaxed);
+        runtime.broadcast_state();
+        assert!(runtime.state.lock().pending_camera_id.is_none());
+    }
+
+    #[test]
     fn set_zoom_respects_ultrawide_min_zoom_from_capabilities() {
         let runtime = Runtime::new(&phonecam_ui::views::state::Settings::default());
 
@@ -8574,6 +8772,23 @@ mod tests {
             runtime.outbox.lock().last(),
             Some(DesktopToPhone::SetImage { zoom, .. }) if (*zoom - 0.6).abs() < 0.001
         ));
+        for (min, max) in [
+            (1., 1.),
+            (1., 0.6),
+            (0., 4.),
+            (f32::NAN, 4.),
+            (1., f32::INFINITY),
+        ] {
+            runtime.outbox.lock().clear();
+            {
+                let mut state = runtime.state.lock();
+                let cam = &mut state.capabilities.as_mut().unwrap().cameras[0];
+                cam.min_zoom = min;
+                cam.max_zoom = max;
+            }
+            runtime.set_zoom(2.);
+            assert!(runtime.outbox.lock().is_empty());
+        }
     }
 
     #[test]

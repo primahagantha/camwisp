@@ -3275,27 +3275,10 @@ pub fn capture_panel_with_ui(
         .filter(|_| !not_connected)
         .map(|c| c.cameras.as_slice())
         .unwrap_or_default();
-    let selected = state
-        .pending_camera_id
-        .clone()
-        .or_else(|| {
-            state
-                .core
-                .as_ref()
-                .and_then(|c| c.phone.as_ref())
-                .map(|p| p.camera.clone())
-                .filter(|c| !c.is_empty())
-        })
-        .unwrap_or_else(|| state.settings.camera.clone());
-
-    let selected_cam = cameras
-        .iter()
-        .find(|c| c.id == selected || c.facing.as_str() == selected)
-        .or_else(|| cameras.first());
-
-    let zoom_supported = selected_cam.map(|c| c.zoom).unwrap_or(false);
-    let torch_supported = selected_cam.map(|c| c.torch).unwrap_or(false);
     let phone = state.core.as_ref().and_then(|c| c.phone.as_ref());
+    let selected_cam =
+        phonecam_protocol::CameraCapability::resolve(cameras, phone, &state.settings.camera);
+    let torch_supported = selected_cam.is_some_and(|c| c.torch);
     let torch_on = phone.map(|p| p.torch).unwrap_or(false);
     let current_fps_opt = if state.settings.fps == 0 {
         None
@@ -3363,13 +3346,7 @@ pub fn capture_panel_with_ui(
         ],
     );
 
-    let resolved_id = cameras
-        .iter()
-        .find(|c| c.id == selected)
-        .or_else(|| cameras.iter().find(|c| c.facing.as_str() == selected))
-        .map(|c| c.id.as_str())
-        .unwrap_or(selected.as_str())
-        .to_string();
+    let resolved_id = selected_cam.map(|c| c.id.as_str()).unwrap_or_default();
 
     let res_options = resolution_presets(
         selected_cam
@@ -3598,7 +3575,7 @@ pub fn capture_panel_with_ui(
         vec![
             if cameras.is_empty(){div().text_color(Text::MUTED).child("Lens options appear when your phone reports its cameras.").into_any_element()}else{camera_tiles(
  cameras,
-                &resolved_id,
+                resolved_id,
                 state.pending_camera_id.as_deref(),
                 focus.as_deref_mut(),
             )},
@@ -3771,22 +3748,16 @@ pub fn capture_panel_with_ui(
 
     children.push(section("Link & smoothness", vec![responsiveness_well]));
 
-    let zoom_element = if zoom_supported {
-        let min_zoom = selected_cam
-            .map(|c| if c.min_zoom > 0.0 { c.min_zoom } else { 1.0 })
-            .unwrap_or(1.0);
-        let max_zoom = selected_cam
-            .map(|c| {
-                if c.max_zoom > min_zoom {
-                    c.max_zoom
-                } else {
-                    min_zoom + 1.0
-                }
-            })
-            .unwrap_or(8.0);
+    let zoom_element = if state.pending_camera_id.is_some() {
+        crate::views::widgets::unavailable_field(
+            "Zoom",
+            "Waiting for the phone to confirm the camera.",
+        )
+    } else if let Some((min_zoom, max_zoom)) = selected_cam.and_then(|c| c.zoom_range()) {
         let phone_zoom = phone.map(|p| p.zoom).filter(|z| *z > 0.0).unwrap_or(1.0);
         let live_zoom = ui
             .pending_zoom
+            .filter(|z| z.is_finite())
             .unwrap_or(phone_zoom)
             .clamp(min_zoom, max_zoom);
         let zoom_presets = zoom_presets_for(min_zoom, max_zoom);
@@ -3810,14 +3781,22 @@ pub fn capture_panel_with_ui(
                             ))
                             .text_size(px(Type::TITLE))
                             .text_color(Accent::hover())
-                            .child(format!("{live_zoom:.1}x")),
+                            .child(if ui.pending_zoom.is_some() {
+                                format!("Request {}", zoom_label(live_zoom))
+                            } else {
+                                zoom_label(live_zoom)
+                            }),
                     )
                     .child(
                         div()
                             .font(numeric_font(Fonts::SANS))
                             .text_size(px(Type::XS))
                             .text_color(Text::MUTED)
-                            .child(format!("{min_zoom:.1}x to {max_zoom:.1}x")),
+                            .child(format!(
+                                "{} to {}",
+                                zoom_label(min_zoom),
+                                zoom_label(max_zoom)
+                            )),
                     ),
             )
             .child(
@@ -3839,11 +3818,11 @@ pub fn capture_panel_with_ui(
                     .flex_wrap()
                     .gap(px(Space::XS))
                     .children(zoom_presets.into_iter().map(|z| {
-                        let active = (live_zoom - z).abs() < 0.05;
-                        let label = format!("{z:.1}x");
+                        let active = (live_zoom - z).abs() < 0.0001;
+                        let label = zoom_label(z);
                         let preset_zoom_cb = callbacks.on_set_zoom.clone();
                         pill_button_compact(
-                            format!("zoom-{z:.1}"),
+                            format!("zoom-{}", label.trim_end_matches('x')),
                             label,
                             active,
                             false,
@@ -3864,7 +3843,7 @@ pub fn capture_panel_with_ui(
             "Zoom",
             None,
             zoom_control,
-            Some("Optical or digital zoom within the selected lens's supported range.".into()),
+            Some("Camera zoom uses the phone's reported range. The phone chooses the lens or digital crop.".into()),
         )
     } else {
         crate::views::widgets::unavailable_field("Zoom", "This camera does not support zoom.")
@@ -4222,10 +4201,10 @@ pub fn disambiguate_camera_labels(cameras: &[phonecam_protocol::CameraCapability
         .map(|cam| match cam.facing {
             CameraFacing::Back => {
                 back_idx += 1;
-                if back_idx == 1 {
+                if let Some((min, _)) = cam.zoom_range().filter(|(min, _)| *min < 1.0) {
+                    format!("Back #{back_idx} (from {})", zoom_label(min))
+                } else if back_idx == 1 {
                     "Back Main".to_string()
-                } else if cam.min_zoom > 0.0 && cam.min_zoom < 0.9 {
-                    format!("Back Ultrawide (ID {})", cam.id)
                 } else {
                     format!("Back #{back_idx} (ID {})", cam.id)
                 }
@@ -4311,10 +4290,12 @@ fn camera_tiles(
             let id = camera.id.clone();
             let key_id = camera.id.clone();
             let focus_key = format!("camera-{}", camera.id);
-            let sub = if camera.zoom && camera.max_zoom > camera.min_zoom {
+            let sub = if let Some((min, max)) = camera.zoom_range() {
                 format!(
-                    "Lens {} · {:.1}x-{:.1}x",
-                    camera.id, camera.min_zoom, camera.max_zoom
+                    "Lens {} · {} to {}",
+                    camera.id,
+                    zoom_label(min),
+                    zoom_label(max)
                 )
             } else {
                 format!("Lens ID {}", camera.id)
@@ -5374,7 +5355,7 @@ pub fn studio_panel(
                     Toggle::new("Eco Preview (lighter GPU)", eco_preview)
                         .id("labs-preview-eco")
                         .focus_with(focus.as_deref_mut(), "labs-preview-eco")
-                        .detail(Some("Limits window preview to 960p at 30 fps; Virtual Camera stays full res"))
+                        .detail(Some("Limits window preview to at most 960 px on the long edge. Shared video stays full size"))
                         .on_change(|enabled, _window, _cx| {
                             push_effect(SideEffect::SetPreviewEcoMode(enabled))
                         })
@@ -7225,7 +7206,7 @@ fn preferences_panel_with_focus(
                 .disabled(!state.settings.preview_enabled)
                 .focus_with(focus.as_deref_mut(), "prefs-preview-eco")
                 .detail(Some(
-                    "Limits window preview to 960p at 30 fps; Virtual Camera stays full res",
+                    "Limits window preview to at most 960 px on the long edge. Shared video stays full size",
                 ))
                 .on_change(|enabled, _window, _cx| {
                     push_effect(SideEffect::SetPreviewEcoMode(enabled))
@@ -7616,31 +7597,23 @@ fn app_metadata_summary() -> String {
     format!("CamWisp v{} · {os} · Rust/GPUI", env!("CARGO_PKG_VERSION"))
 }
 
-fn zoom_presets_for(min_zoom: f32, max_zoom: f32) -> Vec<f32> {
-    let round1 = |v: f32| (v * 10.0).round() / 10.0;
-    let min_z = round1(min_zoom);
-    let max_z = round1(max_zoom.max(min_z));
-    let mut presets = Vec::new();
-    let mut push_unique = |val: f32| {
-        let v = round1(val.clamp(min_z, max_z));
-        if !presets
-            .iter()
-            .any(|existing: &f32| (*existing - v).abs() < 0.05)
-        {
-            presets.push(v);
-        }
-    };
+fn zoom_label(value: f32) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.1}x")
+    } else {
+        format!("{value}x")
+    }
+}
 
-    if min_z < 0.99 {
-        push_unique(min_z);
-    }
+fn zoom_presets_for(min_zoom: f32, max_zoom: f32) -> Vec<f32> {
+    // Preserve sensor limits exactly, including fractional endpoints such as 0.65.
+    let mut presets = vec![min_zoom];
     for candidate in [1.0_f32, 1.5, 2.0, 3.0, 5.0, 8.0, 10.0] {
-        if candidate >= min_z - 0.01 && candidate <= max_z + 0.01 {
-            push_unique(candidate);
+        if candidate > min_zoom && candidate < max_zoom {
+            presets.push(candidate);
         }
     }
-    push_unique(max_z);
-    presets.sort_by(|a, b| a.total_cmp(b));
+    presets.push(max_zoom);
     presets
 }
 
@@ -8062,6 +8035,13 @@ mod tests {
         assert_eq!(presets.first().copied(), Some(0.6));
         assert!(presets.contains(&1.0));
         assert_eq!(presets.last().copied(), Some(8.0));
+    }
+
+    #[test]
+    fn fractional_camera_limits_remain_distinct_and_in_bounds() {
+        assert_eq!(zoom_presets_for(0.65, 1.49), [0.65, 1.0, 1.49]);
+        assert_eq!(zoom_presets_for(1.0, 1.01), [1.0, 1.01]);
+        assert_eq!(zoom_label(0.65), "0.65x");
     }
 
     #[test]
@@ -8732,11 +8712,27 @@ mod tests {
             mk("1", phonecam_protocol::CameraFacing::Front, 1.0),
             mk("3", phonecam_protocol::CameraFacing::Front, 1.0),
         ];
+        let mut phone = phonecam_protocol::PhoneState {
+            physical_camera_id: Some("2".into()),
+            camera: "back".into(),
+            ..Default::default()
+        };
+        let resolve = |phone: &phonecam_protocol::PhoneState| {
+            phonecam_protocol::CameraCapability::resolve(&cams, Some(phone), "0")
+                .unwrap()
+                .id
+                .clone()
+        };
+        assert_eq!(resolve(&phone), "2");
+        phone.camera = "front".into();
+        assert_eq!(resolve(&phone), "1");
+        phone.physical_camera_id = None;
+        assert_eq!(resolve(&phone), "1");
         assert_eq!(
             disambiguate_camera_labels(&cams),
             vec![
                 "Back Main",
-                "Back Ultrawide (ID 2)",
+                "Back #2 (from 0.5x)",
                 "Front Main",
                 "Front #2 (ID 3)",
             ]

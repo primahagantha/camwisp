@@ -31,7 +31,60 @@ fn local_camera_watchdog_allows_startup_then_stops_stale_video() {
 
 use local_camera::FrameReady;
 
+/// Count capture callbacks and GPUI submissions independently. These are not
+/// sensor FPS, unique images or compositor presentation events.
+struct Cadence {
+    since: Instant,
+    initial: u64,
+    submitted: u64,
+}
+
+impl Cadence {
+    fn new(now: Instant, initial: u64) -> Self {
+        Self {
+            since: now,
+            initial,
+            submitted: 0,
+        }
+    }
+    fn sample(&mut self, now: Instant, received: u64, delivered: bool) -> Option<(f32, f32)> {
+        self.submitted += u64::from(delivered);
+        let elapsed = now.saturating_duration_since(self.since);
+        if elapsed < Duration::from_secs(2) {
+            return None;
+        }
+        let seconds = elapsed.as_secs_f32();
+        let rates = (
+            received.saturating_sub(self.initial) as f32 / seconds,
+            self.submitted as f32 / seconds,
+        );
+        *self = Self::new(now, received);
+        Some(rates)
+    }
+}
+
+#[test]
+fn webcam_cadence_counts_submissions_without_repeating_stalled_frames() {
+    let start = Instant::now();
+    let mut rate = Cadence::new(start, 7);
+    for n in 1..=59 {
+        assert!(rate
+            .sample(start + Duration::from_millis(n * 33), 7 + n, n % 2 == 0)
+            .is_none());
+    }
+    assert_eq!(
+        rate.sample(start + Duration::from_secs(2), 67, true),
+        Some((30., 15.))
+    );
+    assert_eq!(
+        rate.sample(start + Duration::from_secs(4), 67, false),
+        Some((0., 0.))
+    );
+}
+
 struct Session {
+    cadence: Cadence,
+    received: Arc<std::sync::atomic::AtomicU64>,
     ready: Arc<FrameReady>,
     device: Device,
     name: String,
@@ -96,7 +149,9 @@ impl Controller {
         let mailbox = Arc::new(local_camera::Mailbox::default());
         *mailbox.view.lock() = device.load_view();
         let ready = Arc::new(FrameReady::default());
+        let received = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let worker = {
+            let received = received.clone();
             let ready = ready.clone();
             let device = device.clone();
             let mailbox = mailbox.clone();
@@ -106,6 +161,7 @@ impl Controller {
             thread::spawn(move || {
                 let mut scratch = PublishScratch::default();
                 let result = local_camera::capture(&device, &stop, &mailbox, |planes, view| {
+                    received.fetch_add(1, Ordering::Relaxed);
                     runtime.orient_webcam(view.preview, view.output, view.rotation);
                     if !stop.load(Ordering::Acquire) {
                         published.store(
@@ -123,6 +179,8 @@ impl Controller {
             })
         };
         self.session = Some(Session {
+            cadence: Cadence::new(Instant::now(), 0),
+            received,
             ready,
             device,
             mailbox,
@@ -266,12 +324,29 @@ impl Controller {
                         }
                         _ => return true,
                     };
-                    *s.mailbox.view.lock() = next;
+                    let previous = std::mem::replace(&mut *s.mailbox.view.lock(), next);
+                    let feedback = if matches!(e, SideEffect::ResetWebcam) {
+                        Some("Framing reset to the original view")
+                    } else if previous.output != next.output
+                        && !s.runtime.vcam_enabled.load(Ordering::Acquire)
+                    {
+                        Some(if next.output {
+                            "Output mirror on. Preview unchanged."
+                        } else {
+                            "Output mirror off. Preview unchanged."
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(text) = feedback {
+                        rt.state.lock().set_toast(text, 2200);
+                        rt.bump_state_version();
+                    }
                     let _ = window.update(cx, |app, _, cx| {
                         if let Some(i) = &mut app.inputs {
-                            i.previous_transform = Some(i.transform);
-                            i.transform = next;
-                            cx.notify();
+                            if i.apply_view(next) {
+                                cx.notify();
+                            }
                         }
                     });
                 }
@@ -310,6 +385,8 @@ impl Controller {
             SideEffect::ResetAutoFraming if self.local => {
                 if let Some(s) = &self.session {
                     s.runtime.reset_auto_framing();
+                    rt.state.lock().set_toast("Tracking recentered", 2200);
+                    rt.bump_state_version();
                 }
             }
             SideEffect::StartGestureCalibration(g) if self.local => {
@@ -444,6 +521,7 @@ impl Controller {
                         i.selected = None;
                         i.preview_only = false;
                         i.stopping = false;
+                        i.cadence = None;
                         i.published = false;
                         if let Some(message) = failure {
                             i.message = Some(message.into());
@@ -460,6 +538,11 @@ impl Controller {
             if let Some(driver) = s.mailbox.take() {
                 let _ = window.update(cx, |app, _, cx| {
                     if let Some(i) = &mut app.inputs {
+                        if i.driver.actual != driver.actual {
+                            s.cadence =
+                                Cadence::new(Instant::now(), s.received.load(Ordering::Relaxed));
+                            i.cadence = None;
+                        }
                         i.driver = driver;
                         cx.notify();
                     }
@@ -474,7 +557,22 @@ impl Controller {
                     None
                 }
             });
-            if let Some(f) = frame.filter(|_| !s.stop.load(Ordering::Acquire)) {
+            let frame = frame.filter(|_| !s.stop.load(Ordering::Acquire));
+            if let Some(rates) = s.cadence.sample(
+                Instant::now(),
+                s.received.load(Ordering::Relaxed),
+                frame.is_some(),
+            ) {
+                let _ = window.update(cx, |app, _, cx| {
+                    if let Some(i) = &mut app.inputs {
+                        i.cadence = Some(rates);
+                        if i.expanded {
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+            if let Some(f) = frame {
                 s.last_frame = Instant::now();
                 let _ = window.update(cx, |app, w, cx| {
                     if let Some(buf) = app.set_preview_in(f.bgra, f.width, f.height, Some(w)) {

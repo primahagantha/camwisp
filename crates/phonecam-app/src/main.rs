@@ -619,16 +619,20 @@ fn apply_effect(
         }
         SideEffect::OpenPlatformToolsUrl => open_platform_tools_url(runtime),
         SideEffect::ForgetDevice(target_id) => runtime.forget_device(target_id.as_deref()),
-        SideEffect::SetTab(tab) => {
+        SideEffect::SetTab(_)
+        | SideEffect::ToggleFocusPreview
+        | SideEffect::ToggleAppearance
+        | SideEffect::ToggleAbout
+        | SideEffect::ToggleSidebar => {
             #[cfg(windows)]
-            if tab == Tab::Audio {
+            if matches!(effect, SideEffect::SetTab(Tab::Audio)) {
                 runtime.refresh_mic_inputs();
             }
-            view.update(cx, |app, cx| {
-                app.set_tab(tab);
-                cx.notify();
-            })
-            .ok();
+            let _ = window.update(cx, |app, w, cx| {
+                if app.apply_navigation(&effect, w) {
+                    cx.notify();
+                }
+            });
         }
         SideEffect::ChooseInput
         | SideEffect::RefreshInputs
@@ -640,18 +644,6 @@ fn apply_effect(
         | SideEffect::ResetWebcam
         | SideEffect::StopLocal
         | SideEffect::StartLocal(..) => {}
-        SideEffect::ToggleFocusPreview
-        | SideEffect::ToggleAppearance
-        | SideEffect::ToggleSidebar => {
-            let _ = window.update(cx, |app, w, cx| {
-                match effect {
-                    SideEffect::ToggleFocusPreview => app.fullscreen(w),
-                    SideEffect::ToggleAppearance => app.toggle_appearance(),
-                    _ => app.sidebar_hidden = !app.sidebar_hidden,
-                }
-                cx.notify();
-            });
-        }
         SideEffect::SaveAppearance(hue, font) => {
             let mut settings = runtime.state.lock().settings.clone();
             settings.interface_font = font;
@@ -1103,12 +1095,6 @@ fn apply_effect(
                 }
             }
             runtime.bump_state_version();
-        }
-        SideEffect::ToggleAbout => {
-            let _ = view.update(cx, |app, cx| {
-                app.show_updates = !app.show_updates;
-                cx.notify();
-            });
         }
         SideEffect::SetAutoUpdateCheck(enabled) => {
             let mut settings = runtime.state.lock().settings.clone();

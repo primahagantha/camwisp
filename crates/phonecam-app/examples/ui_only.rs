@@ -544,6 +544,102 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 );
             }
         }
+        // Follow real navigation transitions instead of only checking queued commands.
+        window
+            .update(cx, |v, _, cx| {
+                v.set_tab(Tab::Publish);
+                let i = v.inputs.as_mut().unwrap();
+                i.transform = Composition::default();
+                i.previous_transform = None;
+                i.expanded = false;
+                cx.notify();
+            })
+            .unwrap();
+        for (id, expected) in [
+            ("webcam-studio-tab", Some(E::SetTab(Tab::Studio))),
+            ("webcam-studio-tab", Some(E::SetTab(Tab::Publish))),
+            ("local-audio-tab", Some(E::SetTab(Tab::Audio))),
+            ("local-audio-tab", Some(E::SetTab(Tab::Publish))),
+            ("appearance", Some(E::ToggleAppearance)),
+            ("appearance-cancel", Some(E::ToggleAppearance)),
+            ("about", Some(E::ToggleAbout)),
+            ("updates-modal-close", None),
+            ("toggle-panel", Some(E::ToggleSidebar)),
+            ("toggle-panel", Some(E::ToggleSidebar)),
+            ("camera-options", None),
+            ("camera-options", None),
+            (
+                "webcam-mirror",
+                Some(E::LocalTransform(Composition {
+                    preview: true,
+                    ..Default::default()
+                })),
+            ),
+            (
+                "rotate-local",
+                Some(E::LocalTransform(Composition {
+                    preview: true,
+                    rotation: 90,
+                    ..Default::default()
+                })),
+            ),
+            ("webcam-reset", Some(E::ResetWebcam)),
+            ("fullscreen", Some(E::ToggleFocusPreview)),
+            ("exit-full", Some(E::ToggleFocusPreview)),
+        ] {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let (tab, hidden, expanded) = window
+                .update(cx, |v, w, _| {
+                    assert!(v.focus_control(id, w), "unreachable {id}");
+                    (v.tab, v.sidebar_hidden, v.inputs.as_ref().unwrap().expanded)
+                })
+                .unwrap();
+            handle
+                .update(cx, |_, w, cx| {
+                    w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx)
+                })
+                .unwrap();
+            let actual = phonecam_ui::drain_effects();
+            assert_eq!(actual.as_slice(), expected.as_slice(), "{id}");
+            window
+                .update(cx, |v, w, cx| {
+                    if let Some(action) = actual.first() {
+                        match action {
+                            E::LocalTransform(next) => {
+                                assert!(v.inputs.as_mut().unwrap().apply_view(*next))
+                            }
+                            E::ResetWebcam => assert!(v
+                                .inputs
+                                .as_mut()
+                                .unwrap()
+                                .apply_view(Composition::default())),
+                            _ => assert!(v.apply_navigation(action, w)),
+                        }
+                        cx.notify();
+                    }
+                    let input = v.inputs.as_ref().unwrap();
+                    match id {
+                        "webcam-studio-tab" | "local-audio-tab" => assert_ne!(v.tab, tab),
+                        "appearance" => assert!(v.appearance_open),
+                        "appearance-cancel" => assert!(!v.appearance_open),
+                        "about" => assert!(v.show_updates),
+                        "updates-modal-close" => assert!(!v.show_updates),
+                        "toggle-panel" => assert_ne!(v.sidebar_hidden, hidden),
+                        "camera-options" => assert_ne!(input.expanded, expanded),
+                        "webcam-mirror" => assert!(input.transform.preview),
+                        "rotate-local" => assert_eq!(input.transform.rotation, 90),
+                        "webcam-reset" => assert_eq!(input.transform, Composition::default()),
+                        "fullscreen" => assert!(v.focus_preview),
+                        "exit-full" => assert!(!v.focus_preview),
+                        _ => unreachable!(),
+                    }
+                    assert!(input.preview_only && !input.published);
+                })
+                .unwrap();
+            tested += 1;
+        }
         println!("Verified {tested} isolated webcam and Studio keyboard actions");
         cx.update(|cx| cx.quit()).unwrap();
     })

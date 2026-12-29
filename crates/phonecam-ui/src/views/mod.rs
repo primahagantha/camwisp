@@ -65,6 +65,7 @@ pub struct AppView {
     /// Optimistic local zoom target while `SetZoom` is in flight to the phone
     /// so the Zoom slider thumb never snaps back mid-drag.
     pub pending_zoom: Option<f32>,
+    zoom_request_time: Option<std::time::Instant>,
     /// Two-step Forget-device confirmation, owned here (not in `AppState`
     /// snapshots the host rebuilds each tick) so a core refresh cannot
     /// silently disarm the confirmation between the two clicks.
@@ -117,6 +118,7 @@ impl AppView {
             labs_expanded: false,
             gesture_ref_expanded: false,
             pending_zoom: None,
+            zoom_request_time: None,
             forget_confirm: state::ForgetConfirm::new(),
             auto_armed_first_run: false,
             pairing_network: 0,
@@ -174,6 +176,20 @@ impl AppView {
             }
         }
     }
+    /// Shared by the desktop effect pump and the isolated control test.
+    /// Only navigation may run here. Device, network and output actions stay in the app.
+    pub fn apply_navigation(&mut self, effect: &SideEffect, window: &mut Window) -> bool {
+        match effect {
+            SideEffect::SetTab(tab) => self.set_tab(*tab),
+            SideEffect::ToggleFocusPreview => self.fullscreen(window),
+            SideEffect::ToggleAppearance => self.toggle_appearance(),
+            SideEffect::ToggleSidebar => self.sidebar_hidden = !self.sidebar_hidden,
+            SideEffect::ToggleAbout => self.show_updates = !self.show_updates,
+            _ => return false,
+        }
+        true
+    }
+
     pub fn toggle_appearance(&mut self) {
         self.appearance_open = !self.appearance_open;
         if self.appearance_open {
@@ -316,7 +332,12 @@ impl AppView {
             push_effect(SideEffect::ArmPairing);
         }
         // Reconcile optimistic zoom target once phone catches up or disconnects.
-        if !state.has_device() || state.pending_camera_id.is_some() {
+        if !state.has_device()
+            || state.pending_camera_id.is_some()
+            || self
+                .zoom_request_time
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(3))
+        {
             self.pending_zoom = None;
         } else if let (Some(target), Some(live)) = (
             self.pending_zoom,
@@ -327,7 +348,7 @@ impl AppView {
                 .map(|p| p.zoom)
                 .filter(|z| *z > 0.0),
         ) {
-            if (live - target).abs() < 0.06 {
+            if (live - target).abs() < 0.001 {
                 self.pending_zoom = None;
             }
         }
@@ -768,6 +789,7 @@ impl Render for AppView {
                 push_effect(SideEffect::SetZoom(zoom));
                 view.update(app, |this, cx| {
                     this.pending_zoom = Some(zoom);
+                    this.zoom_request_time = Some(std::time::Instant::now());
                     cx.notify();
                 });
             })

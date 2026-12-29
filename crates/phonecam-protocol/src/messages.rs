@@ -381,6 +381,57 @@ pub struct CameraCapability {
     pub high_speed_sizes: Vec<String>,
 }
 
+impl CameraCapability {
+    /// Prefer the confirmed sensor when several cameras share a facing. A stale
+    /// rear ID during a front switch cannot override the new facing.
+    pub fn resolve<'a>(
+        cameras: &'a [Self],
+        phone: Option<&PhoneState>,
+        preferred: &str,
+    ) -> Option<&'a Self> {
+        let facing = phone
+            .map(|p| p.camera.as_str())
+            .filter(|f| !matches!(*f, "" | "unknown"));
+        let physical = phone.and_then(|p| p.physical_camera_id.as_deref());
+        let compatible = |c: &&Self| facing.is_none_or(|f| c.facing.as_str() == f || c.id == f);
+        cameras
+            .iter()
+            .filter(compatible)
+            .find(|c| Some(c.id.as_str()) == physical)
+            .or_else(|| cameras.iter().find(|c| Some(c.id.as_str()) == facing))
+            .or_else(|| {
+                cameras
+                    .iter()
+                    .filter(compatible)
+                    .find(|c| c.id == preferred)
+            })
+            .or_else(|| {
+                cameras
+                    .iter()
+                    .find(|c| c.facing.as_str() == facing.unwrap_or(preferred))
+            })
+            .or_else(|| {
+                if facing.is_none() {
+                    cameras.first()
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// Camera2 zoom ratio bounds. A ratio below one does not prove a physical lens switch.
+    pub fn zoom_range(&self) -> Option<(f32, f32)> {
+        (self.zoom
+            && self.min_zoom.is_finite()
+            && self.max_zoom.is_finite()
+            && self.min_zoom > 0.0
+            && self.min_zoom <= 1.0
+            && self.max_zoom >= 1.0
+            && self.min_zoom < self.max_zoom)
+            .then_some((self.min_zoom, self.max_zoom))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DeviceCapabilities {
     pub model: String,
