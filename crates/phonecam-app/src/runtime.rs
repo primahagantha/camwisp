@@ -8087,8 +8087,8 @@ mod tests {
         ] {
             cover_resize_rgba_to_bgra(&src, w, h, angle, &mut pixels);
             assert_eq!(pixels.len(), 24);
-            for (px, r) in pixels.chunks_exact(4).zip(expected) {
-                assert_eq!(px, [9, 2, r, 255]);
+            for (px, r) in pixels.as_chunks::<4>().0.iter().zip(expected) {
+                assert_eq!(*px, [9, 2, r, 255]);
             }
         }
     }
