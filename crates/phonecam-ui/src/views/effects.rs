@@ -2,7 +2,7 @@
 //!
 //! The panels are pure descriptions of state; they never hold the socket or the
 //! settings file. A click pushes an effect here, and the host drains the queue
-//! once per frame and performs the work. That keeps the drawing code testable and
+//! when signalled and performs the work. That keeps the drawing code testable and
 //! keeps the one place that talks to the core in one place.
 
 use std::cell::RefCell;
@@ -191,12 +191,34 @@ impl Tab {
 }
 
 thread_local! {
+    static PUMP: RefCell<Option<std::task::Waker>> = const { RefCell::new(None) };
     static QUEUE: RefCell<Vec<SideEffect>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Records an effect for the host to perform.
 pub fn push_effect(effect: SideEffect) {
     QUEUE.with(|queue| queue.borrow_mut().push(effect));
+    let wake = PUMP.with(|slot| slot.borrow_mut().take());
+    if let Some(wake) = wake {
+        wake.wake();
+    }
+}
+
+/// The UI thread owns one consumer. Wake on the first queued command while
+/// preserving the periodic tick used by local capture and device discovery.
+pub async fn wait_for_effect_or_tick(tick: impl std::future::Future) {
+    use std::task::Poll;
+    let mut tick = std::pin::pin!(tick);
+    std::future::poll_fn(|cx| {
+        if QUEUE.with(|queue| !queue.borrow().is_empty()) || tick.as_mut().poll(cx).is_ready() {
+            PUMP.with(|slot| slot.borrow_mut().take());
+            Poll::Ready(())
+        } else {
+            PUMP.with(|slot| *slot.borrow_mut() = Some(cx.waker().clone()));
+            Poll::Pending
+        }
+    })
+    .await;
 }
 
 /// Takes everything queued since the last drain.
@@ -212,6 +234,43 @@ pub fn with_queue<R>(f: impl FnOnce(&mut Vec<SideEffect>) -> R) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_commands_wake_the_pump_without_waiting_for_a_timer() {
+        use std::{
+            future::Future,
+            sync::{
+                atomic::{AtomicUsize, Ordering},
+                Arc,
+            },
+            task::{Context, Wake, Waker},
+        };
+        #[derive(Default)]
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        drain_effects();
+        let count = Arc::new(Counter::default());
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut wait = std::pin::pin!(wait_for_effect_or_tick(std::future::pending::<()>()));
+        assert!(wait.as_mut().poll(&mut cx).is_pending());
+        push_effect(SideEffect::SetCamera("front".into()));
+        push_effect(SideEffect::SetMirror(true));
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert!(wait.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(drain_effects().len(), 2);
+        let mut tick = std::pin::pin!(wait_for_effect_or_tick(std::future::ready(())));
+        assert!(tick.as_mut().poll(&mut cx).is_ready());
+        push_effect(SideEffect::StartStream);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        let mut queued = std::pin::pin!(wait_for_effect_or_tick(std::future::pending::<()>()));
+        assert!(queued.as_mut().poll(&mut cx).is_ready());
+        drain_effects();
+    }
 
     #[test]
     fn effects_accumulate_then_drain() {
