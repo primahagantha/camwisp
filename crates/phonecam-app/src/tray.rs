@@ -1107,19 +1107,20 @@ mod imp {
             }
         }
 
-        pub fn notify_battery(&self, message: &str) {
+        pub fn notify_status(&self, message: &str, warning: bool) {
             use windows::Win32::UI::Shell::{
-                NIF_INFO, NIF_REALTIME, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING,
+                NIF_INFO, NIF_REALTIME, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING,
             };
             let mut data = NOTIFYICONDATAW {
                 cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
                 hWnd: self.hwnd,
                 uID: TRAY_ID,
                 uFlags: NIF_INFO | NIF_REALTIME,
-                dwInfoFlags: NIIF_WARNING | NIIF_RESPECT_QUIET_TIME,
+                dwInfoFlags: (if warning { NIIF_WARNING } else { NIIF_INFO })
+                    | NIIF_RESPECT_QUIET_TIME,
                 ..Default::default()
             };
-            // Only fixed application text and a validated percentage reach the OS.
+            // Only fixed status text and validated battery percentages reach the OS.
             for (slot, unit) in data.szInfoTitle.iter_mut().zip("CamWisp".encode_utf16()) {
                 *slot = unit;
             }
@@ -1195,7 +1196,7 @@ mod imp {
             None
         }
         pub fn set_tooltip(&self, _tooltip: &str) {}
-        pub fn notify_battery(&self, _message: &str) {}
+        pub fn notify_status(&self, _message: &str, _warning: bool) {}
         pub fn drain(&self) -> Vec<TrayCommand> {
             Vec::new()
         }

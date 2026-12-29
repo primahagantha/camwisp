@@ -339,6 +339,78 @@ async fn wait_for_ui_wake(
     }
 }
 
+#[derive(Default)]
+struct ConnectionAlerts {
+    connected: bool,
+    recovering: bool,
+}
+
+impl ConnectionAlerts {
+    fn change(
+        &mut self,
+        phase: phonecam_protocol::StreamPhase,
+        paired: bool,
+    ) -> Option<(&'static str, bool)> {
+        use phonecam_protocol::StreamPhase::*;
+        match phase {
+            Connected | Streaming if paired => {
+                if self.connected {
+                    return None;
+                }
+                self.connected = true;
+                let restored = std::mem::take(&mut self.recovering);
+                Some((
+                    if restored {
+                        "Phone reconnected"
+                    } else {
+                        "Phone connected"
+                    },
+                    false,
+                ))
+            }
+            Reconnecting if self.connected => {
+                self.connected = false;
+                self.recovering = true;
+                Some(("Phone connection lost. Reconnecting…", true))
+            }
+            Idle | Error => {
+                let was_connected = self.connected || self.recovering;
+                *self = Self::default();
+                was_connected.then_some(("Phone disconnected", phase == Error))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn connection_alerts_ignore_setup_and_stream_toggles() {
+    use phonecam_protocol::StreamPhase::*;
+    let mut alerts = ConnectionAlerts::default();
+    for phase in [Idle, Connecting, Error, Connected] {
+        assert_eq!(alerts.change(phase, false), None);
+    }
+    assert_eq!(
+        alerts.change(Connected, true),
+        Some(("Phone connected", false))
+    );
+    for phase in [Connected, Streaming, Connected] {
+        assert_eq!(alerts.change(phase, true), None);
+    }
+    assert!(alerts.change(Reconnecting, false).unwrap().1);
+    assert_eq!(alerts.change(Reconnecting, false), None);
+    assert_eq!(alerts.change(Connecting, false), None);
+    assert_eq!(
+        alerts.change(Streaming, true),
+        Some(("Phone reconnected", false))
+    );
+    assert_eq!(
+        alerts.change(Idle, false),
+        Some(("Phone disconnected", false))
+    );
+    assert_eq!(alerts.change(Idle, false), None);
+}
+
 /// The pump updates the visible preview and app state when
 /// the runtime signals a change, instead of polling on a fixed timer.
 fn start_ui_pump(
@@ -352,6 +424,7 @@ fn start_ui_pump(
     let watching = spawn_ui_wake_watcher(runtime.clone(), wake.clone());
     cx.spawn(async move |cx| {
         let mut last_state_version = 0u64;
+        let mut connection = ConnectionAlerts::default();
         let (mut last_title, mut last_tooltip) = {
             let state = runtime.state.lock();
             (title_for(&state), tray::tooltip(&state))
@@ -399,14 +472,27 @@ fn start_ui_pump(
             }
 
             let snapshot = if state_changed {
-                let (snapshot, alert) = {
+                let (snapshot, alert, link) = {
                     let mut state = runtime.state.lock();
                     let alert = state.battery_alerts.take_notification(now_ms());
-                    (state.clone(), alert)
+                    let link = state
+                        .core
+                        .as_ref()
+                        .and_then(|c| connection.change(c.phase, c.device.is_some()));
+                    if let Some((message, _)) = link {
+                        if state.toast.is_none() {
+                            state.set_toast(message, 3200);
+                        }
+                    }
+                    (state.clone(), alert, link)
                 };
                 if let Some(message) = alert {
                     if let Some(tray) = runtime.tray.lock().as_ref() {
-                        tray.notify_battery(&message);
+                        tray.notify_status(&message, true);
+                    }
+                } else if let Some((message, warning)) = link {
+                    if let Some(tray) = runtime.tray.lock().as_ref() {
+                        tray.notify_status(message, warning);
                     }
                 }
                 Some(snapshot)
@@ -505,7 +591,7 @@ fn start_effect_pump(
         phonecam_ui::views::effects::wait_for_effect_or_tick(tick).await;
 
         #[cfg(windows)]
-        sources.tick(&window, cx);
+        sources.tick(&window, cx, &runtime);
         let effects = phonecam_ui::drain_effects();
         if effects.is_empty() {
             continue;

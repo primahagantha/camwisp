@@ -6258,7 +6258,7 @@ impl Runtime {
         let thermal = self.session.thermal();
         let _ = thermal;
 
-        let previous = state.core.take();
+        let previous = &state.core;
         let mut core = CoreState {
             transport,
             phase,
@@ -6295,7 +6295,7 @@ impl Runtime {
 
         // The pairing block is owned by `arm_pairing`/`disarm_pairing`, so keep
         // whatever they set rather than clobbering it every tick.
-        if let Some(previous) = &previous {
+        if let Some(previous) = previous {
             core.pairing = previous.pairing.clone();
         }
 
@@ -7917,6 +7917,32 @@ mod tests {
         assert!(report.contains("ADB / USB:"));
         assert!(report.contains("Bytes received: 4096 | Handshakes: 3"));
         assert!(report.contains("Logs (last"));
+    }
+
+    #[test]
+    fn repeated_phone_snapshots_do_not_rearm_battery_notifications() {
+        let runtime = Runtime::new(&Default::default());
+        *runtime.session.device_id.lock() = "fixture".into();
+        *runtime.session.phone_state.lock() = Some(phonecam_protocol::PhoneState {
+            battery: 15,
+            charging: false,
+            ..Default::default()
+        });
+        for expected in [true, false, false] {
+            runtime.broadcast_state();
+            assert_eq!(
+                runtime
+                    .state
+                    .lock()
+                    .battery_alerts
+                    .take_notification(0)
+                    .is_some(),
+                expected
+            );
+        }
+        runtime.session.device_id.lock().clear();
+        runtime.broadcast_state();
+        assert!(runtime.state.lock().battery_alerts.message().is_none());
     }
 
     #[test]

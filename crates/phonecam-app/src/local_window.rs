@@ -82,7 +82,41 @@ fn webcam_cadence_counts_submissions_without_repeating_stalled_frames() {
     );
 }
 
+fn webcam_alert(rt: &Runtime, message: &'static str, warning: bool) {
+    rt.state.lock().set_toast(message, 4000);
+    rt.bump_state_version();
+    if let Some(tray) = rt.tray.lock().as_ref() {
+        tray.notify_status(message, warning);
+    }
+}
+
+fn camera_end_status(user_stop: bool, first_frame: bool) -> (&'static str, bool) {
+    match (user_stop, first_frame) {
+        (true, _) => ("Webcam stopped", false),
+        (false, true) => ("Webcam disconnected. Check the source and try again.", true),
+        (false, false) => (
+            "Webcam unavailable. Check the source and permissions.",
+            true,
+        ),
+    }
+}
+
+#[test]
+fn webcam_stop_is_not_a_capture_failure() {
+    for started in [false, true] {
+        assert!(!camera_end_status(true, started).1);
+    }
+    assert!(camera_end_status(false, true).1);
+    assert!(camera_end_status(false, false).1);
+    assert_ne!(
+        camera_end_status(false, true),
+        camera_end_status(false, false)
+    );
+}
+
 struct Session {
+    first_frame: bool,
+    user_stop: bool,
     cadence: Cadence,
     received: Arc<std::sync::atomic::AtomicU64>,
     ready: Arc<FrameReady>,
@@ -179,6 +213,8 @@ impl Controller {
             })
         };
         self.session = Some(Session {
+            first_frame: false,
+            user_stop: false,
             cadence: Cadence::new(Instant::now(), 0),
             received,
             ready,
@@ -378,7 +414,8 @@ impl Controller {
                 }
             }
             SideEffect::StopLocal => {
-                if let Some(s) = &self.session {
+                if let Some(s) = &mut self.session {
+                    s.user_stop = true;
                     s.stop();
                 }
             }
@@ -458,7 +495,7 @@ impl Controller {
     pub async fn wait_or_frame(&self, tick: impl std::future::Future) {
         FrameReady::wait_or_tick(self.session.as_ref().map(|s| s.ready.as_ref()), tick).await
     }
-    pub fn tick(&mut self, window: &WindowHandle<AppView>, cx: &mut AsyncApp) {
+    pub fn tick(&mut self, window: &WindowHandle<AppView>, cx: &mut AsyncApp, rt: &Runtime) {
         if self.scan.as_ref().is_some_and(|t| t.is_finished()) {
             if let Some(t) = self.scan.take() {
                 let result = t.join().ok().and_then(Result::ok);
@@ -503,8 +540,11 @@ impl Controller {
         {
             if let Some(s) = self.session.take() {
                 s.stop();
+                let (message, warning) = camera_end_status(s.user_stop, s.first_frame);
+                webcam_alert(rt, message, warning);
                 let failure = match s.worker.join() {
-                    Ok(Ok(())) => None,
+                    _ if s.user_stop => None,
+                    Ok(Ok(())) => Some(message),
                     Ok(Err(e)) if e.downcast_ref::<windows::core::Error>().is_some_and(|e| e.code() == windows::Win32::Foundation::E_ACCESSDENIED) => {
                         Some("Windows denied camera access (0x80070005). Check Camera privacy for desktop apps and close other apps using this source, then try again.")
                     }
@@ -573,6 +613,18 @@ impl Controller {
                 });
             }
             if let Some(f) = frame {
+                if !s.first_frame {
+                    s.first_frame = true;
+                    webcam_alert(
+                        rt,
+                        if s.runtime.vcam_enabled.load(Ordering::Acquire) {
+                            "Webcam connected"
+                        } else {
+                            "Webcam connected. Preview only."
+                        },
+                        false,
+                    );
+                }
                 s.last_frame = Instant::now();
                 let _ = window.update(cx, |app, w, cx| {
                     if let Some(buf) = app.set_preview_in(f.bgra, f.width, f.height, Some(w)) {

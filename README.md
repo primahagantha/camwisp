@@ -23,6 +23,8 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 On Windows, open **Webcam list** and select **Start preview** to check your framing privately. Choose **Turn output on** before selecting **CamWisp Camera** in a call. The two mirror controls let you keep text readable for viewers. Use **F11** to enter full screen and **Esc** to leave. See [Webcam controls and troubleshooting](docs/windows-camera.md).
 
+CamWisp shows connection changes for phones and webcams. A webcam counts as connected once its first frame arrives.
+
 When using an Android phone as the source, the desktop preview warns you at **20%, 15%, 10% and 5%** battery. Windows also shows a tray notification when system settings allow it. Alerts pause while the phone reports charging and stay out of the shared video.
 
 ### 1.8.1 · Camera stability
