@@ -479,6 +479,23 @@ fn private_eco_preserves_chroma_and_never_publishes_a_reduced_frame() {
     assert!(rt.writer.lock().is_none() && scratch.commit.is_none());
     let preview = rt.take_preview().unwrap();
     assert_eq!((preview.width, preview.height), (640, 360));
+
+    let phone = Runtime::new(&phonecam_ui::views::Settings {
+        vcam_enabled: false,
+        preview_enabled: true,
+        preview_eco_mode: true,
+        portrait_blur: true,
+        ..Default::default()
+    });
+    let mut private = PublishScratch::default();
+    phone.publish_planes(input, 1, &mut private);
+    let preview = phone.take_preview().unwrap();
+    assert_eq!((preview.width, preview.height), (640, 360));
+    assert!(phone.writer.lock().is_none() && private.commit.is_none());
+    phone.preview_eco_mode.store(false, Ordering::Relaxed);
+    phone.publish_planes(input, 41_000, &mut private);
+    let full = phone.take_preview().unwrap();
+    assert_eq!((full.width, full.height), (1280, 720));
 }
 
 /// Buffers reused across frames so the publish path allocates nothing.
@@ -499,6 +516,7 @@ pub struct PublishScratch {
     pub last_fx_us: i64,
     vignette: Option<phonecam_media::effects::StudioVignette>,
     last_scratch_use_us: Option<i64>,
+    last_background_us: Option<i64>,
     /// A recycled BGRA buffer, swapped with the mailbox's previous one.
     pub spare: Vec<u8>,
     /// The last size published, so the state lock is not taken per frame.
@@ -515,7 +533,7 @@ pub struct PublishScratch {
     /// Generation counter matching `Runtime::auto_framing_reset_gen`.
     local_source: bool,
     #[cfg(windows)]
-    local_eco_yuv: Vec<u8>,
+    private_eco_yuv: Vec<u8>,
     pub last_reset_gen: u64,
     /// Previous `auto_framing` toggle state so toggling off/on resets the tracker cleanly.
     pub was_auto_framing: bool,
@@ -551,6 +569,29 @@ pub struct PublishScratch {
 impl PublishScratch {
     // Keep short toggles warm. Never discard the active preview ring, source,
     // user settings or tracking state when evicting temporary image storage.
+    fn manage_background_buffers(&mut self, now: i64, active: bool) {
+        if active {
+            self.last_background_us = Some(now);
+            return;
+        }
+        if !self
+            .last_background_us
+            .is_some_and(|last| now.saturating_sub(last) >= 3_000_000)
+        {
+            return;
+        }
+        self.last_background_us = None;
+        self.effects_scratch.release_background();
+        self.matte_unrotated = Vec::new();
+        self.cached_bg_bgra = Vec::new();
+        self.cached_bg_transform = (0, 0, 0);
+        self.cached_bg_gen = 0;
+        #[cfg(windows)]
+        {
+            self.private_eco_yuv = Vec::new();
+        }
+    }
+
     fn manage_studio_buffers(&mut self, now: i64, active: bool) {
         if active {
             self.last_scratch_use_us = Some(now);
@@ -569,14 +610,6 @@ impl PublishScratch {
         self.last_scratch_use_us = None;
         self.auto_framing_scratch = Vec::new();
         self.effects_scratch = phonecam_media::EffectsScratch::new();
-        self.matte_unrotated = Vec::new();
-        self.cached_bg_bgra = Vec::new();
-        self.cached_bg_transform = (0, 0, 0);
-        self.cached_bg_gen = 0;
-        #[cfg(windows)]
-        {
-            self.local_eco_yuv = Vec::new();
-        }
     }
 
     fn eco_due(&mut self, pts: u64, reset: bool) -> bool {
@@ -784,6 +817,7 @@ impl Default for PublishScratch {
             last_fx_us: 0,
             vignette: None,
             last_scratch_use_us: None,
+            last_background_us: None,
             spare: Vec::new(),
             last_size: None,
             tracker: phonecam_media::AutoFramingTracker::new(1.25, 0.12),
@@ -794,7 +828,7 @@ impl Default for PublishScratch {
             last_gesture_event_id: 0,
             local_source: false,
             #[cfg(windows)]
-            local_eco_yuv: Vec::new(),
+            private_eco_yuv: Vec::new(),
             last_reset_gen: 0,
             was_auto_framing: false,
             matte_unrotated: Vec::new(),
@@ -1318,6 +1352,9 @@ impl Runtime {
     /// Updates `window_visible` so preview BGRA conversion & mailbox publishing
     /// are skipped while the desktop window is minimized or hidden in the tray.
     pub fn set_window_visible(&self, visible: bool) {
+        if self.window_visible.load(Ordering::Relaxed) == visible {
+            return;
+        }
         let prev = self.window_visible.swap(visible, Ordering::Relaxed);
         if prev != visible {
             if !visible {
@@ -3140,20 +3177,6 @@ impl Runtime {
     pub fn publish_local(&self, planes: YuvPlanes<'_>, scratch: &mut PublishScratch) -> bool {
         scratch.local_source = true;
         scratch.commit = None;
-        // Reduce the private working set before expensive FX. The virtual writer
-        // must never observe this buffer, even if sharing starts mid-frame.
-        if self.preview_eco_mode.load(Ordering::Relaxed)
-            && self.portrait_blur.load(Ordering::Relaxed)
-            && !self.vcam_enabled.load(Ordering::Acquire)
-        {
-            let mut storage = std::mem::take(&mut scratch.local_eco_yuv);
-            if let Some(small) = half_preview(planes, &mut storage) {
-                self.publish_planes_inner(small, now_us() as u64, scratch, false);
-                scratch.local_eco_yuv = storage;
-                return false;
-            }
-            scratch.local_eco_yuv = storage;
-        }
         self.publish_planes(planes, now_us() as u64, scratch);
         matches!(scratch.commit, Some(Ok(())))
     }
@@ -3664,6 +3687,23 @@ impl Runtime {
     /// asynchronously on [`phonecam_media::AsyncVisionPipeline`] so the 60 FPS video
     /// thread never stalls.
     fn publish_planes(&self, planes: YuvPlanes<'_>, pts_us: u64, scratch: &mut PublishScratch) {
+        #[cfg(windows)]
+        // Reduce the private working set before expensive FX. The virtual writer
+        // must never observe this buffer, even if sharing starts mid-frame.
+        if self.preview_eco_mode.load(Ordering::Relaxed)
+            && self.portrait_blur.load(Ordering::Relaxed)
+            && self.preview_enabled.load(Ordering::Relaxed)
+            && self.window_visible.load(Ordering::Relaxed)
+            && !self.vcam_enabled.load(Ordering::Acquire)
+        {
+            let mut storage = std::mem::take(&mut scratch.private_eco_yuv);
+            if let Some(small) = half_preview(planes, &mut storage) {
+                self.publish_planes_inner(small, pts_us, scratch, false);
+                scratch.private_eco_yuv = storage;
+                return;
+            }
+            scratch.private_eco_yuv = storage;
+        }
         self.publish_planes_inner(planes, pts_us, scratch, true);
     }
 
@@ -3751,6 +3791,7 @@ impl Runtime {
             || ar_active
             || calibrating;
 
+        scratch.manage_background_buffers(now, portrait_blur && (vcam_enabled || preview_needed));
         scratch.manage_studio_buffers(now, portrait_blur || auto_framing || hand_gestures);
 
         // Auto-clear expired gesture HUD chips (~2.5s) even while streaming continuously.
@@ -7897,6 +7938,18 @@ mod tests {
     }
 
     #[test]
+    fn stopping_background_reclaims_its_cache_while_framing_stays_live() {
+        let mut s = PublishScratch::default();
+        s.auto_framing_scratch.resize(64, 1);
+        s.cached_bg_bgra.resize(512, 1);
+        s.manage_background_buffers(1, true);
+        s.manage_studio_buffers(3_000_001, true);
+        s.manage_background_buffers(3_000_001, false);
+        assert_eq!(s.cached_bg_bgra.capacity(), 0);
+        assert_eq!(s.auto_framing_scratch.len(), 64);
+    }
+
+    #[test]
     fn idle_studio_reclaims_only_temporary_storage_and_rearms() {
         let mut s = PublishScratch::default();
         s.bgra.resize(64, 1);
@@ -7906,11 +7959,16 @@ mod tests {
             s.cached_bg_bgra.resize(256, 1);
             s.cached_bg_transform = (8, 8, 90);
             s.cached_bg_gen = 7;
+            s.manage_background_buffers(start, true);
             s.manage_studio_buffers(start, true);
+            s.manage_background_buffers(start + 2_000_000, false);
             s.manage_studio_buffers(start + 2_000_000, false);
+            s.manage_background_buffers(start + 2_000_001, true);
             s.manage_studio_buffers(start + 2_000_001, true);
+            s.manage_background_buffers(start + 5_000_000, false);
             s.manage_studio_buffers(start + 5_000_000, false);
             assert_eq!(s.cached_bg_bgra.len(), 256);
+            s.manage_background_buffers(start + 5_000_001, false);
             s.manage_studio_buffers(start + 5_000_001, false);
             assert_eq!(s.auto_framing_scratch.capacity(), 0);
             assert_eq!(s.matte_unrotated.capacity(), 0);
@@ -9052,6 +9110,13 @@ mod tests {
             runtime.frames.lock().is_none(),
             "hidden/minimized window must skip preview BGRA mailbox"
         );
+        runtime.set_window_visible(true);
+        assert!(runtime.take_preview().is_none());
+        runtime.publish(
+            phonecam_media::DecodedFrame::new(4, 2, vec![128; 12], 41_000),
+            &mut scratch,
+        );
+        assert!(runtime.take_preview().is_some());
     }
 
     #[test]

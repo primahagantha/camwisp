@@ -479,13 +479,17 @@ fn start_ui_pump(
             let state = runtime.state.lock();
             (title_for(&state), tray::tooltip(&state))
         };
-        let mut last_visible = true;
+        let mut last_visible = None;
         let mut last_geometry_persist = Instant::now();
         loop {
             let visible = hwnd.map(tray::is_window_visible).unwrap_or(true);
-            if visible != last_visible {
-                last_visible = visible;
-                runtime.set_window_visible(visible);
+            // Tray and close callbacks can change runtime visibility between ticks.
+            runtime.set_window_visible(visible);
+            if last_visible != Some(visible) {
+                last_visible = Some(visible);
+                if measure {
+                    tracing::info!("preview window visible={visible}");
+                }
             }
 
             if visible && last_geometry_persist.elapsed() >= Duration::from_secs(1) {
@@ -536,6 +540,15 @@ fn start_ui_pump(
                     }
                     (state.clone(), alert, link)
                 };
+                if measure
+                    && snapshot
+                        .core
+                        .as_ref()
+                        .is_none_or(|core| core.device.is_none())
+                {
+                    interval = Instant::now();
+                    submissions = 0;
+                }
                 if let Some((message, warning)) = phone_notification(alert, link) {
                     // The link toast was created after the last cached state update.
                     if link.is_some() {
@@ -587,6 +600,13 @@ fn start_ui_pump(
                             rt.return_buffer(recycled);
                         }
                         if measure {
+                            if interval.elapsed().as_secs() >= 4 {
+                                tracing::info!(
+                                    "preview gap_ms={} prior_submissions={}",
+                                    interval.elapsed().as_millis(),
+                                    submissions
+                                );
+                            }
                             submissions += 1;
                             let elapsed = interval.elapsed();
                             if elapsed.as_secs() >= 2 {

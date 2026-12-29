@@ -1457,6 +1457,16 @@ impl EffectsScratch {
         Self::default()
     }
 
+    /// Release matte and blur storage without reallocating active crop tables.
+    pub fn release_background(&mut self) {
+        *self = Self {
+            scale_x0: std::mem::take(&mut self.scale_x0),
+            scale_x1: std::mem::take(&mut self.scale_x1),
+            scale_wx: std::mem::take(&mut self.scale_wx),
+            ..Default::default()
+        };
+    }
+
     /// Resets the temporal matte smoother state (call on camera switch or stream reconnect).
     pub fn reset_matte_smoother(&mut self) {
         self.matte_smoother.reset();

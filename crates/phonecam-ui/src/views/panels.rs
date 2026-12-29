@@ -4933,7 +4933,7 @@ pub fn studio_panel(
 
     let mut labs_children: Vec<AnyElement> = vec![labs_header.into_any_element()];
 
-    if ui.labs_expanded {
+    {
         let blur_enabled = state.settings.portrait_blur;
         let blur_intensity = state.settings.portrait_blur_intensity.clamp(0.1, 1.0);
         let blur_pct = (blur_intensity * 100.0).round() as u32;
@@ -4948,7 +4948,7 @@ pub fn studio_panel(
         }
         .into();
         let blur_element = crate::views::widgets::field(
-            "Virtual Background & Bokeh",
+            "Background effect",
             Some(bg_hint),
             div()
                 .w_full()
@@ -5055,7 +5055,7 @@ pub fn studio_panel(
                     })
                     .into_element(),
                 )
-                .child(
+                .when(is_blur_mode, |el| el.child(
                     Slider::new("slider-bokeh", blur_intensity, 0.10, 1.00)
                         .step(0.05)
                         .disabled(!blur_enabled || !is_blur_mode)
@@ -5103,10 +5103,18 @@ pub fn studio_panel(
                             },
                         )),
                 )
+                )
                 .into_any_element(),
             Some("Blurs or replaces your background locally on both Preview and Virtual Camera.".into()),
         );
 
+        children.push(section(
+            "Virtual Background",
+            vec![well(vec![blur_element.into_any_element()])],
+        ));
+    }
+
+    if ui.labs_expanded {
         let auto_framing_enabled = state.settings.auto_framing;
         let auto_framing_element = crate::views::widgets::field(
             "Auto-Framing",
@@ -5459,13 +5467,12 @@ pub fn studio_panel(
         ));
         labs_children.push(labs_block(auto_framing_element));
         labs_children.push(labs_block(guides_element));
-        labs_children.push(labs_block(blur_element));
         labs_children.push(labs_block(ar_element));
         labs_children.push(labs_block(hand_gestures_element));
         labs_children.push(labs_block(perf_element));
     } else {
         labs_children.push(prose(
-            "Auto-Framing, Virtual Background, 2D AR Overlays, and Hand Gestures (runs locally on your PC).",
+            "Auto-Framing, 2D AR Overlays, and Hand Gestures (runs locally on your PC).",
         ));
     }
 
