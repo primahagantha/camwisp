@@ -4961,9 +4961,9 @@ pub fn studio_panel(
                         .id("labs-portrait-blur")
                         .focus_with(focus.as_deref_mut(), "labs-portrait-blur")
                         .detail(Some(if blur_enabled {
-                            "Applies to Preview & Virtual Camera (opaque NV12)"
+                            state.background_output.unwrap_or("Waiting for a person in the preview")
                         } else {
-                            "Off"
+                            "Choose a background below to turn it on"
                         }))
                         .on_change(move |enabled, _window, _cx| {
                             push_effect(SideEffect::SetPortraitBlur(enabled, blur_intensity))
@@ -4981,7 +4981,7 @@ pub fn studio_panel(
                         .child(pill_button_compact(
                             "bg-mode-blur",
                             "Blur",
-                            bg_mode == phonecam_media::BackgroundMode::Blur,
+                            blur_enabled && bg_mode == phonecam_media::BackgroundMode::Blur,
                             false,
                             focus.as_deref_mut(),
                             move |_window, _cx| {
@@ -4993,7 +4993,7 @@ pub fn studio_panel(
                         .child(pill_button_compact(
                             "bg-mode-solid",
                             "Studio Dark",
-                            matches!(bg_mode, phonecam_media::BackgroundMode::Solid(_)),
+                            blur_enabled && matches!(bg_mode, phonecam_media::BackgroundMode::Solid(_)),
                             false,
                             focus.as_deref_mut(),
                             move |_window, _cx| {
@@ -5005,7 +5005,7 @@ pub fn studio_panel(
                         .child(pill_button_compact(
                             "bg-mode-chroma",
                             "Green Key",
-                            matches!(bg_mode, phonecam_media::BackgroundMode::ChromaKey(_)),
+                            blur_enabled && matches!(bg_mode, phonecam_media::BackgroundMode::ChromaKey(_)),
                             false,
                             focus.as_deref_mut(),
                             move |_window, _cx| {
@@ -5021,7 +5021,7 @@ pub fn studio_panel(
                                 .background_image_name
                                 .clone()
                                 .unwrap_or_else(|| "Image...".to_string()),
-                            bg_mode == phonecam_media::BackgroundMode::Image,
+                            blur_enabled && bg_mode == phonecam_media::BackgroundMode::Image,
                             false,
                             focus.as_deref_mut(),
                             move |_window, _cx| push_effect(SideEffect::LoadBackgroundImage),

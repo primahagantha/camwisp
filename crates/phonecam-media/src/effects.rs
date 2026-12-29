@@ -2286,11 +2286,15 @@ pub fn apply_background_effect_with_matte(
                     }
                 }
 
-                row[dx] = if acc_w > 0 {
+                let alpha = if acc_w > 0 {
                     ((acc_a + (acc_w >> 1)) / acc_w).min(255) as u8
                 } else {
                     smoothed[cy as usize * mw + cx as usize]
                 };
+                // Smoothstep after resampling suppresses faint background bleed
+                // without turning hair edges into a binary silhouette.
+                let a = u32::from(alpha);
+                row[dx] = ((a * a * (3 * 255 - 2 * a) + 32512) / 65025) as u8;
             }
         };
         process_rows(out_matte, ds4_w, byte_len, render);
@@ -5573,6 +5577,46 @@ mod tests {
         let mut h_rt = vec![0u8; hd_bgra.len()];
         assert!(crate::write_planes_bgra(&h_planes, &mut h_rt, hw as usize));
         assert!(h_rt[2] >= 252 && h_rt[1] <= 3 && h_rt[0] <= 3);
+    }
+
+    #[test]
+    fn replacement_modes_keep_subject_and_suppress_low_confidence_spill() {
+        let image = [7, 19, 53, 255u8].repeat(64 * 32);
+        let subject = [203, 97, 164, 255u8];
+        for (mode, expected) in [
+            (BackgroundMode::Solid(0x1E293B), [59, 41, 30]),
+            (BackgroundMode::ChromaKey(0x00B140), [64, 177, 0]),
+            (BackgroundMode::Image, [7, 19, 53]),
+        ] {
+            let mut out = subject.repeat(64 * 32);
+            let mut matte = [0u8; 16 * 8];
+            for row in matte.chunks_exact_mut(16) {
+                row[..5].fill(255);
+                row[5..11].fill(32);
+            }
+            apply_background_effect_with_matte(
+                &mut out,
+                64,
+                32,
+                &matte,
+                16,
+                8,
+                mode,
+                1.,
+                Some(&image),
+                SegFailurePolicy::PrivacySafe,
+                None,
+                0,
+                true,
+                &mut EffectsScratch::new(),
+            );
+            assert_eq!(&out[..4], &subject);
+            assert_eq!(&out[out.len() - 4..out.len() - 1], &expected);
+            let fringe = &out[32 * 4..32 * 4 + 3];
+            for (v, bg) in fringe.iter().zip(expected) {
+                assert!(v.abs_diff(bg) < 15, "spill {fringe:?} vs {expected:?}");
+            }
+        }
     }
 
     #[test]

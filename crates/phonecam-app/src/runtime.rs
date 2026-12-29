@@ -271,9 +271,21 @@ fn decode_background_image_capped(path: &std::path::Path) -> Result<image::RgbaI
 }
 
 /// Cover-scales a decoded `RgbaImage` into packed BGRA matching `(dst_w, dst_h)` cleanly.
-fn cover_resize_rgba_to_bgra(src: &image::RgbaImage, dst_w: u32, dst_h: u32, dst: &mut Vec<u8>) {
+fn cover_resize_rgba_to_bgra(
+    src: &image::RgbaImage,
+    dst_w: u32,
+    dst_h: u32,
+    rotation: u32,
+    dst: &mut Vec<u8>,
+) {
     let (sw, sh) = (src.width() as usize, src.height() as usize);
-    let (dw, dh) = (dst_w as usize, dst_h as usize);
+    // Crop in display coordinates, then map back to the sensor just like the matte.
+    let (w, h) = (dst_w as usize, dst_h as usize);
+    let (dw, dh) = if matches!(rotation, 90 | 270) {
+        (h, w)
+    } else {
+        (w, h)
+    };
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
         return;
     }
@@ -287,11 +299,15 @@ fn cover_resize_rgba_to_bgra(src: &image::RgbaImage, dst_w: u32, dst_h: u32, dst
     for dy in 0..dh {
         let sy = ((off_y + (dy as f32 + 0.5) / dh as f32 * crop_h) as usize).min(sh - 1);
         let s_row = sy * sw * 4;
-        let d_row = dy * dw * 4;
         for dx in 0..dw {
             let sx = ((off_x + (dx as f32 + 0.5) / dw as f32 * crop_w) as usize).min(sw - 1);
             let si = s_row + sx * 4;
-            let di = d_row + dx * 4;
+            let di = 4 * match rotation {
+                90 => (h - 1 - dx) * w + dy,
+                180 => (h - 1 - dy) * w + w - 1 - dx,
+                270 => dx * w + w - 1 - dy,
+                _ => dy * w + dx,
+            };
             dst[di] = raw[si + 2]; // B
             dst[di + 1] = raw[si + 1]; // G
             dst[di + 2] = raw[si]; // R
@@ -511,7 +527,7 @@ pub struct PublishScratch {
     last_preview_transform: Option<(u32, bool)>,
     /// Cached resized virtual-background BGRA buffer synced to `Runtime::bg_image_gen`.
     pub cached_bg_bgra: Vec<u8>,
-    pub cached_bg_dims: (u32, u32),
+    pub cached_bg_transform: (u32, u32, u32),
     pub cached_bg_gen: u64,
     /// Timestamp (ms) of the last gesture hold-progress UI sync (throttled ~20 Hz).
     pub last_gesture_hud_sync_ms: i64,
@@ -555,7 +571,7 @@ impl PublishScratch {
         self.effects_scratch = phonecam_media::EffectsScratch::new();
         self.matte_unrotated = Vec::new();
         self.cached_bg_bgra = Vec::new();
-        self.cached_bg_dims = (0, 0);
+        self.cached_bg_transform = (0, 0, 0);
         self.cached_bg_gen = 0;
         #[cfg(windows)]
         {
@@ -786,7 +802,7 @@ impl Default for PublishScratch {
             eco_clock: PictureClock::default(),
             last_preview_transform: None,
             cached_bg_bgra: Vec::new(),
-            cached_bg_dims: (0, 0),
+            cached_bg_transform: (0, 0, 0),
             cached_bg_gen: 0,
             last_gesture_hud_sync_ms: 0,
             last_published_hold_progress: 0.0,
@@ -4051,15 +4067,17 @@ impl Runtime {
                 if bg_mode == phonecam_media::BackgroundMode::Image {
                     let cur_gen = self.bg_image_gen.load(Ordering::Acquire);
                     if scratch.cached_bg_gen != cur_gen
-                        || scratch.cached_bg_dims != (planes.width, planes.height)
+                        || scratch.cached_bg_transform != (planes.width, planes.height, rotation)
                     {
                         scratch.cached_bg_gen = cur_gen;
-                        scratch.cached_bg_dims = (planes.width, planes.height);
-                        if let Some(src_img) = self.source_bg_image.lock().as_ref() {
+                        scratch.cached_bg_transform = (planes.width, planes.height, rotation);
+                        let source = self.source_bg_image.lock().clone();
+                        if let Some(src_img) = source.as_ref() {
                             cover_resize_rgba_to_bgra(
                                 src_img,
                                 planes.width,
                                 planes.height,
+                                rotation,
                                 &mut scratch.cached_bg_bgra,
                             );
                         } else {
@@ -7886,7 +7904,7 @@ mod tests {
             s.auto_framing_scratch.resize(256, 1);
             s.matte_unrotated.resize(64, 1);
             s.cached_bg_bgra.resize(256, 1);
-            s.cached_bg_dims = (8, 8);
+            s.cached_bg_transform = (8, 8, 90);
             s.cached_bg_gen = 7;
             s.manage_studio_buffers(start, true);
             s.manage_studio_buffers(start + 2_000_000, false);
@@ -7897,7 +7915,7 @@ mod tests {
             assert_eq!(s.auto_framing_scratch.capacity(), 0);
             assert_eq!(s.matte_unrotated.capacity(), 0);
             assert_eq!(s.cached_bg_bgra.capacity(), 0);
-            assert_eq!(s.cached_bg_dims, (0, 0));
+            assert_eq!(s.cached_bg_transform, (0, 0, 0));
             assert_eq!(s.cached_bg_gen, 0);
             assert_eq!(s.bgra, [1; 64]);
             assert!(s.last_scratch_use_us.is_none());
@@ -8054,6 +8072,25 @@ mod tests {
         assert_eq!(state.status.connects, 2);
         let latency = state.core.as_ref().unwrap().stats.latency_ms;
         assert!((latency - 18.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn custom_background_stays_upright_across_rotations() {
+        let src =
+            image::RgbaImage::from_fn(3, 2, |x, y| image::Rgba([(y * 3 + x + 1) as u8, 2, 9, 255]));
+        let mut pixels = Vec::new();
+        for (angle, w, h, expected) in [
+            (0, 3, 2, [1, 2, 3, 4, 5, 6]),
+            (90, 2, 3, [3, 6, 2, 5, 1, 4]),
+            (180, 3, 2, [6, 5, 4, 3, 2, 1]),
+            (270, 2, 3, [4, 1, 5, 2, 6, 3]),
+        ] {
+            cover_resize_rgba_to_bgra(&src, w, h, angle, &mut pixels);
+            assert_eq!(pixels.len(), 24);
+            for (px, r) in pixels.chunks_exact(4).zip(expected) {
+                assert_eq!(px, [9, 2, r, 255]);
+            }
+        }
     }
 
     #[test]
