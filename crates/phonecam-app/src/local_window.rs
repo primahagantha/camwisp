@@ -239,6 +239,18 @@ impl Controller {
         match e {
             SideEffect::UseAndroid if self.local && self.session.is_none() => {
                 rt.pc_mic(false);
+                if !self.android_started && !super::start_android(rt) {
+                    let _ = window.update(cx, |app, _, cx| {
+                        if let Some(input) = &mut app.inputs {
+                            input.message = Some(
+                                "Phone port unavailable. Close any other copy of CamWisp and try again."
+                                    .into(),
+                            );
+                            cx.notify();
+                        }
+                    });
+                    return true;
+                }
                 self.local = false;
                 self.devices.clear();
                 let _ = rt.input_slots.compare_exchange(
@@ -253,15 +265,13 @@ impl Controller {
                     app.set_tab(phonecam_ui::views::Tab::Setup);
                     cx.notify();
                 });
-                if !self.android_started {
-                    super::start_android(rt);
-                    self.android_started = true;
-                } else {
+                if self.android_started {
                     if rt.state.lock().settings.auto_connect_usb {
                         rt.refresh_usb();
                     }
                     rt.broadcast_state();
                 }
+                self.android_started = true;
             }
             SideEffect::ChooseInput if !self.local => {
                 if rt
@@ -525,8 +535,10 @@ impl Controller {
                                     }
                                 })
                                 .collect();
-                            i.message = failed
-                                .then(|| "Check camera permissions in Windows Settings.".into());
+                            if failed && i.message.is_none() {
+                                i.message =
+                                    Some("Check camera permissions in Windows Settings.".into());
+                            }
                             cx.notify();
                         }
                     });
