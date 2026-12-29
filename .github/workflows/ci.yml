@@ -27,6 +27,7 @@ jobs:
       - run: python3 scripts/test_release_guard.py
       - run: python3 scripts/test_prepare_site.py
       - run: python3 scripts/test_call_lab.py
+      - run: python3 scripts/test_android_nav_smoke.py
       - run: python3 scripts/test_preview_latency.py
       - run: python3 scripts/test_handoff_bench.py
       - run: python3 scripts/test_private_evidence_guard.py
