@@ -984,7 +984,7 @@ fn auto_start_stream_and_auto_rotate_wire_end_to_end() {
 }
 
 #[test]
-fn pcma_audio_pts_stream_updates_vu_meter_and_av_sync_offset() {
+fn pcma_audio_updates_meter_without_inventing_sync_before_first_video_frame() {
     ensure_isolated_data_dir();
     let runtime = Runtime::new(&Settings {
         stream_audio: true,
@@ -1006,7 +1006,7 @@ fn pcma_audio_pts_stream_updates_vu_meter_and_av_sync_offset() {
     let secret = paired.json["deviceSecret"].as_str().unwrap().to_string();
     let _welcome = control.read_control();
 
-    // Simulate a decoded video frame having set the phone video PTS clock.
+    // Authenticate video but do not send a frame. There is no video clock yet.
     let mut video = Phone::dial(port, runtime.tls_cert_sha256());
     let v_greeting = video.read_greeting();
     let v_auth =
@@ -1043,12 +1043,23 @@ fn pcma_audio_pts_stream_updates_vu_meter_and_av_sync_offset() {
         assert!(audio.conn.write_all(&pkt));
     }
 
-    std::thread::sleep(Duration::from_millis(200));
-    let level = runtime.state.lock().audio_level;
-    assert!(
-        level > 0.01,
-        "expected VU meter > 0.01 from PCMA audio, got {level}"
-    );
+    // A successful TLS write does not mean the receiver has published its meter.
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let (level, offset) = {
+            let state = runtime.state.lock();
+            (state.audio_level, state.audio_sync_offset_ms)
+        };
+        assert_eq!(offset, None, "sync requires a published video frame");
+        if level > 0.01 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expected VU meter > 0.01 from PCMA audio, got {level}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     drop(audio);
     drop(video);
