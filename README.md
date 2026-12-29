@@ -10,7 +10,7 @@ Mount your phone once. Change focus, switch lenses and frame your shot from the 
 
 [Get both apps](https://github.com/primahagantha/camwisp/releases/latest) · [Setup and recovery](https://primahagantha.github.io/camwisp/docs.html) · [Build from source](#building-from-source)
 
-**1.8.0** · Formerly PhoneCam. See the [changes and known limits](CHANGELOG.md).
+**1.8.1** · Formerly PhoneCam. See the [changes and known limits](CHANGELOG.md).
 
 <p align="center">
   <a href="assets/camwisp-desktop.png"><img src="assets/camwisp-desktop.png" width="66%" alt="CamWisp Windows camera settings and pairing controls"></a>
@@ -19,7 +19,7 @@ Mount your phone once. Change focus, switch lenses and frame your shot from the 
 
 Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android camera controls](assets/camwisp-android-camera.png).
 
-### 1.8.1 preview · local testing
+### 1.8.1 · Camera stability
 
 If your picture trails your movements, try **Auto** or start at 720p30. Manual resolution remains available. Software encoding at 1080p can add delay. A 30 fps setting does not guarantee continuous delivery during lens changes. Physical camera switches may take longer than 500 ms. Studio 16 can mistake a swipe for a held palm. [Compare USB and Wi-Fi locally](docs/performance-1.8.1.md).
 
@@ -46,7 +46,7 @@ Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** retu
 
  CamWisp requests NV12 first, then YUY2. MJPEG webcams need a Windows Media Foundation decoder that can supply one of these formats. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
 
-### New in 1.8.0 · Performance
+### Introduced in 1.8.0 · Performance
 
 **Use your phone for video and your PC microphone for audio.** Open **Audio** (Ctrl+5), choose Phone or PC microphone and check the level before your call. On Windows, try echo cancellation for the PC mic. Select a voice preset or adjust noise reduction, room tails, bass, presence and gain. Processed audio still requires a virtual cable for calling apps.
 
@@ -100,7 +100,7 @@ Open **About** to see the installed version, project repository and release note
 
 ## Benchmark CamWisp on your PC
 
-The **1.8.1 preview** measures CPU conversion and Studio effects separately from the live camera. At 30 fps a new frame is due every **33.33 ms**. At 60 fps the interval is **16.67 ms**. These are frame budgets, not measured latency.
+The **1.8.1** benchmark suite measures CPU conversion and Studio effects separately from the live camera. At 30 fps a new frame is due every **33.33 ms**. At 60 fps the interval is **16.67 ms**. These are frame budgets, not measured latency.
 
 From the repository root, run the synthetic benchmarks locally with Rust installed.
 

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.8.1] — Unreleased
+## [1.8.1] — Camera stability
 
 - Skip outdated preview transforms and accelerate quarter turns on supported CPUs.
 - Prefer Android surface AVC hardware. Auto can select 720p30 when only software encoding is available. [Measurement procedure](docs/performance-1.8.1.md).
