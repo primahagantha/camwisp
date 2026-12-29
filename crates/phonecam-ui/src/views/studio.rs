@@ -8,8 +8,63 @@ use crate::theme::{Accent, Fonts, Text, SHELL};
 use gpui::{div, img, prelude::*, px, AnyElement};
 use std::sync::{Arc, OnceLock};
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    Format(usize),
+    Adjust(usize, Option<i32>),
+    Refresh,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Composition {
+    pub preview: bool,
+    pub output: bool,
+    pub rotation: u32,
+    pub ratio: u8,
+    pub zoom: u8,
+    pub x: i8,
+    pub y: i8,
+    pub fill: bool,
+}
+impl Composition {
+    pub fn valid(&self) -> bool {
+        matches!(self.rotation, 0 | 90 | 180 | 270)
+            && self.ratio <= 4
+            && self.zoom <= 4
+            && (-4..=4).contains(&self.x)
+            && (-4..=4).contains(&self.y)
+    }
+    pub fn fit(self) -> gpui::ObjectFit {
+        if self.fill {
+            gpui::ObjectFit::Cover
+        } else {
+            gpui::ObjectFit::Contain
+        }
+    }
+}
+pub struct Property {
+    pub label: &'static str,
+    pub min: i32,
+    pub max: i32,
+    pub step: i32,
+    pub value: i32,
+    pub auto: bool,
+    pub caps: i32,
+}
+
+#[derive(Default)]
+pub struct Driver {
+    pub modes: Vec<String>,
+    pub requested: Option<usize>,
+    pub actual: String,
+    pub properties: Vec<(usize, Property)>,
+    pub warning: Option<&'static str>,
+}
+
 #[derive(Default)]
 pub struct Inputs {
+    pub driver: Driver,
+    pub expanded: bool,
     pub names: Vec<String>,
     pub generation: u64,
     pub scanning: bool,
@@ -18,6 +73,8 @@ pub struct Inputs {
     pub stopping: bool,
     pub published: bool,
     pub preview_only: bool,
+    pub transform: Composition,
+    pub previous_transform: Option<Composition>,
     pub feedback: Option<String>,
 }
 
@@ -150,7 +207,7 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
         canvas = match &view.preview_image {
             Some(frame) if !input.stopping => canvas.child(
                 img(frame.clone())
-                    .object_fit(gpui::ObjectFit::Contain)
+                    .object_fit(input.transform.fit())
                     .size_full(),
             ),
             _ => canvas.child(if input.stopping {
@@ -159,6 +216,23 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                 "Opening camera…"
             }),
         };
+        if !input.stopping && view.preview_image.is_some() {
+            if super::preview::has_framing_overlay(&view.state) {
+                canvas = canvas.child(super::preview::stage_framing_overlay(&view.state));
+            }
+            if let Some(text) = &input.feedback {
+                canvas = canvas.child(
+                    div()
+                        .absolute()
+                        .bottom(px(18.))
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded_lg()
+                        .bg(SHELL.panel)
+                        .child(text.clone()),
+                );
+            }
+        }
         return canvas.into_any_element();
     }
     let mut choices = div()
@@ -260,7 +334,7 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                 .items_center()
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                 .child(
-                    Button::new("Start camera")
+                    Button::new("Start preview")
                         .id(id.clone())
                         .focus_with(Some(focus), &id)
                         .on_click(move |_, _| push_effect(SideEffect::StartLocal(i, generation))),
@@ -281,7 +355,7 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                 .child("CamWisp Camera"),
         )
         .child(div().text_color(Text::MUTED).line_height(px(22.)).child(
-            "After you start video, choose this camera in Zoom, Teams, OBS or your browser.",
+            "Start a private preview, then turn output on to share video in Zoom, Teams or OBS.",
         ))
         .child(div().text_color(Accent::main()).child("Video is off"));
     div()
@@ -326,7 +400,9 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
         .items_center()
         .gap(px(10.))
         .px(px(22.))
-        .h(px(64.))
+        .flex_wrap()
+        .min_h(px(64.))
+        .py(px(8.))
         .flex_shrink_0()
         .bg(SHELL.panel)
         .border_b_1()
@@ -362,12 +438,40 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                 .child(title),
         );
         if active {
-            bar = bar.child(button(
-                Button::danger("Stop camera").disabled(input.stopping),
-                "stop-local",
-                SideEffect::StopLocal,
-                focus,
-            ));
+            let preview = input.transform.preview;
+            let studio = view.tab == super::Tab::Studio;
+            bar = bar
+                .child(button(
+                    Button::ghost(if studio { "Video" } else { "Studio" }),
+                    "webcam-studio-tab",
+                    SideEffect::SetTab(if studio {
+                        super::Tab::Publish
+                    } else {
+                        super::Tab::Studio
+                    }),
+                    focus,
+                ))
+                .child(button(
+                    Button::ghost("Mirror").selected(preview),
+                    "webcam-mirror",
+                    SideEffect::LocalTransform(Composition {
+                        preview: !preview,
+                        ..input.transform
+                    }),
+                    focus,
+                ))
+                .child(button(
+                    Button::ghost("Reset framing"),
+                    "webcam-reset",
+                    SideEffect::ResetWebcam,
+                    focus,
+                ))
+                .child(button(
+                    Button::danger("Stop camera").disabled(input.stopping),
+                    "stop-local",
+                    SideEffect::StopLocal,
+                    focus,
+                ));
         }
     } else {
         #[cfg(windows)]
@@ -452,12 +556,100 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
     bar.into_any_element()
 }
 
+fn driver_panel(input: &Inputs, focus: &mut FocusContext<'_>) -> AnyElement {
+    let driver = &input.driver;
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .text_color(Text::BODY)
+        .child(format!(
+            "Requested · {}",
+            driver
+                .requested
+                .and_then(|i| driver.modes.get(i))
+                .map_or("Auto", String::as_str)
+        ))
+        .child(format!("Negotiated · {}", driver.actual))
+        .child("Frame rate shown here is the driver setting. Delivered FPS may vary.")
+        .children(
+            driver
+                .warning
+                .map(|text| div().text_color(Accent::main()).child(text)),
+        )
+        .child(button(
+            Button::ghost("Read current values"),
+            "read-driver",
+            SideEffect::Webcam(Request::Refresh),
+            focus,
+        ));
+    if driver.properties.is_empty() {
+        panel = panel.child("No adjustable controls reported by this driver.");
+    }
+    for (index, p) in &driver.properties {
+        let mut row = div().flex().flex_wrap().gap(px(6.));
+        for (label, value, show) in [
+            ("−", Some(p.value.saturating_sub(p.step)), p.caps & 2 != 0),
+            ("+", Some(p.value.saturating_add(p.step)), p.caps & 2 != 0),
+            ("Auto", None, p.caps & 1 != 0),
+            ("Manual", Some(p.value), p.auto && p.caps & 2 != 0),
+        ] {
+            if !show {
+                continue;
+            }
+            let id = format!("driver-{index}-{label}");
+            let action = Request::Adjust(*index, value);
+            row =
+                row.child(
+                    Button::new(label)
+                        .selected(value.is_none() && p.auto)
+                        .disabled(value.is_some_and(|v| {
+                            v < p.min || v > p.max || (p.auto && label != "Manual")
+                        }))
+                        .id(id.clone())
+                        .focus_with(Some(focus), &id)
+                        .on_click(move |_, _| push_effect(SideEffect::Webcam(action))),
+                );
+        }
+        panel = panel
+            .child(format!(
+                "{} · {}  ({} to {}, step {})",
+                p.label, p.value, p.min, p.max, p.step
+            ))
+            .child(row);
+    }
+    if !driver.modes.is_empty() {
+        panel = panel.child("Capture formats");
+        for (index, label) in driver.modes.iter().enumerate() {
+            let id = format!("driver-format-{index}");
+            panel = panel.child(
+                Button::new(label.clone())
+                    .selected(driver.requested == Some(index))
+                    .id(id.clone())
+                    .focus_with(Some(focus), &id)
+                    .on_click(move |_, _| push_effect(SideEffect::Webcam(Request::Format(index)))),
+            );
+        }
+    }
+    panel.into_any_element()
+}
+
 pub fn output_panel(
     view: &AppView,
     focus: &mut FocusContext<'_>,
     entity: gpui::Entity<AppView>,
 ) -> AnyElement {
-    let preview_only = view.inputs.as_ref().is_some_and(|i| i.preview_only);
+    let Some(input) = view.inputs.as_ref() else {
+        return div().into_any_element();
+    };
+    let t = input.transform;
+    let Composition {
+        preview,
+        output,
+        rotation,
+        ..
+    } = t;
+    let preview_only = input.preview_only;
     let settings = &view.state.settings;
     let live = view
         .inputs
@@ -516,6 +708,28 @@ pub fn output_panel(
             SideEffect::LocalOutput(preview_only),
             focus,
         ))
+        .when(!input.driver.actual.is_empty(), |el| {
+            let handle = entity.clone();
+            el.child(input.driver.actual.clone())
+                .child(
+                    Button::ghost(if input.expanded {
+                        "Hide camera settings"
+                    } else {
+                        "Camera settings"
+                    })
+                    .id("camera-options")
+                    .focus_with(Some(focus), "camera-options")
+                    .on_click(move |_, cx| {
+                        handle.update(cx, |v, cx| {
+                            if let Some(input) = &mut v.inputs {
+                                input.expanded = !input.expanded;
+                                cx.notify();
+                            }
+                        })
+                    }),
+                )
+                .when(input.expanded, |el| el.child(driver_panel(input, focus)))
+        })
         .child(div().h(px(1.)).bg(SHELL.border))
         .child(
             div()
@@ -523,6 +737,125 @@ pub fn output_panel(
                 .font(Fonts::display())
                 .child("Framing"),
         )
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .child(button(
+                    Button::new("Mirror preview").selected(preview),
+                    "mirror-private",
+                    SideEffect::LocalTransform(Composition {
+                        preview: !preview,
+                        ..t
+                    }),
+                    focus,
+                ))
+                .child(button(
+                    Button::new("Mirror output").selected(output),
+                    "mirror-public",
+                    SideEffect::LocalTransform(Composition {
+                        output: !output,
+                        ..t
+                    }),
+                    focus,
+                ))
+                .child(button(
+                    Button::new(format!("Rotate {rotation}° +90°")),
+                    "rotate-local",
+                    SideEffect::LocalTransform(Composition {
+                        rotation: (rotation + 90) % 360,
+                        ..t
+                    }),
+                    focus,
+                ))
+                .children(input.previous_transform.map(|old| {
+                    button(
+                        Button::ghost("Undo view"),
+                        "undo-local",
+                        SideEffect::LocalTransform(old),
+                        focus,
+                    )
+                })),
+        )
+        .child(
+            div().flex().flex_wrap().gap(px(6.)).children(
+                ["Native", "16:9", "4:3", "1:1", "9:16"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, label)| {
+                        button(
+                            Button::new(label).selected(t.ratio == i as u8),
+                            label,
+                            SideEffect::LocalTransform(Composition {
+                                ratio: i as u8,
+                                ..t
+                            }),
+                            focus,
+                        )
+                    }),
+            ),
+        )
+        .child(button(
+            Button::ghost(if t.fill {
+                "Fit preview"
+            } else {
+                "Fill preview"
+            }),
+            "webcam-fit",
+            SideEffect::LocalTransform(Composition { fill: !t.fill, ..t }),
+            focus,
+        ))
+        .child(format!("Digital crop · {:.2}×", 1.0 + t.zoom as f32 * 0.25))
+        .child(
+            div().flex().flex_wrap().gap(px(6.)).children(
+                [
+                    (
+                        "Zoom out",
+                        Composition {
+                            zoom: t.zoom.saturating_sub(1),
+                            ..t
+                        },
+                    ),
+                    (
+                        "Zoom in",
+                        Composition {
+                            zoom: t.zoom + 1,
+                            ..t
+                        },
+                    ),
+                    ("Left", Composition { x: t.x - 1, ..t }),
+                    ("Right", Composition { x: t.x + 1, ..t }),
+                    ("Up", Composition { y: t.y - 1, ..t }),
+                    ("Down", Composition { y: t.y + 1, ..t }),
+                ]
+                .into_iter()
+                .map(|(label, next)| {
+                    button(
+                        Button::ghost(label).disabled(
+                            !next.valid()
+                                || next == t
+                                || (t.zoom == 0 && t.ratio == 0 && next.zoom == 0),
+                        ),
+                        label,
+                        SideEffect::LocalTransform(next),
+                        focus,
+                    )
+                }),
+            ),
+        )
+        .child(button(
+            Button::ghost("Save view for this camera"),
+            "save-webcam",
+            SideEffect::SaveWebcam,
+            focus,
+        ))
+        .child(button(
+            Button::new("Eco preview").selected(settings.preview_eco_mode),
+            "webcam-eco",
+            SideEffect::SetPreviewEcoMode(!settings.preview_eco_mode),
+            focus,
+        ))
         .child(button(
             Button::new(if settings.auto_framing {
                 "Stop face tracking"

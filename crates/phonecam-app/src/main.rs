@@ -604,7 +604,7 @@ fn apply_effect(
                 runtime.refresh_mic_inputs();
             }
             view.update(cx, |app, cx| {
-                app.tab = tab;
+                app.set_tab(tab);
                 cx.notify();
             })
             .ok();
@@ -612,7 +612,11 @@ fn apply_effect(
         SideEffect::ChooseInput
         | SideEffect::RefreshInputs
         | SideEffect::UseAndroid
+        | SideEffect::Webcam(_)
         | SideEffect::LocalOutput(_)
+        | SideEffect::LocalTransform(..)
+        | SideEffect::SaveWebcam
+        | SideEffect::ResetWebcam
         | SideEffect::StopLocal
         | SideEffect::StartLocal(..) => {}
         SideEffect::ToggleFocusPreview

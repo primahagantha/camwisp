@@ -144,16 +144,30 @@ impl AppView {
         self.focus_handle = Some(handle);
     }
 
-    /// Space shortcut: starts/stops streaming or shows toast when no device connected.
+    /// Full screen follows the active input, including a private Windows preview.
+    fn can_focus_preview(&self) -> bool {
+        self.preview_image.is_some()
+            && match &self.inputs {
+                Some(input) => input.selected.is_some() && !input.stopping,
+                None => self.state.has_camera_picture(),
+            }
+    }
+
     pub fn fullscreen(&mut self, window: &mut Window) {
-        if self.appearance_open
-            || self.show_updates
-            || self.show_preferences
-            || self.state.pairing_prompt.is_some()
+        if !self.focus_preview
+            && (self.appearance_open
+                || self.show_updates
+                || self.show_preferences
+                || self.state.pairing_prompt.is_some())
         {
             return;
         }
-        if self.focus_preview || self.preview_image.is_some() {
+        if self.focus_preview || self.can_focus_preview() {
+            // The button used to enter or leave is removed on the next render.
+            // Keep keyboard events on a focus handle that survives both layouts.
+            if let Some(root) = &self.focus_handle {
+                window.focus(root);
+            }
             self.focus_preview = !self.focus_preview;
             if self.focus_preview != window.is_fullscreen() {
                 window.toggle_fullscreen();
@@ -498,10 +512,7 @@ impl Render for AppView {
                 &self.state.settings.interface_font,
             )
         }
-        if self.focus_preview
-            && (self.preview_image.is_none()
-                || (!self.state.has_camera_picture() && !self.state.pc_input))
-        {
+        if self.focus_preview && !self.can_focus_preview() {
             self.fullscreen(window);
         }
         // GPUI re-rendering is driven on demand via cx.notify() when new frames or state updates arrive,
@@ -837,9 +848,11 @@ impl Render for AppView {
                     .relative()
                     .bg(gpui::black())
                     .children(self.preview_image.as_ref().map(|f| {
-                        gpui::img(f.clone())
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Contain)
+                        gpui::img(f.clone()).size_full().object_fit(
+                            self.inputs
+                                .as_ref()
+                                .map_or(gpui::ObjectFit::Contain, |i| i.transform.fit()),
+                        )
                     }))
                     .child(
                         div()
@@ -850,7 +863,7 @@ impl Render for AppView {
                             .flex()
                             .flex_row()
                             .gap(px(8.))
-                            .opacity(0.)
+                            .opacity(0.8)
                             .hover(|s| s.opacity(1.))
                             .children(
                                 (self.state.settings.hand_gestures
@@ -870,7 +883,7 @@ impl Render for AppView {
                                     }),
                             )
                             .child(studio::button(
-                                widgets::Button::new("Exit full screen"),
+                                widgets::Button::new("Exit full screen · Esc"),
                                 "exit-full",
                                 SideEffect::ToggleFocusPreview,
                                 &mut focus_ctx,
@@ -966,6 +979,24 @@ impl Render for AppView {
             };
             let rail_el = if self.focus_preview || self.sidebar_hidden {
                 None
+            } else if self.tab == Tab::Studio
+                && self.inputs.as_ref().is_some_and(|i| i.selected.is_some())
+            {
+                Some(
+                    div()
+                        .id("webcam-studio")
+                        .w(px(350.))
+                        .flex_shrink_0()
+                        .overflow_y_scroll()
+                        .child(panels::studio_panel(
+                            &self.state,
+                            ui_state,
+                            &callbacks,
+                            Some(&mut focus_ctx),
+                            true,
+                        ))
+                        .into_any_element(),
+                )
             } else if self.inputs.is_some() && self.tab == Tab::Audio {
                 Some(
                     gpui::div()
@@ -1230,6 +1261,25 @@ mod tests {
         assert_eq!(view.draft_hue, 174);
         assert_eq!(view.draft_font, "Inter");
     }
+    #[test]
+    fn local_fullscreen_requires_live_frames_and_exits_on_stop() {
+        let mut view = AppView::default();
+        view.inputs = Some(studio::Inputs {
+            selected: Some("UVC".into()),
+            ..Default::default()
+        });
+        assert!(!view.can_focus_preview());
+        view.set_preview(vec![0; 16], 2, 2);
+        for _ in 0..20 {
+            assert!(view.can_focus_preview());
+            view.inputs.as_mut().unwrap().stopping = true;
+            assert!(!view.can_focus_preview());
+            view.inputs.as_mut().unwrap().stopping = false;
+        }
+        view.clear_preview();
+        assert!(!view.can_focus_preview());
+    }
+
     #[test]
     fn f11_toggles_focus_preview() {
         let mut view = AppView::new();

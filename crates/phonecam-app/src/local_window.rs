@@ -4,7 +4,10 @@ use phonecam_app::{
     local_camera::{self, Device},
     runtime::{PublishScratch, Runtime},
 };
-use phonecam_ui::views::{studio::Inputs, AppView, SideEffect};
+use phonecam_ui::views::{
+    studio::{Composition, Inputs},
+    AppView, SideEffect,
+};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -27,7 +30,9 @@ fn local_camera_watchdog_allows_startup_then_stops_stale_video() {
 }
 
 struct Session {
+    device: Device,
     name: String,
+    mailbox: Arc<local_camera::Mailbox>,
     last_frame: Instant,
     runtime: Arc<Runtime>,
     stop: Arc<AtomicBool>,
@@ -77,20 +82,26 @@ impl Controller {
         rehearsal: bool,
     ) {
         settings.preview_enabled = true;
-        settings.vcam_enabled = true;
+
+        settings.vcam_enabled = false;
         settings.person_focus = false;
         let runtime = Runtime::new(&settings);
         runtime.set_gesture_rehearsal(rehearsal);
         let stop = Arc::new(AtomicBool::new(false));
         let published = Arc::new(AtomicBool::new(false));
         let name = device.name.clone();
+        let mailbox = Arc::new(local_camera::Mailbox::default());
+        *mailbox.view.lock() = device.load_view();
         let worker = {
+            let device = device.clone();
+            let mailbox = mailbox.clone();
             let runtime = runtime.clone();
             let stop = stop.clone();
             let published = published.clone();
             thread::spawn(move || {
                 let mut scratch = PublishScratch::default();
-                let result = local_camera::capture(&device, &stop, |planes| {
+                let result = local_camera::capture(&device, &stop, &mailbox, |planes, view| {
+                    runtime.orient_webcam(view.preview, view.output, view.rotation);
                     if !stop.load(Ordering::Acquire) {
                         published.store(
                             runtime.publish_local(planes, &mut scratch),
@@ -104,6 +115,8 @@ impl Controller {
             })
         };
         self.session = Some(Session {
+            device,
+            mailbox,
             name,
             last_frame: Instant::now(),
             runtime,
@@ -203,6 +216,12 @@ impl Controller {
                     self.start(device, settings, rehearsal);
                     let _ = window.update(cx, |app, _, cx| {
                         if let Some(i) = &mut app.inputs {
+                            i.transform = self
+                                .session
+                                .as_ref()
+                                .map(|s| *s.mailbox.view.lock())
+                                .unwrap_or_default();
+                            i.preview_only = true;
                             i.selected = self.session.as_ref().map(|s| s.name.clone());
                             i.message = None;
                             app.sidebar_hidden = false;
@@ -210,6 +229,49 @@ impl Controller {
                         }
                     });
                 }
+            }
+            SideEffect::Webcam(request) => {
+                if let Some(s) = &self.session {
+                    s.mailbox.request(*request);
+                }
+            }
+            SideEffect::SaveWebcam => {
+                if let Some(s) = &self.session {
+                    let view = *s.mailbox.view.lock();
+                    let message = if s.device.save_view(view).is_ok() {
+                        "Camera view saved"
+                    } else {
+                        "Could not save camera view"
+                    };
+                    rt.state.lock().set_toast(message, 2500);
+                    rt.bump_state_version();
+                }
+            }
+            SideEffect::LocalTransform(_) | SideEffect::ResetWebcam => {
+                if let Some(s) = &self.session {
+                    let next = match e {
+                        SideEffect::LocalTransform(t) if t.valid() => *t,
+                        SideEffect::ResetWebcam => {
+                            s.runtime.reset_auto_framing();
+                            Composition::default()
+                        }
+                        _ => return true,
+                    };
+                    *s.mailbox.view.lock() = next;
+                    let _ = window.update(cx, |app, _, cx| {
+                        if let Some(i) = &mut app.inputs {
+                            i.previous_transform = Some(i.transform);
+                            i.transform = next;
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+            SideEffect::SetFramingPreset(preset) if self.local => {
+                if let Some(s) = &self.session {
+                    s.runtime.local_preset(*preset);
+                }
+                return false;
             }
             SideEffect::LocalOutput(enabled) => {
                 if let Some(s) = self
@@ -241,6 +303,21 @@ impl Controller {
                     s.runtime.reset_auto_framing();
                 }
             }
+            SideEffect::StartGestureCalibration(g) if self.local => {
+                if let Some(s) = &self.session {
+                    s.runtime.start_gesture_calibration(*g);
+                }
+            }
+            SideEffect::CancelGesturePractice if self.local => {
+                if let Some(s) = &self.session {
+                    s.runtime.cancel_gesture_practice();
+                }
+            }
+            SideEffect::ClearGestureCalibration(g) if self.local => {
+                if let Some(s) = &self.session {
+                    s.runtime.clear_gesture_calibration(*g);
+                }
+            }
             SideEffect::SetTab(_)
             | SideEffect::SelectPcInput(_)
             | SideEffect::RefreshMicInputs
@@ -249,7 +326,21 @@ impl Controller {
             | SideEffect::StartPcMic(_)
             | SideEffect::SetVoice(_)
             | SideEffect::SetAudioOutputDevice(_) => return false,
-            SideEffect::SetGestureRehearsal(_)
+            SideEffect::SetPreviewEcoMode(_)
+            | SideEffect::SetLutFilter(_)
+            | SideEffect::SetLutStrength(_)
+            | SideEffect::SetVignette(_)
+            | SideEffect::LoadCustomLut
+            | SideEffect::ClearCustomLut
+            | SideEffect::LoadBackgroundImage
+            | SideEffect::ClearBackgroundImage
+            | SideEffect::SetSegFailurePolicy(_)
+            | SideEffect::SetShowThirdsGrid(_)
+            | SideEffect::SetShowZebraClipping(_)
+            | SideEffect::SetGroupFraming(_)
+            | SideEffect::SetVisionComputeMode(_)
+            | SideEffect::SetVisionMaxFps(_)
+            | SideEffect::SetGestureRehearsal(_)
             | SideEffect::SetHandGestures(_)
             | SideEffect::SetGestureMode(_)
             | SideEffect::SetAutoFraming(_)
@@ -273,10 +364,9 @@ impl Controller {
     }
     pub fn sync_effects(&self, rt: &Runtime) {
         if let Some(s) = &self.session {
-            let settings = rt.state.lock().settings.clone();
             let rehearsal = rt.state.lock().gesture_rehearsal;
             s.runtime.set_gesture_rehearsal(rehearsal);
-            s.runtime.sync_local_effects(&settings);
+            s.runtime.sync_local_effects(rt);
         }
     }
     pub fn tick(&mut self, window: &WindowHandle<AppView>, cx: &mut AsyncApp) {
@@ -291,7 +381,24 @@ impl Controller {
                         if let Some(i) = &mut app.inputs {
                             i.generation = self.generation;
                             i.scanning = false;
-                            i.names = self.devices.iter().map(|d| d.name.clone()).collect();
+                            i.names = self
+                                .devices
+                                .iter()
+                                .enumerate()
+                                .map(|(index, d)| {
+                                    if self
+                                        .devices
+                                        .iter()
+                                        .filter(|other| other.name == d.name)
+                                        .count()
+                                        > 1
+                                    {
+                                        format!("{} ({})", d.name, index + 1)
+                                    } else {
+                                        d.name.clone()
+                                    }
+                                })
+                                .collect();
                             i.message = failed
                                 .then(|| "Check camera permissions in Windows Settings.".into());
                             cx.notify();
@@ -307,18 +414,30 @@ impl Controller {
         {
             if let Some(s) = self.session.take() {
                 s.stop();
-                let success = matches!(s.worker.join(), Ok(Ok(())));
+                let failure = match s.worker.join() {
+                    Ok(Ok(())) => None,
+                    Ok(Err(e)) if e.downcast_ref::<windows::core::Error>().is_some_and(|e| e.code() == windows::Win32::Foundation::E_ACCESSDENIED) => {
+                        Some("Windows denied camera access (0x80070005). Check Camera privacy for desktop apps and close other apps using this source, then try again.")
+                    }
+                    _ => Some("Camera stopped. Check the connection and refresh the camera list."),
+                };
                 let _ = window.update(cx, |app, w, cx| {
                     app.clear_preview_in(Some(w));
                     if let Some(i) = &mut app.inputs {
+                        i.transform = Default::default();
+                        i.previous_transform = None;
+                        i.driver = Default::default();
+                        i.expanded = false;
                         i.feedback = None;
                         i.selected = None;
                         i.preview_only = false;
                         i.stopping = false;
                         i.published = false;
-                        if !success {
-                            i.message =
-                                Some("Close other camera apps and check camera access.".into());
+                        if let Some(message) = failure {
+                            i.message = Some(message.into());
+                        }
+                        if let Some(root) = &app.focus_handle {
+                            w.focus(root);
                         }
                         cx.notify();
                     }
@@ -326,6 +445,14 @@ impl Controller {
             }
         }
         if let Some(s) = &mut self.session {
+            if let Some(driver) = s.mailbox.take() {
+                let _ = window.update(cx, |app, _, cx| {
+                    if let Some(i) = &mut app.inputs {
+                        i.driver = driver;
+                        cx.notify();
+                    }
+                });
+            }
             let frame = s.runtime.frames.lock().take();
             if let Some(f) = frame.filter(|_| !s.stop.load(Ordering::Acquire)) {
                 s.last_frame = Instant::now();
@@ -335,6 +462,20 @@ impl Controller {
                     }
                     if let Some(i) = &mut app.inputs {
                         let state = s.runtime.state.lock();
+                        app.state.active_gesture = state.active_gesture;
+                        app.state
+                            .gesture_candidate
+                            .clone_from(&state.gesture_candidate);
+                        app.state.gesture_hold_progress = state.gesture_hold_progress;
+                        app.state.gesture_score = state.gesture_score;
+                        app.state.calibrating_gesture = state.calibrating_gesture;
+                        app.state.calibration_samples = state.calibration_samples;
+                        app.state.prototype_counts = state.prototype_counts;
+                        app.state.keypoint_gestures = state.keypoint_gestures;
+                        app.state.background_output = state.background_output;
+                        app.state.zebra_report = state.zebra_report;
+                        app.state.tracking_locked = state.tracking_locked;
+                        app.state.ml_status.clone_from(&state.ml_status);
                         if i.feedback != state.gesture_action {
                             i.feedback = state.gesture_action.clone();
                         }

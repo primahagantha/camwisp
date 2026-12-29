@@ -947,7 +947,7 @@ pub fn rail_with_ui(
         ],
         Tab::Capture => vec![capture_panel_with_ui(state, ui, callbacks, focus)],
         Tab::Audio => vec![audio_panel(state, focus, false)],
-        Tab::Studio => vec![studio_panel(state, ui, callbacks, focus)],
+        Tab::Studio => vec![studio_panel(state, ui, callbacks, focus, false)],
         Tab::Publish => vec![publish_panel_with_focus(state, focus)],
         Tab::Diagnostics => vec![diagnostics_panel_with_ui(state, callbacks, focus)],
     };
@@ -4706,6 +4706,7 @@ pub fn studio_panel(
     ui: RailUiState,
     callbacks: &PanelCallbacks,
     mut focus: Option<&mut FocusContext<'_>>,
+    local: bool,
 ) -> AnyElement {
     let mut children = Vec::new();
     let panel = Panel::new("Studio");
@@ -5141,31 +5142,36 @@ pub fn studio_panel(
                         })
                         .into_element(),
                 )
-                .child(
-                    Toggle::new("Focus on person", state.settings.person_focus)
-                        .id("labs-person-focus")
-                        .focus_with(focus.as_deref_mut(), "labs-person-focus")
-                        .detail(Some(if state.settings.focus_distance.is_some() {
-                            "Paused during manual focus"
-                        } else {
-                            "Works with a fixed frame on supported lenses"
-                        }))
-                        .on_change(|enabled, _, _| push_effect(SideEffect::SetPersonFocus(enabled)))
-                        .into_element(),
-                )
-                .child(
-                    Toggle::new("Meter face exposure", state.settings.face_exposure)
-                        .id("labs-face-exposure")
-                        .focus_with(focus.as_deref_mut(), "labs-face-exposure")
-                        .disabled(
-                            !state.settings.person_focus || state.settings.focus_distance.is_some(),
-                        )
-                        .detail(Some("Use the focus target for auto exposure"))
-                        .on_change(|enabled, _, _| {
-                            push_effect(SideEffect::SetFaceExposure(enabled))
-                        })
-                        .into_element(),
-                )
+                .when(!local, |el| {
+                    el.child(
+                        Toggle::new("Focus on person", state.settings.person_focus)
+                            .id("labs-person-focus")
+                            .focus_with(focus.as_deref_mut(), "labs-person-focus")
+                            .detail(Some(if state.settings.focus_distance.is_some() {
+                                "Paused during manual focus"
+                            } else {
+                                "Works with a fixed frame on supported lenses"
+                            }))
+                            .on_change(|enabled, _, _| {
+                                push_effect(SideEffect::SetPersonFocus(enabled))
+                            })
+                            .into_element(),
+                    )
+                    .child(
+                        Toggle::new("Meter face exposure", state.settings.face_exposure)
+                            .id("labs-face-exposure")
+                            .focus_with(focus.as_deref_mut(), "labs-face-exposure")
+                            .disabled(
+                                !state.settings.person_focus
+                                    || state.settings.focus_distance.is_some(),
+                            )
+                            .detail(Some("Use the focus target for auto exposure"))
+                            .on_change(|enabled, _, _| {
+                                push_effect(SideEffect::SetFaceExposure(enabled))
+                            })
+                            .into_element(),
+                    )
+                })
                 .child(
                     Toggle::new("Multi-Face", state.settings.group_framing)
                         .id("labs-group-framing")
@@ -5266,7 +5272,7 @@ pub fn studio_panel(
                         )),
                 )
                 .child(prose(
-                    "Picks a starting crop and zoom for this PC only. Your phone lens stays untouched.",
+                    "Digital zoom crops the image on this PC. Optical zoom stays unchanged.",
                 ))
                 .into_any_element(),
             Some(

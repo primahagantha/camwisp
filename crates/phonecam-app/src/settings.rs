@@ -1126,7 +1126,7 @@ fn protect_secret_for_disk(secret_hex: &str) -> std::io::Result<String> {
     Ok(secret_hex.to_string())
 }
 
-fn write_private_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_private_atomic(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let file_name = path
         .file_name()

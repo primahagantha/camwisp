@@ -19,6 +19,10 @@ Mount your phone once. Change focus, switch lenses and frame your shot from the 
 
 Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android camera controls](assets/camwisp-android-camera.png).
 
+### 1.9.0 development · Windows webcams
+
+In builds from this branch, select **Start preview** to check your framing privately. Choose **Turn output on** before selecting **CamWisp Camera** in a call. The two mirror controls let you keep text readable for viewers. Use **F11** to enter full screen and **Esc** to leave. See [Windows camera controls and troubleshooting](docs/windows-camera.md).
+
 ### 1.8.1 · Camera stability
 
 If your picture trails your movements, try **Auto** or start at 720p30. Manual resolution remains available. Software encoding at 1080p can add delay. A 30 fps setting does not guarantee continuous delivery during lens changes. Physical camera switches may take longer than 500 ms. Studio 16 can mistake a swipe for a held palm. [Compare USB and Wi-Fi locally](docs/performance-1.8.1.md).
@@ -40,7 +44,7 @@ Start at 720p30. Higher frame rates depend on the encoder, Windows camera backen
 
 ### Windows webcam input (experimental)
 
-Open the Windows desktop app and choose **Start camera** beside a webcam or a virtual camera such as NVIDIA Broadcast. Select **CamWisp Camera** in the receiving app. **Stop camera** returns to the input list. To use Android, choose **Connect phone**. When switching from Android, disconnect the phone and select **Switch input**. Windows inputs are video-only and require a compatible Media Foundation source.
+In the **1.8.1 release**, open the Windows desktop app and choose **Start camera** beside a webcam or a virtual camera such as NVIDIA Broadcast. Select **CamWisp Camera** in the receiving app. **Stop camera** returns to the input list. To use Android, choose **Connect phone**. When switching from Android, disconnect the phone and select **Switch input**. Windows inputs are video-only and require a compatible Media Foundation source.
 
 Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** returns to the studio. **Appearance** previews an accent color and interface font before saving.
 

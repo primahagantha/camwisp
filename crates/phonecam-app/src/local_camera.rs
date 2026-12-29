@@ -1,6 +1,8 @@
 //! Windows camera inputs. Discovery only reads device metadata. Activation requires
 //! an explicit selection and rechecks the symbolic link on the capture thread.
+mod controls;
 use anyhow::{ensure, Context, Result};
+pub use controls::Mailbox;
 use phonecam_media::YuvPlanes;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
@@ -12,6 +14,32 @@ use windows::{
 pub struct Device {
     pub name: String,
     link: String,
+}
+
+use phonecam_ui::views::studio::Composition;
+impl Device {
+    fn preset_path(&self) -> std::path::PathBuf {
+        use sha2::{Digest, Sha256};
+        crate::settings::data_dir().join(format!(
+            "camera-{}.json",
+            Sha256::digest(self.link.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ))
+    }
+    pub fn load_view(&self) -> Composition {
+        std::fs::read(self.preset_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Composition>(&b).ok())
+            .filter(Composition::valid)
+            .unwrap_or_default()
+    }
+    pub fn save_view(&self, view: Composition) -> Result<()> {
+        ensure!(view.valid(), "Invalid view");
+        crate::settings::write_private_atomic(&self.preset_path(), &serde_json::to_vec(&view)?)?;
+        Ok(())
+    }
 }
 
 fn eligible(name: &str) -> bool {
@@ -103,6 +131,45 @@ fn pixels(w: u32, h: u32) -> Result<usize> {
         "Unsupported camera size"
     );
     Ok(w as usize * h as usize)
+}
+
+// Compact an even, chroma-aligned rectangle in place before vision. No per-frame allocation.
+fn crop(bytes: &mut [u8], w: u32, h: u32, t: Composition) -> (u32, u32) {
+    if t.ratio == 0 && t.zoom == 0 {
+        return (w, h);
+    }
+    let (mut a, mut b) = match t.ratio {
+        1 => (16, 9),
+        2 => (4, 3),
+        3 => (1, 1),
+        4 => (9, 16),
+        _ => (w, h),
+    };
+    let (mut x, mut y) = (t.x, t.y);
+    if t.rotation % 180 != 0 {
+        if t.ratio != 0 {
+            std::mem::swap(&mut a, &mut b);
+        }
+        (x, y) = (y, -x);
+    }
+    if t.rotation >= 180 {
+        (x, y) = (-x, -y);
+    }
+    let zoom = 4 + u32::from(t.zoom);
+    let cw = ((w.min(h * a / b) * 4 / zoom) & !1).max(2);
+    let ch = ((h.min(w * b / a) * 4 / zoom) & !1).max(2);
+    let left = ((w - cw) * (x + 4) as u32 / 8) & !1;
+    let top = ((h - ch) * (y + 4) as u32 / 8) & !1;
+    for row in 0..ch + ch / 2 {
+        let src = (if row < ch {
+            top + row
+        } else {
+            h + top / 2 + row - ch
+        }) * w
+            + left;
+        bytes.copy_within(src as usize..(src + cw) as usize, (row * cw) as usize);
+    }
+    (cw, ch)
 }
 
 fn planes<'a>(nv12: &'a [u8], chroma: &'a mut [u8], w: u32, h: u32) -> Result<YuvPlanes<'a>> {
@@ -199,7 +266,8 @@ fn copy_frame(sample: &IMFSample, dst: &mut [u8]) -> Result<()> {
 pub fn capture(
     device: &Device,
     stop: &AtomicBool,
-    mut publish: impl FnMut(YuvPlanes<'_>) -> Result<()>,
+    mailbox: &Mailbox,
+    mut publish: impl FnMut(YuvPlanes<'_>, Composition) -> Result<()>,
 ) -> Result<()> {
     with_media(|| {
         let (_, handle) = devices()?
@@ -210,17 +278,18 @@ pub fn capture(
             return Ok(());
         }
         // SAFETY: Activate only the selected capture source on its owning MTA.
-        let source: IMFMediaSource = unsafe { handle.ActivateObject()? };
+        let source: IMFMediaSource =
+            unsafe { handle.ActivateObject().context("Activate video source")? };
         let result = (|| -> Result<()> {
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let attrs = attributes()?;
             // SAFETY: The reader and media types remain live for negotiation.
             let reader = unsafe {
                 attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
-                MFCreateSourceReaderFromMediaSource(&source, &attrs)?
+                MFCreateSourceReaderFromMediaSource(&source, &attrs).context("Open video reader")?
             };
             // SAFETY: Synchronous negotiation on the reader's owning thread.
-            let (yuy2, w, h) = negotiate(|subtype| unsafe {
+            let (mut yuy2, mut w, mut h) = negotiate(|subtype| unsafe {
                 let format = MFCreateMediaType()?;
                 format.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 format.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
@@ -237,19 +306,22 @@ pub fn capture(
             let mut packed = vec![0; if yuy2 { 2 * n } else { 0 }];
             let mut nv12 = vec![0; n + n / 2];
             let mut chroma = vec![0; n / 2];
+            let mut controls = controls::Controls::open(&source, &reader, stream, mailbox)?;
             while !stop.load(Ordering::Acquire) {
+                if let Some(format) = controls.poll(&reader, stream, mailbox)? {
+                    (yuy2, w, h) = format;
+                    let n = pixels(w, h)?;
+                    packed.resize(if yuy2 { 2 * n } else { 0 }, 0);
+                    nv12.resize(n + n / 2, 0);
+                    chroma.resize(n / 2, 0);
+                }
                 let mut flags = 0;
                 let mut sample = None;
                 // SAFETY: Synchronous reader writes only to the local out parameters.
                 unsafe {
-                    reader.ReadSample(
-                        stream,
-                        0,
-                        None,
-                        Some(&mut flags),
-                        None,
-                        Some(&mut sample),
-                    )?;
+                    reader
+                        .ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))
+                        .context("Read video frame")?;
                 }
                 if stop.load(Ordering::Acquire) {
                     break;
@@ -265,7 +337,13 @@ pub fn capture(
                     } else {
                         copy_frame(&sample, &mut nv12)?;
                     }
-                    publish(planes(&nv12, &mut chroma, w, h)?)?;
+                    let view = *mailbox.view.lock();
+                    let (cw, ch) = crop(&mut nv12, w, h, view);
+                    let n = (cw * ch) as usize;
+                    publish(
+                        planes(&nv12[..n + n / 2], &mut chroma[..n / 2], cw, ch)?,
+                        view,
+                    )?;
                 }
             }
             Ok(())
@@ -281,6 +359,93 @@ pub fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn composition_isolated_by_source_and_never_restores_publication() {
+        let a = Device {
+            name: "Camera".into(),
+            link: "synthetic-A".into(),
+        };
+        let b = Device {
+            name: a.name.clone(),
+            link: "synthetic-B".into(),
+        };
+        let saved = Composition {
+            ratio: 3,
+            rotation: 90,
+            output: true,
+            ..Default::default()
+        };
+        a.save_view(saved).unwrap();
+        assert_eq!(a.load_view(), saved);
+        assert_eq!(b.load_view(), Composition::default());
+        assert!(a.save_view(Composition { x: 9, ..saved }).is_err());
+        assert_eq!(a.load_view(), saved);
+    }
+
+    #[test]
+    fn crop_preserves_chroma_and_edges_across_all_aspects() {
+        let original: Vec<u8> = (0..192).collect();
+        for ratio in 0..=4 {
+            for rotation in [0, 90, 180, 270] {
+                for zoom in 0..=4 {
+                    for x in [-4, 0, 4] {
+                        for y in [-4, 0, 4] {
+                            let mut bytes = original.clone();
+                            let (w, h) = crop(
+                                &mut bytes,
+                                16,
+                                8,
+                                Composition {
+                                    ratio,
+                                    rotation,
+                                    zoom,
+                                    x,
+                                    y,
+                                    ..Default::default()
+                                },
+                            );
+                            assert!(w >= 2 && h >= 2 && w % 2 == 0 && h % 2 == 0);
+                            let offset = bytes[0] as usize;
+                            let (w, h) = (w as usize, h as usize);
+                            assert!(offset % 16 + w <= 16 && offset / 16 + h <= 8);
+                            for row in 0..h + h / 2 {
+                                let src = if row < h {
+                                    offset + row * 16
+                                } else {
+                                    128 + (offset / 32 + row - h) * 16 + offset % 16
+                                };
+                                assert_eq!(&bytes[row * w..(row + 1) * w], &original[src..src + w]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn private_mirror_is_independent_of_public_mirror() {
+        use crate::runtime::{PublishScratch, Runtime};
+        let rt = Runtime::new(&phonecam_ui::views::Settings {
+            vcam_enabled: false,
+            preview_enabled: true,
+            ..Default::default()
+        });
+        let mut scratch = PublishScratch::default();
+        for preview in [false, true] {
+            for output in [false, true] {
+                rt.orient_webcam(preview, output, 0);
+                let mut chroma = [0; 2];
+                let p = planes(&[16, 235, 16, 235, 128, 128], &mut chroma, 2, 2).unwrap();
+                assert!(!rt.publish_local(p, &mut scratch));
+                let f = rt.frames.lock().take().unwrap();
+                assert_eq!(f.bgra[0] > 200, preview);
+                assert_eq!(f.bgra[4] > 200, !preview);
+                assert!(rt.writer.lock().is_none());
+            }
+        }
+    }
+
     #[test]
     fn fallback_checks_decoded_type_and_size() {
         assert_eq!(negotiate(|t| Ok((t, 640, 480))).unwrap(), (false, 640, 480));
@@ -364,7 +529,7 @@ mod tests {
             ..Default::default()
         };
         let runtime = Runtime::new(&settings);
-        runtime.sync_output_transform(false, 90);
+        runtime.orient_webcam(false, false, 90);
         let mut scratch = PublishScratch::default();
         let mut chroma = [0; 4];
         for luma in [16, 235] {

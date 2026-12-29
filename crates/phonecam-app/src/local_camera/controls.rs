@@ -1,0 +1,321 @@
+//! Driver objects stay on the capture MTA. Only plain values cross to GPUI.
+use super::*;
+use parking_lot::Mutex;
+use phonecam_ui::views::studio::{Driver, Property, Request};
+use windows::Win32::Media::{
+    DirectShow::*, KernelStreaming::KSPROPERTY_VIDEOPROCAMP_POWERLINE_FREQUENCY,
+};
+
+#[derive(Default)]
+pub struct Mailbox {
+    pub view: Mutex<Composition>,
+    pending: Mutex<Option<Request>>,
+    state: Mutex<Option<Driver>>,
+}
+impl Mailbox {
+    pub fn request(&self, request: Request) {
+        *self.pending.lock() = Some(request);
+    }
+    pub fn take(&self) -> Option<Driver> {
+        self.state.lock().take()
+    }
+}
+
+enum Control {
+    Lens(IAMCameraControl, CameraControlProperty),
+    Image(IAMVideoProcAmp, VideoProcAmpProperty),
+}
+
+impl Control {
+    fn read(&self, label: &'static str) -> Option<Property> {
+        let (mut min, mut max, mut step, mut default, mut caps, mut value, mut flags) =
+            (0, 0, 0, 0, 0, 0, 0);
+        // SAFETY: All output addresses are distinct live locals. The interfaces never leave their owning MTA.
+        unsafe {
+            match self {
+                Self::Lens(c, id) => {
+                    c.GetRange(id.0, &mut min, &mut max, &mut step, &mut default, &mut caps)
+                        .ok()?;
+                    c.Get(id.0, &mut value, &mut flags).ok()?;
+                }
+                Self::Image(c, id) => {
+                    c.GetRange(id.0, &mut min, &mut max, &mut step, &mut default, &mut caps)
+                        .ok()?;
+                    c.Get(id.0, &mut value, &mut flags).ok()?;
+                }
+            }
+        }
+        (step > 0 && min < max && (min..=max).contains(&value) && caps & 3 != 0).then_some(
+            Property {
+                label,
+                min,
+                max,
+                step,
+                value,
+                auto: flags & 1 != 0,
+                caps,
+            },
+        )
+    }
+    fn set(&self, value: i32, auto: bool) -> Result<()> {
+        let flags = if auto { 1 } else { 2 };
+        // SAFETY: Called synchronously with driver-reported property IDs on the source thread.
+        unsafe {
+            match self {
+                Self::Lens(c, id) => c.Set(id.0, value, flags)?,
+                Self::Image(c, id) => c.Set(id.0, value, flags)?,
+            }
+        }
+        Ok(())
+    }
+}
+
+fn allowed(p: &Property, request: Option<i32>) -> bool {
+    match request {
+        None => p.caps & 1 != 0,
+        Some(value) => {
+            p.caps & 2 != 0
+                && (p.min..=p.max).contains(&value)
+                && p.step > 0
+                && (i64::from(value) - i64::from(p.min)) % i64::from(p.step) == 0
+        }
+    }
+}
+
+fn describe(mt: &IMFMediaType) -> Result<String> {
+    // SAFETY: Read only immutable attributes from a live media type.
+    unsafe {
+        let size = mt.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let (w, h) = ((size >> 32) as u32, size as u32);
+        pixels(w, h)?;
+        let rate = mt.GetUINT64(&MF_MT_FRAME_RATE).unwrap_or(0);
+        let fps = if rate as u32 == 0 || rate >> 32 == 0 {
+            "variable".to_string()
+        } else {
+            format!("{:.2} fps", (rate >> 32) as f64 / (rate as u32) as f64)
+        };
+        let subtype = mt.GetGUID(&MF_MT_SUBTYPE)?;
+        let code = subtype.data1.to_le_bytes();
+        let format = if code.iter().all(u8::is_ascii_graphic) {
+            String::from_utf8_lossy(&code).into_owned()
+        } else {
+            format!("{:08X}", subtype.data1)
+        };
+        Ok(format!("{w} × {h} · {fps} · {format}"))
+    }
+}
+
+fn select(
+    reader: &IMFSourceReader,
+    stream: u32,
+    source: &IMFMediaType,
+) -> Result<(bool, u32, u32)> {
+    // SAFETY: Synchronised between ReadSample calls, using native types from this reader only.
+    unsafe {
+        let size = source.GetUINT64(&MF_MT_FRAME_SIZE)?;
+        let rate = source.GetUINT64(&MF_MT_FRAME_RATE)?;
+        reader.Flush(stream)?;
+        reader.SetCurrentMediaType(stream, None, source)?;
+        negotiate(|subtype| {
+            let mt = MFCreateMediaType()?;
+            mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            mt.SetGUID(&MF_MT_SUBTYPE, &subtype)?;
+            mt.SetUINT64(&MF_MT_FRAME_SIZE, size)?;
+            mt.SetUINT64(&MF_MT_FRAME_RATE, rate)?;
+            reader.SetCurrentMediaType(stream, None, &mt)?;
+            let current = reader.GetCurrentMediaType(stream)?;
+            ensure!(
+                current.GetUINT64(&MF_MT_FRAME_SIZE)? == size,
+                "Unexpected dimensions"
+            );
+            Ok((
+                current.GetGUID(&MF_MT_SUBTYPE)?,
+                (size >> 32) as u32,
+                size as u32,
+            ))
+        })
+    }
+}
+
+pub(super) struct Controls {
+    modes: Vec<(String, IMFMediaType)>,
+    properties: Vec<(&'static str, Control)>,
+    requested: Option<usize>,
+    previous: Option<usize>,
+    original: IMFMediaType,
+}
+
+impl Controls {
+    pub(super) fn open(
+        source: &IMFMediaSource,
+        reader: &IMFSourceReader,
+        stream: u32,
+        mailbox: &Mailbox,
+    ) -> Result<Self> {
+        let mut modes = Vec::new();
+        // SAFETY: Enumerate synchronously, retaining the COM references only for this capture.
+        let original = unsafe {
+            for index in 0..256 {
+                let Ok(mt) = reader.GetNativeMediaType(stream, index) else {
+                    break;
+                };
+                if let Ok(label) = describe(&mt) {
+                    if mt.GetUINT64(&MF_MT_FRAME_RATE).is_ok()
+                        && !modes.iter().any(|(v, _)| v == &label)
+                    {
+                        modes.push((label, mt));
+                    }
+                }
+            }
+            reader.GetCurrentMediaType(stream)?
+        };
+        let mut properties = Vec::new();
+        if let Ok(lens) = source.cast::<IAMCameraControl>() {
+            for (label, id) in [
+                ("Focus", CameraControl_Focus),
+                ("Exposure", CameraControl_Exposure),
+                ("Zoom", CameraControl_Zoom),
+                ("Pan", CameraControl_Pan),
+                ("Tilt", CameraControl_Tilt),
+            ] {
+                properties.push((label, Control::Lens(lens.clone(), id)));
+            }
+        }
+        if let Ok(image) = source.cast::<IAMVideoProcAmp>() {
+            for (label, id) in [
+                ("White balance", VideoProcAmp_WhiteBalance),
+                ("Gain", VideoProcAmp_Gain),
+                // Optional KS extension. Never offer it unless both range and readback work.
+                (
+                    "Anti-flicker",
+                    VideoProcAmpProperty(KSPROPERTY_VIDEOPROCAMP_POWERLINE_FREQUENCY.0),
+                ),
+                ("Backlight", VideoProcAmp_BacklightCompensation),
+                ("Brightness", VideoProcAmp_Brightness),
+                ("Contrast", VideoProcAmp_Contrast),
+                ("Saturation", VideoProcAmp_Saturation),
+                ("Sharpness", VideoProcAmp_Sharpness),
+            ] {
+                properties.push((label, Control::Image(image.clone(), id)));
+            }
+        }
+        properties.retain(|(label, c)| c.read(label).is_some());
+        let controls = Self {
+            modes,
+            properties,
+            requested: None,
+            previous: None,
+            original,
+        };
+        controls.report(reader, stream, mailbox, None);
+        Ok(controls)
+    }
+    fn report(
+        &self,
+        reader: &IMFSourceReader,
+        stream: u32,
+        mailbox: &Mailbox,
+        warning: Option<&'static str>,
+    ) {
+        // SAFETY: Reader is live on the capture thread.
+        let actual = unsafe { reader.GetCurrentMediaType(stream) }
+            .ok()
+            .and_then(|mt| describe(&mt).ok())
+            .unwrap_or_else(|| "Unavailable".into());
+        let properties = self
+            .properties
+            .iter()
+            .enumerate()
+            .filter_map(|(id, (label, c))| c.read(label).map(|p| (id, p)))
+            .collect();
+        let state = Driver {
+            modes: self.modes.iter().map(|(label, _)| label.clone()).collect(),
+            requested: self.requested,
+            actual,
+            properties,
+            warning,
+        };
+        *mailbox.state.lock() = Some(state);
+    }
+    pub(super) fn poll(
+        &mut self,
+        reader: &IMFSourceReader,
+        stream: u32,
+        mailbox: &Mailbox,
+    ) -> Result<Option<(bool, u32, u32)>> {
+        let Some(request) = mailbox.pending.lock().take() else {
+            return Ok(None);
+        };
+        let mut warning = None;
+        let mut resize = None;
+        match request {
+            Request::Refresh => {}
+            Request::Adjust(index, value) => {
+                if let Some((label, c)) = self.properties.get(index) {
+                    if let Some(old) = c.read(label) {
+                        if allowed(&old, value)
+                            && (c.set(value.unwrap_or(old.value), value.is_none()).is_err()
+                                || !c.read(label).is_some_and(|p| {
+                                    p.auto == value.is_none() && value.is_none_or(|v| v == p.value)
+                                }))
+                        {
+                            let _ = c.set(old.value, old.auto);
+                            warning = Some("Camera rejected the change. Check the current value.");
+                        }
+                    }
+                }
+            }
+            Request::Format(index) => {
+                if let Some((_, mt)) = self.modes.get(index) {
+                    self.requested = Some(index);
+                    resize = Some(match select(reader, stream, mt) {
+                        Ok(format) => {
+                            self.previous = Some(index);
+                            format
+                        }
+                        Err(_) => {
+                            warning = Some("Format unavailable. Restored the previous format.");
+                            if let Some(prev) = self.previous {
+                                select(reader, stream, &self.modes[prev].1)?
+                            } else {
+                                // SAFETY: Restore the exact output type captured at initial negotiation.
+                                unsafe {
+                                    reader.SetCurrentMediaType(stream, None, &self.original)?;
+                                    let size = self.original.GetUINT64(&MF_MT_FRAME_SIZE)?;
+                                    (
+                                        self.original.GetGUID(&MF_MT_SUBTYPE)?
+                                            == MFVideoFormat_YUY2,
+                                        (size >> 32) as u32,
+                                        size as u32,
+                                    )
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        self.report(reader, stream, mailbox, warning);
+        Ok(resize)
+    }
+}
+
+#[test]
+fn driver_bounds_and_auto_are_independent() {
+    let mut p = Property {
+        label: "Focus",
+        min: -10,
+        max: 10,
+        step: 2,
+        value: 0,
+        auto: false,
+        caps: 2,
+    };
+    assert!(allowed(&p, Some(-8)));
+    assert!(!allowed(&p, Some(-9)));
+    assert!(!allowed(&p, Some(12)));
+    assert!(!allowed(&p, None));
+    p.caps = 1;
+    assert!(allowed(&p, None));
+    assert!(!allowed(&p, Some(0)));
+}

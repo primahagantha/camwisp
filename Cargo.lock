@@ -3852,7 +3852,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "phonecam-android-core"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "hex",
  "jni",
@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "phonecam-app"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -3894,7 +3894,7 @@ dependencies = [
 
 [[package]]
 name = "phonecam-core"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "hex",
  "parking_lot",
@@ -3914,7 +3914,7 @@ dependencies = [
 
 [[package]]
 name = "phonecam-framebus"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "libc",
  "thiserror 2.0.21",
@@ -3924,7 +3924,7 @@ dependencies = [
 
 [[package]]
 name = "phonecam-media"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "cc",
  "hex",
@@ -3942,7 +3942,7 @@ dependencies = [
 
 [[package]]
 name = "phonecam-protocol"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "hex",
  "hmac",
@@ -3954,7 +3954,7 @@ dependencies = [
 
 [[package]]
 name = "phonecam-ui"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "gpui",
  "image",
@@ -3962,6 +3962,7 @@ dependencies = [
  "phonecam-media",
  "phonecam-protocol",
  "qrcode",
+ "serde",
  "serde_json",
  "tracing",
  "windows 0.61.3",

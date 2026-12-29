@@ -1,0 +1,21 @@
+# Windows camera workflow for 1.9 development builds
+
+1. Start the source application first if you use a virtual input. Choose **Start preview** beside the Windows camera. A source can appear in the list even if its driver cannot deliver frames.
+2. In **Camera settings**, compare the requested capture format with the negotiated reader format. Windows may decode compressed video to NV12 or YUY2. The negotiated rate describes the format. It does not measure unique frames delivered.
+3. Choose **Mirror preview** to change only your view. Use **Mirror output** separately for viewers. Hold up printed text to check orientation. **Fit preview** keeps the edges visible. **Fill preview** may hide them.
+4. Choose an aspect ratio and digital crop before applying face tracking. Pan moves within the remaining sensor area. The crop feeds both preview and virtual output. Fixed virtual output dimensions remain in effect. **Save view for this camera** saves orientation, crop and preview fit locally. It never starts capture or enables sharing. **Undo view** swaps the most recent composition change.
+5. Open **Studio** for color, background, framing and gesture tools. On a slow laptop, try **Eco preview** and the light vision rate first. For a lower capture load select a smaller supported camera format. Eco leaves the output rate and enabled effects alone.
+6. Choose **Turn output on** and pick **CamWisp Camera** in the call. Keep audio routing separate in **Audio**. Avoid feeding CamWisp Camera into an upstream virtual source.
+7. Press **F11** or use **Full screen**. Press **Esc** or choose **Exit full screen** to return. **Pause output** keeps a private preview. **Stop camera** releases the source.
+
+## Recovery
+
+- For access denied, check Windows camera privacy for desktop apps, close competing consumers, and verify that the source application is sending video. Select **Refresh** and retry. Listing a device does not establish Media Foundation compatibility.
+- Hardware controls depend on the driver's range and current value. Use **Read current values** after changing the camera in another application. Automatic and manual settings can affect other camera clients.
+- If Windows rejects a format, CamWisp attempts to restore the previous type. If the source cannot recover, restart preview. A stalled driver may take time to release a blocking read.
+
+## Maintainer checks
+
+Use an ignored disposable directory under target for PHONECAM_DATA_DIR. Run the webcam_smoke example with --synthetic after the Cargo argument separator. It exercises F11, Esc and focused full-screen buttons with private frames. Running without arguments lists available sources. Pass one exact, explicitly authorized camera name for a private live check. Never upload test output.
+
+Separately verify source loss, unplug and reconnect, identical display names, saved views, different monitor scales, tab navigation and screen reader focus. With separate permission test each physical or virtual source in a call for 30 minutes. Compare startup, frame cadence, memory and audio synchronization with Eco on and off. Verify that controls never appear in the received video.

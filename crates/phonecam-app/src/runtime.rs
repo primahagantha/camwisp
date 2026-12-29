@@ -806,6 +806,8 @@ pub struct Runtime {
     zoom_bits: AtomicU32,
     /// Atomic mirror of `settings.output_mirror` for lock-free per-frame reads.
     output_mirror: AtomicBool,
+    // One snapshot per webcam frame. Bits 0/1 select preview/output, bits 2/3 the quarter turn.
+    webcam_transform: AtomicU32,
     /// Atomic mirror of `settings.output_rotation % 360` for lock-free per-frame reads.
     output_rotation: AtomicU32,
     /// Atomic mirror of `settings.output_width` for lock-free writer init.
@@ -839,7 +841,7 @@ pub struct Runtime {
     background_mode: Mutex<phonecam_media::BackgroundMode>,
     seg_failure_policy: Mutex<phonecam_media::SegFailurePolicy>,
     /// Decoded background image source (`RGBA8`) capped outside the hot path.
-    source_bg_image: Mutex<Option<image::RgbaImage>>,
+    source_bg_image: Mutex<Option<Arc<image::RgbaImage>>>,
     bg_image_gen: AtomicU64,
     /// Atomic mirror of `settings.auto_framing` for lock-free per-frame reads.
     auto_framing: AtomicBool,
@@ -1096,6 +1098,7 @@ impl Runtime {
             active_usb_serial: Mutex::new(None),
             zoom_bits: AtomicU32::new(1.0f32.to_bits()),
             output_mirror: AtomicBool::new(settings.output_mirror),
+            webcam_transform: AtomicU32::new(0),
             output_rotation: AtomicU32::new(settings.output_rotation % 360),
             output_width: AtomicU32::new(settings.output_width),
             output_height: AtomicU32::new(settings.output_height),
@@ -1114,7 +1117,7 @@ impl Runtime {
             portrait_blur_intensity: AtomicU32::new(settings.portrait_blur_intensity.to_bits()),
             background_mode: Mutex::new(initial_bg_mode),
             seg_failure_policy: Mutex::new(initial_seg_policy),
-            source_bg_image: Mutex::new(loaded_bg_image),
+            source_bg_image: Mutex::new(loaded_bg_image.map(Arc::new)),
             bg_image_gen: AtomicU64::new(bg_gen),
             auto_framing: AtomicBool::new(settings.auto_framing),
             person_focus: AtomicBool::new(
@@ -3479,8 +3482,17 @@ impl Runtime {
         let vcam_enabled = self.vcam_enabled.load(Ordering::Relaxed);
         let preview_needed = self.preview_enabled.load(Ordering::Relaxed)
             && self.window_visible.load(Ordering::Relaxed);
-        let mirror = self.output_mirror.load(Ordering::Relaxed);
-        let rotation = self.output_rotation.load(Ordering::Relaxed) % 360;
+        let (preview_mirror, mirror, rotation) = if scratch.local_source {
+            let v = self.webcam_transform.load(Ordering::Acquire);
+            (v & 1 != 0, v & 2 != 0, 90 * (v >> 2))
+        } else {
+            let mirror = self.output_mirror.load(Ordering::Relaxed);
+            (
+                mirror,
+                mirror,
+                self.output_rotation.load(Ordering::Relaxed) % 360,
+            )
+        };
 
         let lut_preset = u8_to_lut(self.lut_preset.load(Ordering::Relaxed));
         let lut_strength =
@@ -3544,6 +3556,18 @@ impl Runtime {
 
         let needed = planes.width as usize * planes.height as usize * 4;
 
+        let eco_preview = self.preview_eco_mode.load(Ordering::Relaxed);
+        let dims = if matches!(rotation, 90 | 270) {
+            (planes.height, planes.width)
+        } else {
+            (planes.width, planes.height)
+        };
+        let changed = scratch.last_size != Some(dims)
+            || scratch.last_preview_transform != Some((rotation, preview_mirror));
+        // With no effects or analysis the NV12 writer doesn't need BGRA.
+        // Apply Eco immediately after servicing it and skip conversion on discarded previews.
+        let early_eco =
+            eco_preview && !any_visual_fx && !any_vision && !show_zebra && preview_needed;
         if !any_visual_fx {
             // Fast zero-copy NV12 path when all visual FX are off.
             if vcam_enabled {
@@ -3584,6 +3608,9 @@ impl Runtime {
                 }
             }
 
+            if early_eco && !scratch.eco_due(pts_us, changed) {
+                return;
+            }
             if !preview_needed && !hand_gestures && !calibrating && !person_focus {
                 return;
             }
@@ -4071,17 +4098,10 @@ impl Runtime {
 
         // The framebus has already been serviced. Throttle Eco before doing
         // a full-resolution transpose, but never defer the first new orientation.
-        let eco_preview = self.preview_eco_mode.load(Ordering::Relaxed);
-        let dims = if matches!(rotation, 90 | 270) {
-            (planes.height, planes.width)
-        } else {
-            (planes.width, planes.height)
-        };
-        let changed = scratch.last_size != Some(dims)
-            || scratch.last_preview_transform != Some((rotation, mirror));
+        let mirror = preview_mirror;
         if !eco_preview {
             scratch.eco_deadline_us = None;
-        } else if !scratch.eco_due(pts_us, changed) {
+        } else if !early_eco && !scratch.eco_due(pts_us, changed) {
             return;
         }
         scratch.last_preview_transform = Some((rotation, mirror));
@@ -4807,7 +4827,7 @@ impl Runtime {
             .and_then(|s| s.to_str())
             .unwrap_or("background")
             .to_string();
-        *self.source_bg_image.lock() = Some(rgba);
+        *self.source_bg_image.lock() = Some(Arc::new(rgba));
         self.bg_image_gen.fetch_add(1, Ordering::Release);
         *self.background_mode.lock() = phonecam_media::BackgroundMode::Image;
         self.portrait_blur.store(true, Ordering::Relaxed);
@@ -4954,10 +4974,49 @@ impl Runtime {
         self.broadcast_state();
     }
 
-    /// Mirror just the desktop processing preferences, never the phone transport
-    /// or preview/output settings, into the isolated capture session.
-    pub fn sync_local_effects(&self, settings: &phonecam_ui::views::Settings) {
+    /// Pack both mirror flags and rotation into one coherent per-frame snapshot.
+    pub fn orient_webcam(&self, preview: bool, output: bool, rotation: u32) {
+        self.webcam_transform.store(
+            u32::from(preview) | (u32::from(output) << 1) | ((rotation % 360 / 90) << 2),
+            Ordering::Release,
+        );
+    }
+
+    pub fn local_preset(&self, preset: phonecam_media::effects::FramingPreset) {
+        *self.pending_framing_preset.lock() = Some(preset);
+        self.auto_framing_reset_gen.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn sync_local_effects(&self, master: &Runtime) {
+        let settings = master.state.lock().settings.clone();
+        let lut = master.custom_lut.lock().clone();
+        let has_lut = lut.is_some();
+        *self.custom_lut.lock() = lut;
+        self.has_custom_lut.store(has_lut, Ordering::Release);
+        let image = master.source_bg_image.lock().clone();
+        let mut current = self.source_bg_image.lock();
+        if !match (&*current, &image) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        } {
+            *current = image;
+            self.bg_image_gen.fetch_add(1, Ordering::Release);
+        }
+        drop(current);
+        *self.seg_failure_policy.lock() = settings.seg_failure_policy;
+        self.vignette_enabled
+            .store(settings.vignette_enabled, Ordering::Relaxed);
+        self.show_zebra_clipping
+            .store(settings.show_zebra_clipping, Ordering::Relaxed);
         let mut state = self.state.lock();
+        let old = state.settings.clone();
+        state.settings.vision_compute_mode = settings.vision_compute_mode;
+        state.settings.vision_max_fps = settings.vision_max_fps;
+        state.settings.group_framing = settings.group_framing;
+        state.settings.preview_eco_mode = settings.preview_eco_mode;
+        state.settings.lut_preset = settings.lut_preset;
+        state.settings.lut_strength = settings.lut_strength;
         let mode_changed = state.settings.gesture_mode != settings.gesture_mode;
         let reset = mode_changed
             || state.settings.auto_framing != settings.auto_framing
@@ -4973,6 +5032,17 @@ impl Runtime {
         state.settings.ar_opacity = settings.ar_opacity;
         self.sync_cached_settings_from_state(&state);
         drop(state);
+        if let Some(v) = self.vision.get() {
+            if old.vision_compute_mode != settings.vision_compute_mode {
+                v.set_compute_mode(settings.vision_compute_mode);
+            }
+            if old.vision_max_fps != settings.vision_max_fps {
+                v.set_max_fps(settings.vision_max_fps);
+            }
+            if old.group_framing != settings.group_framing {
+                v.set_group_framing(settings.group_framing);
+            }
+        }
         *self.background_mode.lock() = settings.background_mode;
         self.ar_overlay_mode.store(
             ar_overlay_to_u8(settings.ar_overlay_mode),
@@ -7839,6 +7909,42 @@ mod tests {
             assert!(scratch.eco_due(123, false));
             assert!(scratch.eco_due(124, true));
         }
+    }
+
+    #[test]
+    fn local_effects_sync_preserves_output_and_eco_cadence() {
+        let master = Runtime::new(&phonecam_ui::views::Settings {
+            preview_eco_mode: true,
+            vcam_enabled: true,
+            vision_max_fps: 15,
+            ..Default::default()
+        });
+        let rt = Runtime::new(&phonecam_ui::views::Settings {
+            preview_enabled: true,
+            vcam_enabled: false,
+            ..Default::default()
+        });
+        rt.sync_local_effects(&master);
+        assert!(!rt.vcam_enabled.load(Ordering::Acquire));
+        assert_eq!(rt.state.lock().settings.vision_max_fps, 15);
+        let mut scratch = PublishScratch {
+            local_source: true,
+            ..Default::default()
+        };
+        let frame = phonecam_media::DecodedFrame::new(4, 2, vec![128; 12], 1);
+        for i in 0..60 {
+            rt.publish_planes(
+                frame.as_planes().unwrap(),
+                1 + i * 1_000_000 / 60,
+                &mut scratch,
+            );
+            assert_eq!(rt.frames.lock().take().is_some(), i % 2 == 0);
+        }
+        rt.orient_webcam(true, false, 90);
+        rt.publish_planes(frame.as_planes().unwrap(), 990_000, &mut scratch);
+        let fresh = rt.frames.lock().take().unwrap();
+        assert_eq!((fresh.width, fresh.height, fresh.mirror), (2, 4, true));
+        assert!(rt.writer.lock().is_none());
     }
 
     #[test]
