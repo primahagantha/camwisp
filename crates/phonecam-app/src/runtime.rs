@@ -9600,7 +9600,7 @@ fn cutout_matches_face(mask: &[u8], face: Option<phonecam_media::FaceRect>) -> b
 fn strict_cutout_requires_a_current_face_inside_the_matte() {
     use phonecam_media::{FaceRect, MATTE_BYTES, MATTE_WIDTH};
     let mut mask = vec![0; MATTE_BYTES];
-    for row in mask.chunks_exact_mut(MATTE_WIDTH) {
+    for row in mask.as_chunks_mut::<MATTE_WIDTH>().0 {
         row[..MATTE_WIDTH / 2].fill(255);
     }
     assert!(plausible_cutout(&mask));
