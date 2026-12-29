@@ -268,40 +268,43 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissU
 
     var cameraGranted by remember { mutableStateOf(context.hasCameraPermission()) }
     var notificationGranted by remember { mutableStateOf(context.hasNotificationPermission()) }
-    var permissionRequested by rememberSaveable { mutableStateOf(false) }
+    var cameraNeedsSettings by rememberSaveable { mutableStateOf(false) }
+    var notificationsRequested by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHost = remember { SnackbarHostState() }
 
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        // Camera streaming does not depend on the microphone: start either way,
-        // the audio streamer simply stays silent when permission was denied.
-        viewModel.startSession()
+    fun refreshPermissions() {
+        cameraGranted = context.hasCameraPermission()
+        notificationGranted = context.hasNotificationPermission()
+        if (cameraGranted || context.shouldShowCameraRationale()) cameraNeedsSettings = false
     }
 
-    val startOrRequestAudio: () -> Unit = {
-        if (context.hasAudioPermission()) {
-            viewModel.startSession()
-        } else {
-            audioPermissionLauncher.launch(context.audioPermissionsToRequest())
-        }
+    fun handleCameraResult() {
+        refreshPermissions()
+        cameraNeedsSettings = !cameraGranted && !context.shouldShowCameraRationale()
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
-    ) { results ->
-        cameraGranted = results[Manifest.permission.CAMERA] == true || context.hasCameraPermission()
-        notificationGranted = context.hasNotificationPermission()
-        permissionRequested = true
-        if (cameraGranted) {
-            startOrRequestAudio()
+    ) {
+        handleCameraResult()
+        if (!cameraGranted) {
+            destinationOrdinal = ScreenDestination.Status.ordinal
+        } else if (!isRunning) {
+            viewModel.startSession()
         }
     }
 
-    val usbPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        cameraGranted = granted || context.hasCameraPermission()
-        permissionRequested = true
+    // Only a Settings trip initiated by Start may continue that request.
+    val startSettings = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        refreshPermissions()
+        if (cameraGranted && !isRunning) viewModel.startSession()
+    }
+
+    val usbPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        handleCameraResult()
     }
     if (usbPort != null) {
         val busy = state.phase == SessionState.Phase.STREAMING || state.phase == SessionState.Phase.CONNECTED
@@ -317,11 +320,18 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissU
                         if (context.hasCameraPermission()) {
                             dismissUsb()
                             viewModel.connectManually("127.0.0.1", usbPort)
+                        } else if (cameraNeedsSettings) {
+                            context.openAppSettings()
                         } else {
                             usbPermission.launch(Manifest.permission.CAMERA)
                         }
                     }) {
-                        Text(stringResource(if (cameraGranted) R.string.action_connect else R.string.usb_allow_camera))
+                        val label = when {
+                            cameraGranted -> R.string.action_connect
+                            cameraNeedsSettings -> R.string.permission_action_settings
+                            else -> R.string.usb_allow_camera
+                        }
+                        Text(stringResource(label))
                     }
                 },
                 dismissButton = { TextButton(onClick = dismissUsb) { Text(stringResource(R.string.action_cancel)) } },
@@ -354,8 +364,7 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissU
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                cameraGranted = context.hasCameraPermission()
-                notificationGranted = context.hasNotificationPermission()
+                refreshPermissions()
                 if (isRunning) {
                     com.phonecam.camera.service.CameraStreamService.refreshForegroundType()
                 }
@@ -371,10 +380,6 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissU
         viewModel.consumeToast()
     }
 
-    val requestCamera: () -> Unit = {
-        permissionRequested = true
-        permissionLauncher.launch(context.permissionsToRequest())
-    }
     val scanQr: () -> Unit = {
         val supported = runCatching {
             "TLSv1.3" in javax.net.ssl.SSLContext.getDefault().supportedSSLParameters.protocols
@@ -386,7 +391,20 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissU
         }
     }
     val startOrRequestCamera: () -> Unit = {
-        if (cameraGranted) startOrRequestAudio() else requestCamera()
+        refreshPermissions()
+        if (cameraNeedsSettings) {
+            startSettings.launch(context.appSettingsIntent())
+        } else {
+            val missing = context.permissionsToRequest(
+                offerNotifications = !notificationsRequested && !notificationNoteDismissed,
+            )
+            if (missing.isEmpty()) {
+                viewModel.startSession()
+            } else {
+                if (!notificationGranted) notificationsRequested = true
+                permissionLauncher.launch(missing)
+            }
+        }
     }
     val enableBlackout: () -> Unit = {
         localBlackoutActive = true
@@ -472,13 +490,13 @@ private fun PhoneCamScreen(viewModel: PhoneCamViewModel, usbPort: Int?, dismissU
                 cameraGranted = cameraGranted,
                 notificationGranted = notificationGranted,
                 notificationNoteDismissed = notificationNoteDismissed,
-                permissionRequested = permissionRequested,
+                cameraNeedsSettings = cameraNeedsSettings,
                 notice = notice,
                 noticeKind = noticeKind,
                 pairedServerName = identity.pairedServerName,
                 pairedAddress = identity.pairedAddress,
                 buildReport = buildReport,
-                onRequestCamera = requestCamera,
+                onRequestCamera = startOrRequestCamera,
                 onDismissNotificationNote = { viewModel.dismissNotificationNote() },
                 onRetry = { viewModel.retry() },
                 onCancelConnect = { viewModel.disconnectSession() },
@@ -774,7 +792,7 @@ private fun StatusBanners(
     cameraGranted: Boolean,
     notificationGranted: Boolean,
     notificationNoteDismissed: Boolean,
-    permissionRequested: Boolean,
+    cameraNeedsSettings: Boolean,
     notice: String?,
     noticeKind: NoticeKind,
     buildReport: () -> String,
@@ -788,13 +806,18 @@ private fun StatusBanners(
     val context = LocalContext.current
 
     if (!cameraGranted) {
-        if (permissionRequested && !context.shouldShowCameraRationale()) {
+        if (cameraNeedsSettings) {
             PermissionDeniedCard(onOpenSettings = { context.openAppSettings() })
         } else {
             CameraPermissionCard(onRequest = onRequestCamera)
         }
     } else if (!notificationGranted && !notificationNoteDismissed) {
-        NotificationPermissionNote(onDismiss = onDismissNotificationNote)
+        Column {
+            NotificationPermissionNote(onDismiss = onDismissNotificationNote)
+            TextButton(onClick = { context.openAppSettings() }) {
+                Text(stringResource(R.string.permission_action_settings))
+            }
+        }
     }
 
     if (state.phase == SessionState.Phase.ERROR && state.error != null) {
@@ -847,7 +870,7 @@ private fun StatusScreen(
     cameraGranted: Boolean,
     notificationGranted: Boolean,
     notificationNoteDismissed: Boolean,
-    permissionRequested: Boolean,
+    cameraNeedsSettings: Boolean,
     notice: String?,
     noticeKind: NoticeKind,
     pairedServerName: String?,
@@ -890,7 +913,7 @@ private fun StatusScreen(
             cameraGranted = cameraGranted,
             notificationGranted = notificationGranted,
             notificationNoteDismissed = notificationNoteDismissed,
-            permissionRequested = permissionRequested,
+            cameraNeedsSettings = cameraNeedsSettings,
             notice = notice,
             noticeKind = noticeKind,
             buildReport = buildReport,

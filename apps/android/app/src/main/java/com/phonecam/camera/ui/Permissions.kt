@@ -24,25 +24,18 @@ internal fun Context.hasCameraPermission(): Boolean =
     ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
         PackageManager.PERMISSION_GRANTED
 
-internal fun Context.hasAudioPermission(): Boolean =
-    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
-        PackageManager.PERMISSION_GRANTED
-
 internal fun Context.hasNotificationPermission(): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
     return ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
         PackageManager.PERMISSION_GRANTED
 }
 
-/**
- * Camera and notification permissions needed to start a foreground camera session.
- * Microphone permission is kept separate (see [audioPermissionsToRequest]): the main
- * screen requests it when starting a session, so the QR scanner's camera-only set
- * never prompts for it, and denying it does not block camera streaming.
- */
-internal fun Context.permissionsToRequest(): Array<String> = buildList {
-    add(Manifest.permission.CAMERA)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+/** Only camera access is required. Offer notifications once per session on Android 13+. */
+internal fun Context.permissionsToRequest(offerNotifications: Boolean): Array<String> = buildList {
+    if (!hasCameraPermission()) add(Manifest.permission.CAMERA)
+    if (offerNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        !hasNotificationPermission()
+    ) {
         add(Manifest.permission.POST_NOTIFICATIONS)
     }
 }.toTypedArray()
@@ -52,12 +45,6 @@ internal fun Context.permissionsToRequest(): Array<String> = buildList {
  */
 internal fun Context.qrPermissionsToRequest(): Array<String> =
     arrayOf(Manifest.permission.CAMERA)
-
-/**
- * Microphone permission, requested separately from camera and notification permissions.
- */
-internal fun Context.audioPermissionsToRequest(): Array<String> =
-    arrayOf(Manifest.permission.RECORD_AUDIO)
 
 /**
  * Whether the platform will still show a camera dialog.
@@ -70,14 +57,13 @@ internal fun Context.shouldShowCameraRationale(): Boolean {
     return activity.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)
 }
 
-/** Opens this app's page in system Settings, where the camera switch lives. */
+internal fun Context.appSettingsIntent(): Intent = Intent(
+    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+    Uri.fromParts("package", packageName, null),
+)
+
 internal fun Context.openAppSettings() {
-    startActivity(
-        Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", packageName, null),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-    )
+    startActivity(appSettingsIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 /** True when this context can host a permission request. */
