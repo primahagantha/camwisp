@@ -718,6 +718,10 @@ fn build_session_with_best_ep(
         let dml_attempt = commit_with_opt_fallback(model_path, |opt_level| {
             Ok(ort::session::builder::SessionBuilder::new(env)?
                 .with_optimization_level(opt_level)?
+                // DirectML runs the graph sequentially. Avoid creating a full
+                // CPU worker pool per resident model for fallback operators.
+                .with_intra_threads(1)?
+                .with_inter_threads(1)?
                 .with_memory_pattern(false)?
                 .with_parallel_execution(false)?
                 .with_execution_providers([ep::DirectML::default()

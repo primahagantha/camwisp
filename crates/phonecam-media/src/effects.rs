@@ -883,17 +883,75 @@ unsafe fn apply_lut_sse2(
     }
 }
 
+// Share one bounded pool across color grading and background composition.
+// Small frames and machines with two or fewer logical CPUs stay serial.
+fn effect_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .ok()?
+            .get()
+            .saturating_sub(1)
+            .min(4);
+        if threads < 2 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
+fn composite_rows(
+    pixels: &mut [u8],
+    stride: usize,
+    render: impl Fn(usize, &mut [u8]) + Sync + Send,
+) {
+    use rayon::prelude::*;
+    if pixels.len() >= 960 * 540 * 4 {
+        if let Some(pool) = effect_pool() {
+            pool.install(|| {
+                pixels
+                    .par_chunks_exact_mut(stride)
+                    .enumerate()
+                    .with_min_len(16)
+                    .for_each(|(y, row)| render(y, row))
+            });
+            return;
+        }
+    }
+    for (y, row) in pixels.chunks_exact_mut(stride).enumerate() {
+        render(y, row);
+    }
+}
+
+#[test]
+fn composite_rows_preserves_global_row_index_and_alpha() {
+    for (w, h) in [(17, 9), (1280, 721)] {
+        let mut image = vec![255; w * h * 4];
+        composite_rows(&mut image, w * 4, |y, row| {
+            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                p[0] = y as u8;
+                p[1] = x as u8;
+            }
+        });
+        assert!(image
+            .chunks_exact(4)
+            .enumerate()
+            .all(|(i, p)| p == [(i / w) as u8, (i % w) as u8, 255, 255]));
+    }
+}
+
 /// Applies a [`Lut3D`] in-place to a premultiplied BGRA buffer with continuous `strength`
 /// in `0.0..=1.0` and zero heap allocations on the hot path.
 ///
 /// Channel order: `[B, G, R, A]`. Alpha is preserved untouched.
 pub fn apply_lut_with_strength(bgra: &mut [u8], lut: &Lut3D, strength: f32) {
     use rayon::prelude::*;
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     if bgra.len() >= 1280 * 720 * 4 && strength > 0.001 {
-        if let Some(pool) =
-            POOL.get_or_init(|| rayon::ThreadPoolBuilder::new().num_threads(4).build().ok())
-        {
+        if let Some(pool) = effect_pool() {
             pool.install(|| {
                 bgra.par_chunks_mut(65536)
                     .for_each(|pixels| apply_serial(pixels, lut, strength))
@@ -2268,7 +2326,7 @@ pub fn apply_background_effect_with_matte(
         let px1 = &scratch.matte_px1;
         let wxs = &scratch.blur_wx;
 
-        for y in 0..h {
+        composite_rows(&mut bgra[..byte_len], row_bytes, |y, bgra| {
             let row_offset = y * row_bytes;
             let fy =
                 ((((2 * y as u64 + 1) * ds4_h_step_q24) >> 17) as i64 - 128).clamp(0, max_ds_y_fp);
@@ -2293,12 +2351,16 @@ pub fn apply_background_effect_with_matte(
                 if a00 >= 252 && a10 >= 252 && a01 >= 252 && a11 >= 252 {
                     continue;
                 }
-                let idx = row_offset + x * 4;
+                let idx = x * 4;
                 let (bg_b, bg_g, bg_r) = if let Some((sb, sg, sr)) = solid_rgb {
                     (sb as u32, sg as u32, sr as u32)
                 } else {
                     let img = valid_bg_img.unwrap();
-                    (img[idx] as u32, img[idx + 1] as u32, img[idx + 2] as u32)
+                    (
+                        img[row_offset + idx] as u32,
+                        img[row_offset + idx + 1] as u32,
+                        img[row_offset + idx + 2] as u32,
+                    )
                 };
                 if a00 <= 3 && a10 <= 3 && a01 <= 3 && a11 <= 3 {
                     bgra[idx] = bg_b as u8;
@@ -2352,7 +2414,7 @@ pub fn apply_background_effect_with_matte(
                 bgra[idx + 1] = (((fg * fg_a + bg_g * bg_a + 127) * 257) >> 16) as u8;
                 bgra[idx + 2] = (((fr * fg_a + bg_r * bg_a + 127) * 257) >> 16) as u8;
             }
-        }
+        });
         return;
     }
 
@@ -2537,9 +2599,7 @@ pub fn apply_background_effect_with_matte(
     let matte_px0 = &scratch.matte_px0;
     let matte_px1 = &scratch.matte_px1;
 
-    for y in 0..h {
-        let row_offset = y * row_bytes;
-
+    composite_rows(&mut bgra[..byte_len], row_bytes, |y, bgra| {
         let fy = ((((2 * y as u64 + 1) * ds4_h_step_q24) >> 17) as i64 - 128).clamp(0, max_ds_y_fp);
         let y0 = (fy >> 8) as usize;
         let wy = (fy & 0xFF) as u32;
@@ -2575,7 +2635,7 @@ pub fn apply_background_effect_with_matte(
             let w01 = inv_wx * wy;
             let w11 = wx * wy;
 
-            let idx = row_offset + x * 4;
+            let idx = x * 4;
 
             let blend_u32 = if a00 == 0 && a10 == 0 && a01 == 0 && a11 == 0 {
                 // Fast path 2: pure background -> full continuous blur amount.
@@ -2638,7 +2698,7 @@ pub fn apply_background_effect_with_matte(
             bgra[idx + 1] = ((bgra[idx + 1] as u32 * inv + bg * blend_u32 + 128) >> 8) as u8;
             bgra[idx + 2] = ((bgra[idx + 2] as u32 * inv + br * blend_u32 + 128) >> 8) as u8;
         }
-    }
+    });
 }
 
 /* ------------------------------------------------------------------ */
