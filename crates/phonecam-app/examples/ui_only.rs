@@ -201,7 +201,11 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
             let actual = window.read_with(cx, |v, _| v.tab).unwrap();
             assert_eq!(actual, tab, "shortcut {key}");
             let target = Tab::ALL[(index + 1) % Tab::ALL.len()];
+            #[cfg(all(windows,feature = "pointer-test"))]
+            let mut clicks = Vec::new();
             let mut check = |id: &str, expected: SideEffect| {
+                #[cfg(all(windows,feature = "pointer-test"))]
+                clicks.push((id.to_string(), expected.clone()));
                 for key in ["enter", "space"] {
                     window
                         .update(cx, |v, w, _| {
@@ -338,6 +342,12 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 check("appearance", SideEffect::ToggleAppearance);
                 check("toggle-panel", SideEffect::ToggleSidebar);
             }
+            #[cfg(all(windows,feature = "pointer-test"))]
+            for (id, expected) in clicks {
+                mouse_click(cx, window, &id).await;
+                assert_eq!(phonecam_ui::drain_effects(), [expected], "mouse {id}");
+                println!("mouse {id}");
+            }
             println!("{key} -> {actual:?}, activation -> {target:?}");
         }
         println!(
@@ -382,7 +392,11 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(500))
                 .await;
+            #[cfg(all(windows, feature = "pointer-test"))]
+            let mut clicks = Vec::new();
             let mut check = |id: &str, expected: E| {
+                #[cfg(all(windows, feature = "pointer-test"))]
+                clicks.push((id.to_string(), expected.clone()));
                 for key in ["enter", "space"] {
                     window
                         .update(cx, |v, w, _| {
@@ -441,6 +455,12 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     ] {
                         check(id, E::SetGestureMode(mode));
                     }
+                }
+                #[cfg(all(windows, feature = "pointer-test"))]
+                for (id, expected) in clicks {
+                    mouse_click(cx, window, &id).await;
+                    assert_eq!(phonecam_ui::drain_effects(), [expected], "mouse {id}");
+                    println!("mouse {id}");
                 }
                 continue;
             }
@@ -543,6 +563,12 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     E::SetArOverlayMode(mode),
                 );
             }
+            #[cfg(all(windows, feature = "pointer-test"))]
+            for (id, expected) in clicks {
+                mouse_click(cx, window, &id).await;
+                assert_eq!(phonecam_ui::drain_effects(), [expected], "mouse {id}");
+                println!("mouse {id}");
+            }
         }
         // Follow real navigation transitions instead of only checking queued commands.
         window
@@ -555,6 +581,24 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 cx.notify();
             })
             .unwrap();
+        #[cfg(all(windows, feature = "pointer-test"))]
+        {
+            // Wait for the Publish controls to replace Studio in the hit-test tree.
+            for _ in 0..40 {
+                if window
+                    .read_with(cx, |v, _| v.pointer_bounds("camera-options").is_some())
+                    .unwrap()
+                {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+            }
+            assert!(window
+                .read_with(cx, |v, _| v.pointer_bounds("camera-options").is_some())
+                .unwrap());
+        }
         for (id, expected) in [
             ("webcam-studio-tab", Some(E::SetTab(Tab::Studio))),
             ("webcam-studio-tab", Some(E::SetTab(Tab::Publish))),
@@ -596,6 +640,9 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     (v.tab, v.sidebar_hidden, v.inputs.as_ref().unwrap().expanded)
                 })
                 .unwrap();
+            #[cfg(all(windows, feature = "pointer-test"))]
+            mouse_click(cx, window, id).await;
+            #[cfg(not(all(windows, feature = "pointer-test")))]
             handle
                 .update(cx, |_, w, cx| {
                     w.dispatch_keystroke(Keystroke::parse("enter").unwrap(), cx)
@@ -638,10 +685,84 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     assert!(input.preview_only && !input.published);
                 })
                 .unwrap();
+            #[cfg(all(windows, feature = "pointer-test"))]
+            println!("mouse {id}");
             tested += 1;
         }
-        println!("Verified {tested} isolated webcam and Studio keyboard actions");
+        println!("Verified {tested} isolated webcam and Studio actions");
         cx.update(|cx| cx.quit()).unwrap();
     })
     .detach();
+}
+
+/// Dispatch to the GPUI hit-test tree in the synthetic window only.
+/// Scroll the actual viewport instead of activating off-screen handlers.
+#[cfg(all(windows, feature = "pointer-test"))]
+async fn mouse_click(cx: &mut gpui::AsyncApp, window: gpui::WindowHandle<AppView>, id: &str) {
+    use gpui::point;
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, POINT, WPARAM},
+        Graphics::Gdi::ClientToScreen,
+        UI::WindowsAndMessaging::{
+            PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+        },
+    };
+    let handle = gpui::AnyWindowHandle::from(window);
+    for _ in 0..65 {
+        let (rect, mask) = window
+            .read_with(cx, |v, _| v.pointer_bounds(id))
+            .unwrap()
+            .unwrap_or_else(|| panic!("Missing hit target {id}"));
+        let position = rect.center();
+        let clicked = handle
+            .update(cx, |_, w, _| {
+                let clip = mask.intersect(&Bounds::new(point(px(0.), px(0.)), w.viewport_size()));
+                let visible = clip.contains(&position);
+                let position = if visible {
+                    position
+                } else {
+                    point(
+                        position
+                            .x
+                            .clamp(clip.left() + px(2.), clip.right() - px(2.)),
+                        clip.center().y,
+                    )
+                };
+                let hwnd = HWND(phonecam_app::tray::hwnd_of(w).unwrap() as _);
+                let scale = w.scale_factor();
+                let mut pt = POINT {
+                    x: (f32::from(position.x) * scale).round() as i32,
+                    y: (f32::from(position.y) * scale).round() as i32,
+                };
+                let send = |msg, flags, pt: POINT| {
+                    let coords = LPARAM(((pt.x & 65535) | (pt.y << 16)) as isize);
+                    // SAFETY: the current synthetic test window owns this live handle.
+                    // Only value-only mouse messages are posted, with no pointers.
+                    unsafe { PostMessageW(Some(hwnd), msg, WPARAM(flags), coords).unwrap() }
+                };
+                send(WM_MOUSEMOVE, 0, pt);
+                if visible {
+                    send(WM_LBUTTONDOWN, 1, pt);
+                    send(WM_LBUTTONUP, 0, pt);
+                } else {
+                    // SAFETY: pt is writable stack storage and hwnd is live during update.
+                    assert!(unsafe { ClientToScreen(hwnd, &mut pt) }.as_bool());
+                    let delta = if rect.center().y < clip.center().y {
+                        120i16
+                    } else {
+                        -120
+                    };
+                    send(WM_MOUSEWHEEL, (delta as u16 as usize) << 16, pt);
+                }
+                visible
+            })
+            .unwrap();
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(80))
+            .await;
+        if clicked {
+            return;
+        }
+    }
+    panic!("Cannot scroll to {id}");
 }

@@ -461,7 +461,7 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
         bar = bar.child(
             div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(148.))
                 .truncate()
                 .ml(px(12.))
                 .text_color(Text::BODY)
@@ -482,7 +482,7 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                     focus,
                 ))
                 .child(button(
-                    Button::ghost("Mirror").selected(preview),
+                    Button::ghost(if preview { "Mirrored" } else { "Mirror" }).selected(preview),
                     "webcam-mirror",
                     SideEffect::LocalTransform(Composition {
                         preview: !preview,
@@ -730,7 +730,7 @@ pub fn output_panel(
                 .pt(px(16.))
                 .border_t_1()
                 .border_color(SHELL.border)
-                .child("Saved desktop effects apply. Stop the camera to change the input."),
+                .child("Open Studio to adjust effects. Stop the camera to switch inputs."),
         )
         .child(button(
             Button::new(if preview_only {

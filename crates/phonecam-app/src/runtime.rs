@@ -481,6 +481,7 @@ pub struct PublishScratch {
     pub effects_scratch: phonecam_media::EffectsScratch,
     /// Timestamp (us) of the previous FX step for frame-rate independent smoothing.
     pub last_fx_us: i64,
+    last_scratch_use_us: Option<i64>,
     /// A recycled BGRA buffer, swapped with the mailbox's previous one.
     pub spare: Vec<u8>,
     /// The last size published, so the state lock is not taken per frame.
@@ -533,6 +534,36 @@ pub struct PublishScratch {
 }
 
 impl PublishScratch {
+    // Keep short toggles warm. Never discard the active preview ring, source,
+    // user settings or tracking state when evicting temporary image storage.
+    fn manage_studio_buffers(&mut self, now: i64, active: bool) {
+        if active {
+            self.last_scratch_use_us = Some(now);
+            return;
+        }
+        let Some(last) = self.last_scratch_use_us else {
+            return;
+        };
+        if now < last {
+            self.last_scratch_use_us = Some(now);
+            return;
+        }
+        if now.saturating_sub(last) < 10_000_000 {
+            return;
+        }
+        self.last_scratch_use_us = None;
+        self.auto_framing_scratch = Vec::new();
+        self.effects_scratch = phonecam_media::EffectsScratch::new();
+        self.matte_unrotated = Vec::new();
+        self.cached_bg_bgra = Vec::new();
+        self.cached_bg_dims = (0, 0);
+        self.cached_bg_gen = 0;
+        #[cfg(windows)]
+        {
+            self.local_eco_yuv = Vec::new();
+        }
+    }
+
     fn eco_due(&mut self, pts: u64, reset: bool) -> bool {
         const PERIOD: u64 = 1_000_000 / 30;
         const TOLERANCE: u64 = 4_000;
@@ -756,6 +787,7 @@ impl Default for PublishScratch {
             auto_framing_scratch: Vec::new(),
             effects_scratch: phonecam_media::EffectsScratch::new(),
             last_fx_us: 0,
+            last_scratch_use_us: None,
             spare: Vec::new(),
             last_size: None,
             tracker: phonecam_media::AutoFramingTracker::new(1.25, 0.12),
@@ -3661,6 +3693,8 @@ impl Runtime {
             || hand_gestures
             || ar_active
             || calibrating;
+
+        scratch.manage_studio_buffers(now, portrait_blur || auto_framing || hand_gestures);
 
         // Auto-clear expired gesture HUD chips (~2.5s) even while streaming continuously.
         if self.gesture_action_expires_at_ms.load(Ordering::Relaxed) > 0 {
@@ -7744,6 +7778,32 @@ mod tests {
             "the secret must not survive"
         );
         assert!(line.message.contains("[redacted]"));
+    }
+
+    #[test]
+    fn idle_studio_reclaims_only_temporary_storage_and_rearms() {
+        let mut s = PublishScratch::default();
+        s.bgra.resize(64, 1);
+        for start in [0, 50_000_000] {
+            s.auto_framing_scratch.resize(256, 1);
+            s.matte_unrotated.resize(64, 1);
+            s.cached_bg_bgra.resize(256, 1);
+            s.cached_bg_dims = (8, 8);
+            s.cached_bg_gen = 7;
+            s.manage_studio_buffers(start, true);
+            s.manage_studio_buffers(start + 9_000_000, false);
+            s.manage_studio_buffers(start + 9_000_001, true);
+            s.manage_studio_buffers(start + 19_000_000, false);
+            assert_eq!(s.cached_bg_bgra.len(), 256);
+            s.manage_studio_buffers(start + 19_000_001, false);
+            assert_eq!(s.auto_framing_scratch.capacity(), 0);
+            assert_eq!(s.matte_unrotated.capacity(), 0);
+            assert_eq!(s.cached_bg_bgra.capacity(), 0);
+            assert_eq!(s.cached_bg_dims, (0, 0));
+            assert_eq!(s.cached_bg_gen, 0);
+            assert_eq!(s.bgra, [1; 64]);
+            assert!(s.last_scratch_use_us.is_none());
+        }
     }
 
     #[test]

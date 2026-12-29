@@ -428,6 +428,10 @@ pub fn status_strip_with_ui(
     if let Some(ctx) = focus.as_deref_mut() {
         let (handle, idx) = ctx.acquire("top-updates-btn");
         updates_btn = updates_btn.track_focus(&handle).tab_index(idx);
+        #[cfg(feature = "pointer-test")]
+        {
+            updates_btn = updates_btn.child(super::widgets::pointer_probe::marker(handle));
+        }
     }
     right_cluster = right_cluster.child(updates_btn);
 
@@ -929,6 +933,10 @@ pub fn rail_with_ui(
                     if let Some(ctx) = focus.as_deref_mut() {
                         let (handle, idx) = ctx.acquire(&format!("tab-{}", entry.index()));
                         tab_el = tab_el.track_focus(&handle).tab_index(idx);
+                        #[cfg(feature = "pointer-test")]
+                        {
+                            tab_el = tab_el.child(super::widgets::pointer_probe::marker(handle));
+                        }
                     }
 
                     tab_el.into_any_element()
@@ -4390,6 +4398,10 @@ fn camera_tiles(
             if let Some(ctx) = focus.as_deref_mut() {
                 let (handle, idx) = ctx.acquire(&focus_key);
                 row = row.track_focus(&handle).tab_index(idx);
+                #[cfg(feature = "pointer-test")]
+                {
+                    row = row.child(super::widgets::pointer_probe::marker(handle));
+                }
             }
 
             row.into_any_element()
@@ -5817,6 +5829,10 @@ pub(super) fn audio_panel(
         if let Some(ctx) = focus.as_deref_mut() {
             let (handle, tab_idx) = ctx.acquire(&row_key);
             dev_el = dev_el.track_focus(&handle).tab_index(tab_idx);
+            #[cfg(feature = "pointer-test")]
+            {
+                dev_el = dev_el.child(super::widgets::pointer_probe::marker(handle));
+            }
         }
         device_rows = device_rows.child(dev_el);
     }
@@ -7414,6 +7430,10 @@ fn pill_button(
         if let Some(ctx) = focus {
             let (handle, idx) = ctx.acquire(id_str.as_ref());
             el = el.track_focus(&handle).tab_index(idx);
+            #[cfg(feature = "pointer-test")]
+            {
+                el = el.child(super::widgets::pointer_probe::marker(handle));
+            }
         }
     }
 
@@ -7490,6 +7510,10 @@ fn pill_button_compact(
         if let Some(ctx) = focus {
             let (handle, idx) = ctx.acquire(id_str.as_ref());
             el = el.track_focus(&handle).tab_index(idx);
+            #[cfg(feature = "pointer-test")]
+            {
+                el = el.child(super::widgets::pointer_probe::marker(handle));
+            }
         }
     }
 

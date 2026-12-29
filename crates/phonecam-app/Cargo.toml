@@ -14,6 +14,9 @@ path = "src/lib.rs"
 name = "camwisp"
 path = "src/main.rs"
 
+[features]
+pointer-test = ["phonecam-ui/pointer-test"]
+
 [dependencies]
 sha2.workspace = true
 phonecam-protocol = { workspace = true }

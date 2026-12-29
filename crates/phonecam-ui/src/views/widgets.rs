@@ -83,6 +83,43 @@ impl<'a> FocusContext<'a> {
     }
 }
 
+/// Geometry only for the isolated GPUI test window. No global mouse hooks.
+#[cfg(feature = "pointer-test")]
+pub mod pointer_probe {
+    use gpui::{Bounds, FocusHandle, Pixels, Styled};
+    type Entry = (FocusHandle, Bounds<Pixels>, Bounds<Pixels>);
+    thread_local! {
+        static RECTS: std::cell::RefCell<Vec<Entry>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub fn clear() {
+        RECTS.with_borrow_mut(Vec::clear);
+    }
+
+    pub fn bounds(id: &FocusHandle) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+        RECTS.with_borrow(|items| {
+            items
+                .iter()
+                .rev()
+                .find(|item| item.0 == *id)
+                .map(|item| (item.1, item.2))
+        })
+    }
+
+    pub fn marker(id: FocusHandle) -> impl gpui::IntoElement {
+        gpui::canvas(
+            move |rect, window, _| {
+                RECTS.with_borrow_mut(|items| {
+                    items.push((id.clone(), rect, window.content_mask().bounds))
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 /// A panel: a rule, a label, and its content.
 ///
 /// A panel header is a rule and a label, not a second surface.
@@ -436,6 +473,11 @@ impl IntoElement for Button {
                 Status::DANGER.alpha(0.12),
                 Status::DANGER_TEXT,
             ),
+            (ButtonVariant::Default | ButtonVariant::Ghost, false) if self.selected => (
+                Accent::main().alpha(0.75),
+                Accent::main().alpha(0.14),
+                Text::PRIMARY,
+            ),
             (ButtonVariant::Ghost, true) => (
                 gpui::transparent_black(),
                 gpui::transparent_black(),
@@ -445,11 +487,6 @@ impl IntoElement for Button {
                 gpui::transparent_black(),
                 gpui::transparent_black(),
                 Text::MUTED,
-            ),
-            (ButtonVariant::Default, _) if self.selected => (
-                Accent::main().alpha(0.75),
-                Accent::main().alpha(0.14),
-                Text::PRIMARY,
             ),
             (ButtonVariant::Default, true) => (SHELL.control_border, SHELL.control, Text::PRIMARY),
             (ButtonVariant::Default, false) => (SHELL.control_border, SHELL.control, Text::PRIMARY),
@@ -512,6 +549,10 @@ impl IntoElement for Button {
 
             if let Some(ref handle) = self.focus_handle {
                 element = element.track_focus(handle);
+                #[cfg(feature = "pointer-test")]
+                {
+                    element = element.child(pointer_probe::marker(handle.clone()));
+                }
             }
 
             if let Some(index) = self.tab_index {
@@ -868,6 +909,10 @@ impl IntoElement for Toggle {
 
             if let Some(ref handle) = self.focus_handle {
                 row = row.track_focus(handle);
+                #[cfg(feature = "pointer-test")]
+                {
+                    row = row.child(pointer_probe::marker(handle.clone()));
+                }
             }
 
             if let Some(index) = self.tab_index {

@@ -229,6 +229,14 @@ impl AppView {
         self.tab = tab;
     }
 
+    #[cfg(feature = "pointer-test")]
+    pub fn pointer_bounds(
+        &self,
+        id: &str,
+    ) -> Option<(gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>)> {
+        widgets::pointer_probe::bounds(self.focus_handles.get(id)?)
+    }
+
     /// Move keyboard focus to a rendered control by its stable accessibility ID.
     pub fn focus_control(&self, id: &str, window: &mut gpui::Window) -> bool {
         if let Some(handle) = self.focus_handles.get(id) {
@@ -535,6 +543,8 @@ impl Default for AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "pointer-test")]
+        widgets::pointer_probe::clear();
         if self.appearance_open {
             crate::theme::appearance(self.draft_hue, &self.draft_font)
         } else {

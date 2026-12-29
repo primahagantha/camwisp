@@ -1,4 +1,6 @@
-# Windows camera workflow for 1.9 development builds
+# Webcam input
+
+These instructions cover the 1.9.0 development build on Windows.
 
 1. Start the source application first if you use a virtual input. In **Webcam list**, choose **Start preview** beside the source. A source can appear in the list even if its driver cannot deliver frames.
 2. In **Camera settings**, compare the requested capture format with the negotiated reader format. Windows may decode compressed video to NV12 or YUY2. The negotiated rate describes the format. It does not measure unique frames delivered.
@@ -16,11 +18,11 @@ If Preview falls behind Input with a portrait background, try **Eco preview**. I
 
 **Mirror preview** changes your view. **Mirror output** changes what viewers receive when sharing starts. **Reset framing** restores the original composition. Use **Undo** to return to the previous composition.
 
-## DroidCam Video
+## External webcams and virtual sources
 
-Connect your phone in the DroidCam client first. Leave that client running. In CamWisp, refresh **Webcam list** and start a private preview of **DroidCam Video**. To switch back, stop the camera and choose another input.
+If the source has a companion app, start its preview first and leave it running. In CamWisp, refresh **Webcam list**, select the source by its Windows device name and start a private preview. Stop the camera before switching inputs.
 
-CamWisp normally uses Media Foundation. If Windows denies activation of **DroidCam Video**, CamWisp also tries a video-only DirectShow graph for the same device instance and pin. This path requires a compatible YUY2 format and the Windows Sample Grabber. The reader label shows **DirectShow** when active. After a format change, CamWisp waits for the first sample before confirming the new mode. If no sample arrives, CamWisp tries to reopen the last working mode. If that fails, stop the preview and reconnect the source in its client. Camera controls appear only if the selected driver exposes a range and a readable current value. Audio remains separate. No driver installation or elevated privileges are required by this fallback.
+CamWisp normally uses Media Foundation. For a compatible virtual source that Windows denies access to through Media Foundation, CamWisp may try a video-only DirectShow graph for the same device instance and pin. This path requires a compatible YUY2 format and the Windows Sample Grabber. The reader label shows **DirectShow** when active. After a format change, CamWisp waits for the first sample before confirming the new mode. If no sample arrives, CamWisp tries to reopen the last working mode. If that fails, stop the preview and reconnect the source in its client. Camera controls appear only if the selected driver exposes a range and a readable current value. Audio remains separate. No driver installation or elevated privileges are required by this fallback.
 
 ## Recovery
 
