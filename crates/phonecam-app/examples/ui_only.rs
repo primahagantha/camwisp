@@ -1,10 +1,10 @@
 //! Render the real desktop UI with simulated inputs and no phone paired, without any transport,
 //! discovery, camera, device polling, persisted data or side-effect processing.
-use gpui::{px, size, App, AppContext, Application, Bounds, WindowBounds, WindowOptions};
+use gpui::{px, size, App, AppContext, Bounds, WindowBounds, WindowOptions};
 use phonecam_ui::views::AppView;
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    gpui_platform::application().run(|cx: &mut App| {
         cx.text_system()
             .add_fonts(phonecam_ui::bundled_fonts())
             .expect("load app fonts");
@@ -19,160 +19,163 @@ fn main() {
             },
             cx,
         );
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("CamWisp".into()),
-                        ..Default::default()
-                    }),
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("CamWisp".into()),
                     ..Default::default()
-                },
-                |_, cx| {
-                    cx.new(|cx| {
-                        let mut view = AppView::new();
-                        if !std::env::args().any(|a| a == "--phone" || a == "--smoke") {
-                            view.inputs = Some(phonecam_ui::views::studio::Inputs {
-                                names: vec![
-                                    "Integrated Camera".into(),
-                                    "Camera (NVIDIA Broadcast)".into(),
-                                ],
+                }),
+                ..Default::default()
+            },
+            |_, cx| {
+                cx.new(|cx| {
+                    let mut view = AppView::new();
+                    if !std::env::args().any(|a| a == "--phone" || a == "--smoke") {
+                        view.inputs = Some(phonecam_ui::views::studio::Inputs {
+                            names: vec![
+                                "Integrated Camera".into(),
+                                "Camera (NVIDIA Broadcast)".into(),
+                            ],
+                            ..Default::default()
+                        });
+                    }
+                    if std::env::args().any(|a| a == "--appearance") {
+                        view.toggle_appearance();
+                    }
+                    if std::env::args()
+                        .any(|s| s == "--monitor" || s == "--fullscreen" || s == "--webcam-smoke")
+                    {
+                        if let Some(i) = &mut view.inputs {
+                            i.selected = i.names.first().cloned();
+                            i.published = true;
+                        }
+                        // Synthetic SMPTE-style bars for sizing only.
+                        let mut data = Vec::with_capacity(640 * 360 * 4);
+                        for _ in 0..360 {
+                            for x in 0..640 {
+                                let k = (7 - x / 80) as u8;
+                                data.extend_from_slice(&[
+                                    (k & 1) * 180,
+                                    ((k >> 1) & 1) * 180,
+                                    ((k >> 2) & 1) * 180,
+                                    255,
+                                ]);
+                            }
+                        }
+                        view.set_preview_in(data, 640, 360, None);
+                    }
+                    if std::env::args().any(|s| s == "--about" || s == "--update") {
+                        view.show_updates = true;
+                        if std::env::args().any(|s| s == "--update") {
+                            view.state.update_status =
+                                phonecam_ui::UpdateStatus::Available(phonecam_ui::ReleaseInfo {
+                                    version: "2.0.0".into(),
+                                    tag: "v2.0.0".into(),
+                                    url: String::new(),
+                                    changelog: "Simulated update. No download.".into(),
+                                    published_at: None,
+                                });
+                        }
+                    }
+                    view.set_focus_handle(cx.focus_handle());
+                    // Connected denotes the local service, not a paired phone.
+                    view.state.status.connected = true;
+                    view.state.core =
+                        Some(if view.inputs.is_none() && view.preview_image.is_some() {
+                            phonecam_protocol::CoreState {
+                                phase: phonecam_protocol::StreamPhase::Streaming,
+                                device: Some(phonecam_protocol::DeviceIdentity {
+                                    device_id: "fixture".into(),
+                                    name: "Test pattern".into(),
+                                    model: "Simulated".into(),
+                                    android_version: 33,
+                                }),
                                 ..Default::default()
-                            });
-                        }
-                        if std::env::args().any(|a| a == "--appearance") {
-                            view.toggle_appearance();
-                        }
-                        if std::env::args().any(|s| {
-                            s == "--monitor" || s == "--fullscreen" || s == "--webcam-smoke"
-                        }) {
-                            if let Some(i) = &mut view.inputs {
-                                i.selected = i.names.first().cloned();
-                                i.published = true;
                             }
-                            // Synthetic SMPTE-style bars for sizing only.
-                            let mut data = Vec::with_capacity(640 * 360 * 4);
-                            for _ in 0..360 {
-                                for x in 0..640 {
-                                    let k = (7 - x / 80) as u8;
-                                    data.extend_from_slice(&[
-                                        (k & 1) * 180,
-                                        ((k >> 1) & 1) * 180,
-                                        ((k >> 2) & 1) * 180,
-                                        255,
-                                    ]);
-                                }
-                            }
-                            view.set_preview_in(data, 640, 360, None);
-                        }
-                        if std::env::args().any(|s| s == "--about" || s == "--update") {
-                            view.show_updates = true;
-                            if std::env::args().any(|s| s == "--update") {
-                                view.state.update_status = phonecam_ui::UpdateStatus::Available(
-                                    phonecam_ui::ReleaseInfo {
-                                        version: "2.0.0".into(),
-                                        tag: "v2.0.0".into(),
-                                        url: String::new(),
-                                        changelog: "Simulated update. No download.".into(),
-                                        published_at: None,
-                                    },
-                                );
-                            }
-                        }
-                        view.set_focus_handle(cx.focus_handle());
-                        // Connected denotes the local service, not a paired phone.
-                        view.state.status.connected = true;
-                        view.state.core =
-                            Some(if view.inputs.is_none() && view.preview_image.is_some() {
-                                phonecam_protocol::CoreState {
-                                    phase: phonecam_protocol::StreamPhase::Streaming,
-                                    device: Some(phonecam_protocol::DeviceIdentity {
-                                        device_id: "fixture".into(),
-                                        name: "Test pattern".into(),
-                                        model: "Simulated".into(),
-                                        android_version: 33,
-                                    }),
-                                    ..Default::default()
-                                }
-                            } else {
-                                phonecam_protocol::CoreState::default()
-                            });
-                        if std::env::args().any(|s| s == "--guide") {
-                            view.state.settings.hand_gestures = true;
-                            view.gesture_ref_expanded = true;
-                        }
-                        if std::env::args().any(|s| s == "--pc-mic") {
-                            view.state.pc_input = true;
-                        }
-                        if std::env::args().any(|s| s == "--webcam-smoke") {
-                            let i = view.inputs.as_mut().unwrap();
-                            i.preview_only = true;
-                            i.published = false;
-                            i.driver.actual = "Fixture".into();
-                            i.driver.modes = vec!["Fixture".into()];
-                            i.driver.properties.push((
-                                0,
-                                phonecam_ui::views::studio::Property {
-                                    label: "Focus",
-                                    min: 0,
-                                    max: 20,
-                                    step: 2,
-                                    value: 4,
-                                    caps: 3,
-                                    auto: false,
-                                },
-                            ));
-                            i.expanded = true;
-                            view.labs_expanded = true;
-                            view.state.settings.preview_eco_mode = false;
-                            view.state.settings.show_thirds_grid = false;
-                            view.state.settings.show_zebra_clipping = false;
-                        }
-                        if std::env::args().any(|s| s == "--smoke") {
-                            view.labs_expanded = true;
-                        }
-                        use phonecam_ui::views::Tab;
-                        view.set_tab(
-                            std::env::args()
-                                .find_map(|arg| {
-                                    Tab::ALL.into_iter().find(|tab| {
-                                        arg == format!("--{}", tab.label().to_lowercase())
-                                    })
-                                })
-                                .unwrap_or(Tab::Capture),
-                        );
-                        view
-                    })
-                },
-            )
-            .expect("open CamWisp UI");
-        window
-            .update(cx, |app, w, _| {
-                if let Some(handle) = app.focus_handle.as_ref() {
-                    w.focus(handle);
-                }
-                #[cfg(windows)]
-                if let Some(hwnd) = phonecam_app::tray::hwnd_of(w) {
-                    phonecam_app::tray::set_window_icon(hwnd);
-                }
-            })
-            .expect("set CamWisp icon");
-        cx.activate(true);
-        if std::env::args().any(|s| s == "--webcam-smoke") {
-            webcam_smoke(cx, window);
-        }
-        if std::env::args().any(|s| s == "--smoke") {
-            smoke(cx, window);
-        }
-        if std::env::args().any(|s| s == "--fullscreen") {
-            window
-                .update(cx, |app, w, cx| {
-                    app.fullscreen(w);
-                    cx.notify();
+                        } else {
+                            phonecam_protocol::CoreState::default()
+                        });
+                    if std::env::args().any(|s| s == "--guide") {
+                        view.state.settings.hand_gestures = true;
+                        view.gesture_ref_expanded = true;
+                    }
+                    if std::env::args().any(|s| s == "--pc-mic") {
+                        view.state.pc_input = true;
+                    }
+                    if std::env::args().any(|s| s == "--webcam-smoke") {
+                        let i = view.inputs.as_mut().unwrap();
+                        i.preview_only = true;
+                        i.published = false;
+                        i.driver.actual = "Fixture".into();
+                        i.driver.modes = vec!["Fixture".into()];
+                        i.driver.properties.push((
+                            0,
+                            phonecam_ui::views::studio::Property {
+                                label: "Focus",
+                                min: 0,
+                                max: 20,
+                                step: 2,
+                                value: 4,
+                                caps: 3,
+                                auto: false,
+                            },
+                        ));
+                        i.expanded = true;
+                        view.labs_expanded = true;
+                        view.state.settings.preview_eco_mode = false;
+                        view.state.settings.show_thirds_grid = false;
+                        view.state.settings.show_zebra_clipping = false;
+                    }
+                    if std::env::args().any(|s| s == "--smoke") {
+                        view.labs_expanded = true;
+                    }
+                    use phonecam_ui::views::Tab;
+                    view.set_tab(
+                        std::env::args()
+                            .find_map(|arg| {
+                                Tab::ALL
+                                    .into_iter()
+                                    .find(|tab| arg == format!("--{}", tab.label().to_lowercase()))
+                            })
+                            .unwrap_or(Tab::Capture),
+                    );
+                    view
                 })
-                .expect("fullscreen simulation");
-        }
+            },
+        );
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("open CamWisp UI");
+            cx.update(move |cx| {
+                window
+                    .update(cx, |app, w, cx| {
+                        if let Some(handle) = app.focus_handle.as_ref() {
+                            w.focus(handle, cx);
+                        }
+                        #[cfg(windows)]
+                        if let Some(hwnd) = phonecam_app::tray::hwnd_of(w) {
+                            phonecam_app::tray::set_window_icon(hwnd);
+                        }
+                    })
+                    .expect("set CamWisp icon");
+                cx.activate(true);
+                if std::env::args().any(|s| s == "--webcam-smoke") {
+                    webcam_smoke(cx, window);
+                }
+                if std::env::args().any(|s| s == "--smoke") {
+                    smoke(cx, window);
+                }
+                if std::env::args().any(|s| s == "--fullscreen") {
+                    window
+                        .update(cx, |app, w, cx| {
+                            app.fullscreen(w, cx);
+                            cx.notify();
+                        })
+                        .expect("fullscreen simulation");
+                }
+            });
+        })
+        .detach();
     });
 }
 
@@ -189,10 +192,10 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
         let mut tested = 0;
         for tab in Tab::ALL {
             let index = tab.index();
-            let key = format!("ctrl-{}", index + 1);
+            let key = ["ctrl-1","ctrl-2","ctrl-3","ctrl-4","ctrl-5","ctrl-6"][index];
             handle
                 .update(cx, |_, w, cx| {
-                    w.dispatch_keystroke(Keystroke::parse(&key).unwrap(), cx);
+                    w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
                 })
                 .unwrap();
             cx.background_executor()
@@ -208,8 +211,8 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 clicks.push((id.to_string(), expected.clone()));
                 for key in ["enter", "space"] {
                     window
-                        .update(cx, |v, w, _| {
-                            assert!(v.focus_control(id, w), "missing {id}")
+                        .update(cx, |v, w, cx| {
+                            assert!(v.focus_control(id, w, cx), "missing {id}")
                         })
                         .unwrap();
                     handle
@@ -356,7 +359,7 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 assert_eq!(events, [expected], "mouse {id}");
                 if let [action @ SideEffect::SetTab(_)] = events.as_slice() {
                     window.update(cx, |v, w, cx| {
-                        assert!(v.apply_navigation(action, w));
+                        assert!(v.apply_navigation(action, w, cx));
                         cx.notify();
                     }).unwrap();
                     cx.background_executor().timer(Duration::from_millis(160)).await;
@@ -380,7 +383,7 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
         println!(
             "PASS: {tested} Enter/Space actions, tab shortcuts, keyboard activation, audio routing, voice, LUTs and toolbar"
         );
-        cx.update(|cx| cx.quit()).unwrap();
+        cx.update(|cx| cx.quit());
     })
     .detach();
 }
@@ -426,8 +429,8 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 clicks.push((id.to_string(), expected.clone()));
                 for key in ["enter", "space"] {
                     window
-                        .update(cx, |v, w, _| {
-                            assert!(v.focus_control(id, w), "missing {id}")
+                        .update(cx, |v, w, cx| {
+                            assert!(v.focus_control(id, w, cx), "missing {id}")
                         })
                         .unwrap();
                     handle
@@ -665,8 +668,8 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 .timer(std::time::Duration::from_millis(250))
                 .await;
             let (tab, hidden, expanded) = window
-                .update(cx, |v, w, _| {
-                    assert!(v.focus_control(id, w), "unreachable {id}");
+                .update(cx, |v, w, cx| {
+                    assert!(v.focus_control(id, w, cx), "unreachable {id}");
                     (v.tab, v.sidebar_hidden, v.inputs.as_ref().unwrap().expanded)
                 })
                 .unwrap();
@@ -692,7 +695,7 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                                 .as_mut()
                                 .unwrap()
                                 .apply_view(Composition::default())),
-                            _ => assert!(v.apply_navigation(action, w)),
+                            _ => assert!(v.apply_navigation(action, w, cx)),
                         }
                         cx.notify();
                     }
@@ -720,7 +723,7 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
             tested += 1;
         }
         println!("Verified {tested} isolated webcam and Studio actions");
-        cx.update(|cx| cx.quit()).unwrap();
+        cx.update(|cx| cx.quit());
     })
     .detach();
 }

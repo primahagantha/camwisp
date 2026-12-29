@@ -579,7 +579,7 @@ impl Controller {
                             i.message = Some(message.into());
                         }
                         if let Some(root) = &app.focus_handle {
-                            w.focus(root);
+                            w.focus(root, cx);
                         }
                         cx.notify();
                     }

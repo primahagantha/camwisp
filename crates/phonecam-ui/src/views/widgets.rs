@@ -632,7 +632,7 @@ pub fn chip(label: impl Into<SharedString>, tone: Tone) -> AnyElement {
 pub fn chip_truncated(label: impl Into<SharedString>, tone: Tone, max_w: f32) -> AnyElement {
     div()
         .flex()
-        .flex_shrink()
+        .flex_shrink(1.0)
         .min_w(px(0.0))
         .max_w(px(max_w))
         .items_center()
@@ -685,7 +685,7 @@ pub fn key_value(
         .py(px(Space::XS))
         .child(
             div()
-                .flex_shrink()
+                .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .truncate()
                 .font(Fonts::sans())
@@ -695,7 +695,7 @@ pub fn key_value(
         )
         .child(
             div()
-                .flex_shrink()
+                .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .truncate()
                 .text_right()
@@ -1245,7 +1245,7 @@ impl IntoElement for Slider {
                             cx,
                         );
                     })
-                    .on_scroll_wheel(move |ev, window, cx| {
+                    .on_scroll(move |ev, window, cx| {
                         let is_focused = scroll_focus
                             .as_ref()
                             .is_some_and(|handle| handle.is_focused(window));

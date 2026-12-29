@@ -202,7 +202,7 @@ pub(crate) fn card_kv_row(
 /// Formats a value as text for a card row.
 pub(crate) fn card_text_val(text: impl Into<SharedString>, mono: bool) -> AnyElement {
     div()
-        .flex_shrink()
+        .flex_shrink(1.0)
         .min_w(px(0.0))
         .truncate()
         .text_right()

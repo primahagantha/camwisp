@@ -962,7 +962,7 @@ pub fn rail_with_ui(
         Tab::Diagnostics => vec![diagnostics_panel_with_ui(state, callbacks, focus)],
     };
 
-    let max_scroll_y = f32::from(scroll_handle.max_offset().height).max(0.0);
+    let max_scroll_y = f32::from(scroll_handle.max_offset().y).max(0.0);
     let scroll_y = (-f32::from(scroll_handle.offset().y)).clamp(0.0, max_scroll_y);
     let scrollbar_overlay: Option<AnyElement> = (max_scroll_y > 1.0).then(|| {
         let thumb_ratio = (1.0 / (1.0 + max_scroll_y / 420.0)).clamp(0.14, 0.72);
@@ -7003,7 +7003,7 @@ pub fn updates_modal_with_scroll(
         let mut changelog_scrollbar: Option<AnyElement> = None;
         if let Some(handle) = changelog_scroll_handle {
             scroll_box = scroll_box.track_scroll(handle);
-            let max_scroll_y = f32::from(handle.max_offset().height).max(0.0);
+            let max_scroll_y = f32::from(handle.max_offset().y).max(0.0);
             if max_scroll_y > 1.0 {
                 let scroll_y = (-f32::from(handle.offset().y)).clamp(0.0, max_scroll_y);
                 let thumb_ratio = (1.0 / (1.0 + max_scroll_y / 220.0)).clamp(0.16, 0.72);
@@ -7354,7 +7354,7 @@ fn key_value_toned(label: &str, value: &str, tone: Option<Tone>) -> AnyElement {
         )
         .child(
             div()
-                .flex_shrink()
+                .flex_shrink(1.0)
                 .min_w(px(0.0))
                 .truncate()
                 .text_right()

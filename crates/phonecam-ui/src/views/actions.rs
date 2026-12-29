@@ -69,7 +69,10 @@ mod tests {
     #[test]
     fn default_keybindings_include_all_required_shortcuts() {
         let bindings = default_keybindings();
-        for prefix in ["ctrl", "cmd"] {
+        for keys in [
+            ["ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6"],
+            ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6"],
+        ] {
             for (i, action) in [
                 "SelectTabSetup",
                 "SelectTabCapture",
@@ -81,8 +84,7 @@ mod tests {
             .iter()
             .enumerate()
             {
-                let expected =
-                    KeyBinding::new(&format!("{prefix}-{}", i + 1), SelectTabSetup, None);
+                let expected = KeyBinding::new(keys[i], SelectTabSetup, None);
                 let matched: Vec<_> = bindings
                     .iter()
                     .filter(|b| b.keystrokes() == expected.keystrokes())

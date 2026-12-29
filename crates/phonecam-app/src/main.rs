@@ -37,8 +37,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    px, size, App, AppContext, Application, Bounds, ClipboardItem, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowOptions,
+    px, size, App, AppContext, Bounds, ClipboardItem, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowOptions,
 };
 use phonecam_protocol::LogLevel;
 use phonecam_ui::theme::Timing;
@@ -81,8 +81,8 @@ impl Drop for MultimediaTimerGuard {
 }
 
 fn main() -> anyhow::Result<()> {
-    let console_flag = match cli::parse_args(std::env::args().skip(1)) {
-        cli::CliAction::RunGui { console } => console,
+    let (console_flag, phone) = match cli::parse_args(std::env::args().skip(1)) {
+        cli::CliAction::RunGui { console, phone } => (console, phone),
         cli::CliAction::Help => {
             cli::write_line(cli::format_usage(), false);
             std::process::exit(cli::EXIT_OK);
@@ -103,6 +103,8 @@ fn main() -> anyhow::Result<()> {
         }
     };
 
+    #[cfg(not(windows))]
+    let _ = phone;
     let _single_instance = match tray::acquire_single_instance_or_focus() {
         Some(guard) => guard,
         None => return Ok(()),
@@ -118,7 +120,7 @@ fn main() -> anyhow::Result<()> {
     logging::init(settings.log_level);
     tracing::info!("CamWisp starting");
 
-    Application::new().run(move |cx: &mut App| {
+    gpui_platform::application().run(move |cx: &mut App| {
         if let Err(err) = cx.text_system().add_fonts(phonecam_ui::bundled_fonts()) {
             tracing::warn!(?err, "failed to load bundled UI fonts");
         }
@@ -170,51 +172,66 @@ fn main() -> anyhow::Result<()> {
         });
 
         let initial_title = title_for(&runtime.state.lock());
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(window_bounds),
-                    window_min_size: Some(size(px(900.0), px(640.0))),
-                    window_background: WindowBackgroundAppearance::Opaque,
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some(initial_title.into()),
-                        ..Default::default()
-                    }),
+        let root = view.clone();
+        let opening = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(window_bounds),
+                window_min_size: Some(size(px(900.0), px(640.0))),
+                window_background: WindowBackgroundAppearance::Opaque,
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(initial_title.into()),
                     ..Default::default()
-                },
-                |_, _cx| view.clone(),
-            )
-            .expect("could not open the window");
-
-        // Focus the root view on open so shortcuts and navigation work immediately
-        let hwnd = window
-            .update(cx, |view, window, _cx| {
-                if let Some(focus_handle) = view.focus_handle.as_ref() {
-                    window.focus(focus_handle);
+                }),
+                ..Default::default()
+            },
+            move |_, _cx| root,
+        );
+        cx.spawn(async move |cx| {
+            let window = match opening.await {
+                Ok(window) => window,
+                Err(error) => {
+                    tracing::error!("Could not open CamWisp: {error}");
+                    cx.update(|cx| cx.quit());
+                    return;
                 }
-                tray::hwnd_of(window)
-            })
-            .unwrap_or(None);
+            };
+            cx.update(move |cx| {
+                // Focus the root view on open so shortcuts and navigation work immediately
+                let hwnd = window
+                    .update(cx, |view, window, cx| {
+                        if let Some(focus_handle) = view.focus_handle.as_ref() {
+                            window.focus(focus_handle, cx);
+                        }
+                        tray::hwnd_of(window)
+                    })
+                    .unwrap_or(None);
 
-        if let Some(hwnd) = hwnd {
-            tray::set_window_icon(hwnd);
-            tray::set_window_always_on_top(hwnd, settings.always_on_top);
-        }
+                if let Some(hwnd) = hwnd {
+                    tray::set_window_icon(hwnd);
+                    tray::set_window_always_on_top(hwnd, settings.always_on_top);
+                }
 
-        // The window pulls state and frames when the runtime signals a
-        // change (see start_ui_pump): a push per decoded frame would
-        // re-render the whole window 30 times a second for a change that
-        // only affects one image.
-        start_ui_pump(cx, window, view.clone(), runtime.clone(), hwnd);
+                // The window pulls state and frames when the runtime signals a
+                // change (see start_ui_pump): a push per decoded frame would
+                // re-render the whole window 30 times a second for a change that
+                // only affects one image.
+                start_ui_pump(cx, window, view.clone(), runtime.clone(), hwnd);
 
-        // Drain the effects the panels asked for.
-        start_effect_pump(cx, window, view.clone(), runtime.clone(), hwnd);
+                // Drain the effects the panels asked for.
+                start_effect_pump(cx, window, view.clone(), runtime.clone(), hwnd);
+                #[cfg(windows)]
+                if phone {
+                    phonecam_ui::push_effect(SideEffect::UseAndroid);
+                }
 
-        // The tray, and the close-to-hide behaviour it exists for.
-        start_tray(cx, window, view.clone(), runtime.clone());
-        start_tray_pump(cx, window, view.clone(), runtime.clone());
+                // The tray, and the close-to-hide behaviour it exists for.
+                start_tray(cx, window, view.clone(), runtime.clone());
+                start_tray_pump(cx, window, view.clone(), runtime.clone());
 
-        cx.activate(true);
+                cx.activate(true);
+            });
+        })
+        .detach();
     });
 
     Ok(())
@@ -604,23 +621,28 @@ fn start_ui_pump(
 }
 
 /// Performs whatever the user clicked.
-fn start_android(runtime: &std::sync::Arc<Runtime>) {
-    match runtime.start() {
-        Some(port) => tracing::info!("listening for a phone on {port}"),
-        None => runtime.set_notice(
+fn start_android(runtime: &std::sync::Arc<Runtime>) -> bool {
+    const NOTICE: &str = "core-error:port_unavailable";
+    let Some(port) = runtime.start() else {
+        runtime.set_notice(
             phonecam_ui::views::FailureCode::Generic,
             vec![(
                 "message".into(),
-                "Port 48721 is in use. Another CamWisp may be running.".into(),
+                "Could not open the phone connection. Close any other CamWisp instance and retry."
+                    .into(),
             )],
-            "core-error:port_unavailable",
-        ),
-    }
+            NOTICE,
+        );
+        return false;
+    };
+    tracing::info!("listening for a phone on {port}");
+    runtime.state.lock().dismiss_notice(NOTICE);
     if runtime.state.lock().settings.auto_connect_usb {
         runtime.refresh_usb();
     }
     runtime.start_device_checks();
     runtime.broadcast_state();
+    true
 }
 fn start_effect_pump(
     cx: &mut App,
@@ -773,7 +795,7 @@ fn apply_effect(
                 runtime.refresh_mic_inputs();
             }
             let _ = window.update(cx, |app, w, cx| {
-                if app.apply_navigation(&effect, w) {
+                if app.apply_navigation(&effect, w, cx) {
                     cx.notify();
                 }
             });
@@ -798,7 +820,7 @@ fn apply_effect(
                     state.settings.interface_font = settings.interface_font.clone();
                     state.settings.accent_hue = settings.accent_hue;
                 }
-                let _ = view.update(cx, |app, cx| {
+                view.update(cx, |app, cx| {
                     app.appearance_open = false;
                     app.state.settings = settings;
                     cx.notify();
@@ -1161,8 +1183,8 @@ fn apply_effect(
                 Ok(path) => {
                     runtime.log_info(&format!("diagnostics exported to {}", path.display()));
                     let path_str = path.to_string_lossy().to_string();
-                    let _ =
-                        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(path_str)));
+
+                    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(path_str)));
                     runtime.state.lock().set_toast(
                         format!("Diagnostics exported to {}", path.display()),
                         Timing::TOAST_MS as i64,
@@ -1179,38 +1201,27 @@ fn apply_effect(
         }
         SideEffect::CopyDiagnosticsReport => {
             let report = runtime.generate_diagnostics_report();
-            let copied = cx
-                .update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(report)))
-                .is_ok();
-            {
-                let mut state = runtime.state.lock();
-                if copied {
-                    state.set_toast(
-                        "Diagnostics report copied to clipboard",
-                        Timing::TOAST_MS as i64,
-                    );
-                } else {
-                    state.set_toast("Could not copy diagnostics report", Timing::TOAST_MS as i64);
-                }
-            }
+            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(report)));
+            runtime.state.lock().set_toast(
+                "Diagnostics report copied to clipboard",
+                Timing::TOAST_MS as i64,
+            );
             runtime.bump_state_version();
         }
         SideEffect::ToggleInstallQr => {
             view.update(cx, |app, cx| {
                 app.install_qr = !app.install_qr;
                 cx.notify();
-            })
-            .ok();
+            });
         }
         SideEffect::SelectPairingNetwork(index) => {
             view.update(cx, |app, cx| {
                 app.pairing_network = index;
                 cx.notify();
-            })
-            .ok();
+            });
         }
         SideEffect::CopyPairingPayload => {
-            let selected_network = view.update(cx, |app, _| app.pairing_network).unwrap_or(0);
+            let selected_network = view.update(cx, |app, _| app.pairing_network);
             let payload = {
                 let state = runtime.state.lock();
                 let payloads = state
@@ -1224,13 +1235,10 @@ fn apply_effect(
                     Some(payloads[selected_network.min(payloads.len() - 1)].clone())
                 }
             };
-            let copied = payload
-                .filter(|p| !p.is_empty())
-                .map(|p| {
-                    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(p)))
-                        .is_ok()
-                })
-                .unwrap_or(false);
+            let copied = payload.filter(|p| !p.is_empty()).is_some_and(|p| {
+                cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(p)));
+                true
+            });
             {
                 let mut state = runtime.state.lock();
                 if copied {
@@ -1257,12 +1265,10 @@ fn apply_effect(
         SideEffect::InstallUpdate => {
             #[cfg(windows)]
             {
-                let busy = view
-                    .update(cx, |app, _| {
-                        app.inputs.as_ref().is_some_and(|i| i.selected.is_some())
-                            || app.state.has_camera_picture()
-                    })
-                    .unwrap_or(true);
+                let busy = view.update(cx, |app, _| {
+                    app.inputs.as_ref().is_some_and(|i| i.selected.is_some())
+                        || app.state.has_camera_picture()
+                });
                 if busy {
                     runtime
                         .state
@@ -1367,7 +1373,7 @@ fn handle_tray_command(
         }
         tray::TrayCommand::ShowPairing => {
             phonecam_ui::push_effect(SideEffect::UseAndroid);
-            let _ = view.update(cx, |app, cx| {
+            view.update(cx, |app, cx| {
                 app.tab = Tab::Setup;
                 cx.notify();
             });
@@ -1387,14 +1393,14 @@ fn handle_tray_command(
             runtime.publish_disconnected_slate("quit from tray");
             *runtime.tray.lock() = None;
             runtime.log_info("quit from the tray");
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         }
         tray::TrayCommand::OpenMenu => {
             // The menu is built from the state as it is now, so a
             // tick in it cannot disagree with the window.
             let state = runtime.state.lock().clone();
             let mut menu = tray::build_menu(&state);
-            let _ = view.update(cx, |app, _| {
+            view.update(cx, |app, _| {
                 if let Some(i) = &app.inputs {
                     menu.local_input = true;
                     menu.streaming = i.selected.is_some();

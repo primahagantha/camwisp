@@ -4,7 +4,7 @@ fn main() {}
 
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
-    use gpui::{AnyWindowHandle, App, AppContext, Application, Keystroke, WindowOptions};
+    use gpui::{AnyWindowHandle, App, AppContext, Keystroke, WindowOptions};
     use phonecam_app::{
         local_camera,
         runtime::{PublishScratch, Runtime},
@@ -53,22 +53,23 @@ fn main() -> anyhow::Result<()> {
             .add_fonts(phonecam_ui::bundled_fonts())
             .unwrap();
         phonecam_ui::bind_keys(cx);
-        let window = cx
-            .open_window(WindowOptions::default(), |_, cx| {
-                cx.new(|cx| {
-                    let mut view = AppView::new();
-                    view.inputs = Some(Inputs {
-                        selected: Some(name),
-                        preview_only: true,
-                        ..Default::default()
-                    });
-                    view.set_focus_handle(cx.focus_handle());
-                    view
-                })
+        let opening = cx.open_window(WindowOptions::default(), move |_, cx| {
+            cx.new(|cx| {
+                let mut view = AppView::new();
+                view.inputs = Some(Inputs {
+                    selected: Some(name),
+                    preview_only: true,
+                    ..Default::default()
+                });
+                view.set_focus_handle(cx.focus_handle());
+                view
             })
-            .unwrap();
+        });
+        cx.spawn(async move |cx| {
+            let window = opening.await.unwrap();
+            cx.update(move |cx| {
         window
-            .update(cx, |v, w, _| w.focus(v.focus_handle.as_ref().unwrap()))
+            .update(cx, |v, w, cx| w.focus(v.focus_handle.as_ref().unwrap(), cx))
             .unwrap();
         let handle = AnyWindowHandle::from(window);
         let stop = Arc::new(AtomicBool::new(false));
@@ -297,7 +298,7 @@ fn main() -> anyhow::Result<()> {
                     // Exercise loss while full screen, with no further frames handed to the view.
                     window
                         .update(cx, |v, w, cx| {
-                            v.fullscreen(w);
+                            v.fullscreen(w, cx);
                             cx.notify();
                         })
                         .unwrap();
@@ -317,11 +318,11 @@ fn main() -> anyhow::Result<()> {
                         .timer(Duration::from_millis(400))
                         .await;
                     ok &= window
-                        .update(cx, |v, w, _| {
+                        .update(cx, |v, w, cx| {
                             !v.focus_preview
                                 && !w.is_fullscreen()
                                 && v.preview_image.is_none()
-                                && v.focus_control("source-refresh", w)
+                                && v.focus_control("source-refresh", w, cx)
                         })
                         .unwrap_or(false);
                     break;
@@ -334,7 +335,7 @@ fn main() -> anyhow::Result<()> {
                 if key == "enter" {
                     let id = if expected { "exit-full" } else { "fullscreen" };
                     if !window
-                        .update(cx, |v, w, _| v.focus_control(id, w))
+                        .update(cx, |v, w, cx| v.focus_control(id, w, cx))
                         .unwrap_or(false)
                     {
                         break;
@@ -349,7 +350,7 @@ fn main() -> anyhow::Result<()> {
                     if matches!(e, SideEffect::ToggleFocusPreview) {
                         window
                             .update(cx, |v, w, cx| {
-                                v.fullscreen(w);
+                                v.fullscreen(w, cx);
                                 cx.notify();
                             })
                             .unwrap();
@@ -381,10 +382,12 @@ fn main() -> anyhow::Result<()> {
                     Err(_) => eprintln!("Worker failed"),
                 }
             }
-            cx.update(|cx| cx.quit()).unwrap();
+            cx.update(|cx| cx.quit());
+        }).detach();
+        });
         }).detach();
     };
-    Application::new().run(run);
+    gpui_platform::application().run(run);
     anyhow::ensure!(passed.load(Ordering::Acquire), "Incomplete preview test");
     Ok(())
 }

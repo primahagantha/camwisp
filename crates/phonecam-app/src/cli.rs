@@ -22,7 +22,7 @@ pub const EXIT_INVALID_ARGS: i32 = 2;
 /// Parsed top-level CLI invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CliAction {
-    RunGui { console: bool },
+    RunGui { console: bool, phone: bool },
     Help,
     Version { json: bool },
     Status { json: bool },
@@ -52,6 +52,7 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut console = false;
+    let mut phone = false;
     let mut json = false;
     let mut want_help = false;
     let mut want_version = false;
@@ -64,12 +65,16 @@ where
             "--status" => want_status = true,
             "--json" => json = true,
             "--console" => console = true,
+            "--phone" => phone = true,
             other => return CliAction::Invalid(format!("Unknown argument: {other}")),
         }
     }
 
     if want_help {
         return CliAction::Help;
+    }
+    if phone && (want_version || want_status) {
+        return CliAction::Invalid("--phone requires GUI mode".to_string());
     }
     if want_version && want_status {
         return CliAction::Invalid("Cannot combine --version and --status".to_string());
@@ -90,19 +95,20 @@ where
         return CliAction::Invalid("--json requires --status or --version".to_string());
     }
 
-    CliAction::RunGui { console }
+    CliAction::RunGui { console, phone }
 }
 
 /// Returns CLI usage text and exit code documentation.
 pub fn format_usage() -> &'static str {
     "CamWisp Desktop (Android-to-PC webcam)\n\
      Usage:\n\
-       camwisp [--console]\n\
+       camwisp [--console] [--phone]\n\
        camwisp --version [--json]\n\
        camwisp --status [--json]\n\
        camwisp --help\n\
      \n\
      Options:\n\
+       --phone        Select Android phone on startup (Windows)\n\
        --console      Attach to parent console or open a debug console window\n\
        --version, -V  Print version metadata and exit\n\
        --status       Print read-only local diagnostics without launching the GUI\n\
@@ -292,12 +298,29 @@ mod tests {
     fn parses_supported_cli_flags_and_rejects_invalid_combos() {
         assert_eq!(
             parse_args(Vec::<String>::new()),
-            CliAction::RunGui { console: false }
+            CliAction::RunGui {
+                console: false,
+                phone: false
+            }
         );
         assert_eq!(
             parse_args(["--console".into()]),
-            CliAction::RunGui { console: true }
+            CliAction::RunGui {
+                console: true,
+                phone: false
+            }
         );
+        assert_eq!(
+            parse_args(["--phone".into()]),
+            CliAction::RunGui {
+                console: false,
+                phone: true
+            }
+        );
+        assert!(matches!(
+            parse_args(["--phone".into(), "--status".into()]),
+            CliAction::Invalid(_)
+        ));
         assert_eq!(parse_args(["--help".into()]), CliAction::Help);
         assert_eq!(parse_args(["-h".into()]), CliAction::Help);
         assert_eq!(

@@ -4222,6 +4222,28 @@ fn vision_worker_loop(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn idle_model_expires_independently_and_reuse_resets_deadline() {
+        let now = Instant::now();
+        let timeout = Duration::from_secs(3);
+        let mut hand = ModelActivity {
+            backend: MlBackendStatus::OnnxDirectMl,
+            last_used: None,
+        };
+        let mut face = ModelActivity {
+            backend: MlBackendStatus::OnnxCpu,
+            last_used: None,
+        };
+        for model in [&mut hand, &mut face] {
+            assert!(!model.expired(true, now, timeout));
+            assert!(!model.expired(false, now + timeout - Duration::from_millis(1), timeout));
+        }
+        assert!(!face.expired(true, now + timeout, timeout));
+        assert!(hand.expired(false, now + timeout, timeout));
+        assert!(!face.expired(false, now + timeout, timeout));
+        assert!(!ModelActivity::default().expired(false, now + timeout, timeout));
+    }
+
+    #[test]
     fn stale_and_misaligned_controls_are_ignored() {
         let mut snapshot = VisionSnapshot {
             frame_seq: 1,

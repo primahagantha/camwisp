@@ -225,6 +225,7 @@ Never. All H.264 decoding, 3D LUT color grading, auto-framing, portrait blur, an
 ## Documentation & Troubleshooting
 
 - **Docs**: [Architecture](docs/architecture.md) · [Platform Support](docs/platform-support.md) · [Pro & Labs Features](docs/pro-features.md) · [Benchmarks](docs/benchmarks.md) · [Motion Ad Script](docs/motion-ad-script.md) · [v1.6.1 Plan](docs/v1.6.1-plan.md) · [Distribution & Signing](docs/DISTRIBUTION.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [LLMs Index](llms.txt) · [Changelog](CHANGELOG.md)
+- **Start in phone mode on Windows**: Run `camwisp.exe --phone` to skip the input picker. Your saved pairing and streaming preferences still apply.
 - **CLI & Agent Diagnostics**: Run `camwisp.exe --help`, `camwisp.exe --version --json`, or `camwisp.exe --status --json` (read-only; exits `0`, `1`, or `2`). Check virtual camera registration with `phonecam-vcam-register.exe --status --json` (exits `0` when enumerable, `1` when missing).
 - **Wi-Fi discovery fails**: Ensure PC and phone share the same subnet (guest Wi-Fi / client isolation blocks UDP `48720` and TCP `48721`), allow `camwisp.exe` on Private networks in Windows Firewall, or scan the QR code directly.
 - **USB not detected**: Enable **Developer options -> USB debugging** on Android and accept the RSA authorization prompt on the phone screen.

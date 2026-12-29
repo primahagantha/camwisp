@@ -48,6 +48,13 @@ impl std::fmt::Debug for TlsIdentity {
     }
 }
 
+// Keep the existing provider on all supported ABIs. Switching providers
+// requires separate Android linker and TLS interoperability validation.
+#[allow(deprecated)]
+fn transport_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 impl TlsIdentity {
     /// Generates a fresh ECDSA P-256 self-signed X.509 v3 DER certificate and PKCS#8 key.
     pub fn generate() -> Result<Self, TlsError> {
@@ -126,7 +133,7 @@ impl TlsIdentity {
 
     /// Builds a `rustls::ServerConfig` restricted strictly to TLS 1.3.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = transport_provider();
         let cert = CertificateDer::from(self.cert_der.clone());
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key_pkcs8_der.clone()));
         let config = ServerConfig::builder_with_provider(provider)
@@ -148,7 +155,7 @@ pub fn pinned_client_config(expected_sha256_hex: &str) -> Result<Arc<ClientConfi
     if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(TlsError::InvalidFingerprint);
     }
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = transport_provider();
     let verifier = Arc::new(PinnedCertVerifier {
         expected_sha256: expected,
         provider: provider.clone(),

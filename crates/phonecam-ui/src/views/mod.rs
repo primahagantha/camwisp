@@ -155,7 +155,7 @@ impl AppView {
             }
     }
 
-    pub fn fullscreen(&mut self, window: &mut Window) {
+    pub fn fullscreen(&mut self, window: &mut Window, cx: &mut gpui::App) {
         if !self.focus_preview
             && (self.appearance_open
                 || self.show_updates
@@ -168,7 +168,7 @@ impl AppView {
             // The button used to enter or leave is removed on the next render.
             // Keep keyboard events on a focus handle that survives both layouts.
             if let Some(root) = &self.focus_handle {
-                window.focus(root);
+                window.focus(root, cx);
             }
             self.focus_preview = !self.focus_preview;
             if self.focus_preview != window.is_fullscreen() {
@@ -178,10 +178,15 @@ impl AppView {
     }
     /// Shared by the desktop effect pump and the isolated control test.
     /// Only navigation may run here. Device, network and output actions stay in the app.
-    pub fn apply_navigation(&mut self, effect: &SideEffect, window: &mut Window) -> bool {
+    pub fn apply_navigation(
+        &mut self,
+        effect: &SideEffect,
+        window: &mut Window,
+        cx: &mut gpui::App,
+    ) -> bool {
         match effect {
             SideEffect::SetTab(tab) => self.set_tab(*tab),
-            SideEffect::ToggleFocusPreview => self.fullscreen(window),
+            SideEffect::ToggleFocusPreview => self.fullscreen(window, cx),
             SideEffect::ToggleAppearance => self.toggle_appearance(),
             SideEffect::ToggleSidebar => self.sidebar_hidden = !self.sidebar_hidden,
             SideEffect::ToggleAbout => self.show_updates = !self.show_updates,
@@ -238,9 +243,9 @@ impl AppView {
     }
 
     /// Move keyboard focus to a rendered control by its stable accessibility ID.
-    pub fn focus_control(&self, id: &str, window: &mut gpui::Window) -> bool {
+    pub fn focus_control(&self, id: &str, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         if let Some(handle) = self.focus_handles.get(id) {
-            window.focus(handle);
+            window.focus(handle, cx);
             true
         } else {
             false
@@ -255,7 +260,12 @@ impl AppView {
     /// the modal is focused yet -- e.g. right after the modal opens, or
     /// when the strip that had focus belonged to the disabled control the
     /// list just excluded.
-    pub fn cycle_modal_focus(&self, window: &mut Window, forward: bool) -> bool {
+    pub fn cycle_modal_focus(
+        &self,
+        window: &mut Window,
+        forward: bool,
+        cx: &mut gpui::App,
+    ) -> bool {
         let Some(ids) = (if self.appearance_open {
             Some(vec![
                 "Mint",
@@ -307,7 +317,7 @@ impl AppView {
             None if forward => 0,
             None => len - 1,
         };
-        window.focus(&handles[next]);
+        window.focus(&handles[next], cx);
         true
     }
 
@@ -554,7 +564,7 @@ impl Render for AppView {
             )
         }
         if self.focus_preview && !self.can_focus_preview() {
-            self.fullscreen(window);
+            self.fullscreen(window, cx);
         }
         // GPUI re-rendering is driven on demand via cx.notify() when new frames or state updates arrive,
         // avoiding continuous spinning at 144Hz.
@@ -1140,7 +1150,7 @@ impl Render for AppView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleFocusPreview, window, cx| {
-                this.fullscreen(window);
+                this.fullscreen(window, cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ExitFocusPreview, window, cx| {
@@ -1156,7 +1166,7 @@ impl Render for AppView {
                     this.show_preferences = false;
                     cx.notify();
                 } else if this.focus_preview {
-                    this.fullscreen(window);
+                    this.fullscreen(window, cx);
                     cx.notify();
                 }
             }))
@@ -1192,14 +1202,14 @@ impl Render for AppView {
                 this.set_tab(Tab::Diagnostics);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &TabNext, window, _cx| {
-                if !this.cycle_modal_focus(window, true) {
-                    window.focus_next();
+            .on_action(cx.listener(|this, _: &TabNext, window, cx| {
+                if !this.cycle_modal_focus(window, true, cx) {
+                    window.focus_next(cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &TabPrev, window, _cx| {
-                if !this.cycle_modal_focus(window, false) {
-                    window.focus_prev();
+            .on_action(cx.listener(|this, _: &TabPrev, window, cx| {
+                if !this.cycle_modal_focus(window, false, cx) {
+                    window.focus_prev(cx);
                 }
             }))
             .flex()
