@@ -914,7 +914,9 @@ pub fn rail_with_ui(
                                 style.text_color(Text::HEADING).bg(SHELL.hover.alpha(0.55))
                             }
                         })
-                        .focus(|style| style.border_color(Accent::hover()))
+                        // Reserve the underline for the active panel. Keyboard focus
+                        // can move independently before Enter or Space activates it.
+                        .focus(|style| style.bg(Accent::main().alpha(0.18)))
                         .tooltip(move |_window, cx| {
                             let tip = hint_text;
                             cx.new(|_| TooltipText(SharedString::from(tip))).into()

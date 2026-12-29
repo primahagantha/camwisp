@@ -348,9 +348,31 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 check("toggle-panel", SideEffect::ToggleSidebar);
             }
             #[cfg(all(windows,feature = "pointer-test"))]
+            clicks.sort_by_key(|(_, effect)| matches!(effect, SideEffect::SetTab(_)));
+            #[cfg(all(windows,feature = "pointer-test"))]
             for (id, expected) in clicks {
                 mouse_click(cx, window, &id).await;
-                assert_eq!(phonecam_ui::drain_effects(), [expected], "mouse {id}");
+                let events = phonecam_ui::drain_effects();
+                assert_eq!(events, [expected], "mouse {id}");
+                if let [action @ SideEffect::SetTab(_)] = events.as_slice() {
+                    window.update(cx, |v, w, cx| {
+                        assert!(v.apply_navigation(action, w));
+                        cx.notify();
+                    }).unwrap();
+                    cx.background_executor().timer(Duration::from_millis(160)).await;
+                    let control = match target {
+                        Tab::Setup => "setup-auto-connect-usb",
+                        Tab::Capture => "quick-preview-mirror",
+                        Tab::Publish => "publish-vcam-toggle",
+                        Tab::Diagnostics => "diag-refresh",
+                        Tab::Audio => "voice-modulation",
+                        Tab::Studio => "lut-studio-vignette",
+                    };
+                    window.read_with(cx, |v, _| {
+                        assert_eq!(v.tab, target, "mouse {id}");
+                        assert!(v.pointer_bounds(control).is_some(), "missing panel control {control}");
+                    }).unwrap();
+                }
                 println!("mouse {id}");
             }
             println!("{key} -> {actual:?}, activation -> {target:?}");
