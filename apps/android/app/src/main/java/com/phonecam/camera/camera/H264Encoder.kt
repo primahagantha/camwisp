@@ -40,7 +40,7 @@ class H264Encoder(
     private val bitrate: Int,
     private val onFrame: (EncodedFrame) -> Unit,
     private val onError: (String) -> Unit,
-    private val preferRealtimeFallback: Boolean = false,
+    private val softwareFallback: ResolvedVideoConfig? = null,
 ) {
 
     private var codec: MediaCodec? = null
@@ -87,7 +87,7 @@ class H264Encoder(
         Log.i(TAG, "requesting encoder: ${width}x${height} @ ${fps}fps, bitrate=$bitrate")
 
         val hardwareCodecs = queryHardwareAvcCodecs()
-        val plan = buildEncodePlan(width, height, fps, bitrate, hardwareCodecs, preferRealtimeFallback)
+        val plan = buildEncodePlan(width, height, fps, bitrate, hardwareCodecs, softwareFallback)
         for (cand in plan) {
             val isFallback = cand.width != width || cand.height != height || cand.fps != fps
             val surface = tryConfigureAndStart(cand, cand.codecName)
@@ -383,7 +383,7 @@ class H264Encoder(
             fps: Int,
             bitrate: Int,
             hardwareCodecs: List<String> = emptyList(),
-            preferRealtimeFallback: Boolean = false,
+            softwareFallback: ResolvedVideoConfig? = null,
         ): List<EncodeCandidate> {
             val shapes = buildList {
                 add(EncodeCandidate(width, height, fps, bitrate))
@@ -419,11 +419,11 @@ class H264Encoder(
             // An advertised hardware codec may reject configure(). Keep explicit
             // hardware attempts first, then prefer a bounded Auto fallback to
             // createEncoderByType, which may silently select a software codec.
-            val hd = shapes.firstOrNull { it.width == 1280 && it.height == 720 && it.fps <= 30 }
-            if (preferRealtimeFallback && hd != null && hd != shapes.first()) {
+            if (softwareFallback != null) {
                 val named = hwPool.filterNotNull()
                 val first = shapes.first()
-                val ordered = listOf(hd) + shapes.filterNot { it == hd }
+                val bounded = softwareFallback.let { EncodeCandidate(it.width, it.height, it.fps, it.bitrate) }
+                val ordered = (listOf(bounded) + shapes).distinctBy { Triple(it.width, it.height, it.fps) }
                 return buildList {
                     for (name in named) add(first.copy(codecName = name))
                     for (shape in ordered) {

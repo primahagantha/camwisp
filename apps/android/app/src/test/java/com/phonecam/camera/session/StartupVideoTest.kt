@@ -51,6 +51,21 @@ class StartupVideoTest {
         assertTrue(q.pending(5))
     }
 
+    @Test fun softwareAutoKeepsSensorAspectAndDoesNotUpscale() {
+        val source = ResolvedVideoConfig(1600, 1200, 30, 5_000_000, false, null)
+        val sizes = listOf(1280 to 720, 960 to 720, 640 to 480)
+        val choice = source.forRealtimeEncoder("auto", false, sizes)
+        assertTrue(choice.width == 960 && choice.height == 720)
+        val tall = source.copy(width = 1200, height = 900)
+        assertTrue(tall.forRealtimeEncoder("auto", false, sizes).width == 960)
+        val wide = source.copy(width = 1920, height = 800)
+        assertTrue(wide.forRealtimeEncoder("auto", false, sizes) === wide)
+        val small = source.copy(width = 960, height = 720, fps = 60)
+        val capped = small.forRealtimeEncoder("auto", false, sizes)
+        assertTrue(capped.width == 960 && capped.height == 720 && capped.fps == 30)
+        assertTrue(small.forRealtimeEncoder("manual", false, sizes) === small)
+    }
+
     @Test fun autoCanUseAnAdvertisedSmallerModeWhenHdIsMissing() {
         val input = ResolvedVideoConfig(1920, 1080, 60, 8_000_000, false, null)
         val sizes = listOf(640 to 480, 854 to 480, 960 to 540, 1920 to 1080)

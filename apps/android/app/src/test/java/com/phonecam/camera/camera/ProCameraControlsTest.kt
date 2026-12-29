@@ -22,7 +22,12 @@ class ProCameraControlsTest {
 
     @Test fun autoTriesHardwareAtFullSizeBeforeBoundedSoftwareFallback() {
         val hw = listOf("vendor.avc")
-        val plan = H264Encoder.buildEncodePlan(1920, 1080, 60, 8_000_000, hw, true)
+        val hd = ResolvedVideoConfig(1280, 720, 30, 4_000_000, true, null)
+        val plan = H264Encoder.buildEncodePlan(1920, 1080, 60, 8_000_000, hw, hd)
+        val sd = hd.copy(width = 960, height = 540, bitrate = 1_500_000)
+        val noHd = H264Encoder.buildEncodePlan(1920, 1080, 60, 8_000_000, hw, sd)
+        assertEquals(960, noHd.first { it.codecName == null }.width)
+        assertEquals(960, noHd.first { it.codecName == "c2.android.avc.encoder" }.width)
         assertEquals("vendor.avc", plan.first().codecName)
         assertEquals(1920, plan.first().width)
         val fallback = plan.first { it.codecName == null }

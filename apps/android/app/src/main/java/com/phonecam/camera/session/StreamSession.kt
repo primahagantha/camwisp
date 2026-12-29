@@ -2121,7 +2121,8 @@ class StreamSession(
                     height = resolved.height,
                     fps = resolved.fps,
                     bitrate = resolved.bitrate,
-                    preferRealtimeFallback = _state.value.qualityMode == "auto" && (1280 to 720) in sizes,
+                    softwareFallback = resolved.forRealtimeEncoder(_state.value.qualityMode, false, sizes)
+                        .takeUnless { it === resolved },
                     onFrame = ::submitVideo,
                     onError = { message ->
                         scope.launch { fail(message) }
@@ -2595,14 +2596,16 @@ internal fun ResolvedVideoConfig.forRealtimeEncoder(
     hardware: Boolean,
     supported: List<Pair<Int, Int>>,
 ): ResolvedVideoConfig {
-    if (mode != "auto" || hardware || width < 1280 || height < 720 ||
-        (width == 1280 && height == 720 && fps <= 30)
-    ) return this
-    // Some cameras expose qHD or SD but no 720p encoder output. Keep the
-    // negotiated aspect ratio when choosing a substitute on those devices.
-    val (w, h) = if ((1280 to 720) in supported) 1280 to 720 else supported
+    if (mode != "auto" || hardware || width <= 0 || height <= 0 || fps <= 0) return this
+    // Preserve small high-FPS modes that fit the 720p30 pixel budget.
+    val budget = 1280L * 720
+    val pixels = width.toLong() * height
+    if (pixels <= budget && pixels * fps <= budget * 30) return this
+    // Prefer the current sensor shape when only cadence needs to change.
+    // Otherwise require a supported, no-larger output of the same aspect.
+    val (w, h) = if (pixels <= budget) width to height else supported
         .filter { (w, h) ->
-            w in 640..1280 && h in 360..720 &&
+            w in 640..width && h in 360..height && w.toLong() * h <= budget &&
                 kotlin.math.abs(w * height.toLong() - h * width.toLong()) <= h * width.toLong() / 100
         }
         .maxByOrNull { (w, h) -> w * h } ?: return this
