@@ -19,9 +19,25 @@ def validate(version, cargo, gradle, nsis, tag):
         raise ValueError("tag, Cargo, Android, NSIS and release gate must agree")
 
 
+ALLOWED_CHANNELS = frozenset({"stable", "alpha", "beta", "rc"})
+
+
+def validate_channel(version, channel="stable", allow_prerelease=False):
+    if channel not in ALLOWED_CHANNELS:
+        raise ValueError(f"unsupported release channel: {channel}")
+    has_prerelease_suffix = "-" in version
+    if channel != "stable" and (not allow_prerelease or not has_prerelease_suffix):
+        raise ValueError("non-stable channels require allow_prerelease=true and a SemVer pre-release tag")
+    if has_prerelease_suffix and channel == "stable":
+        raise ValueError("pre-release SemVer versions must use alpha, beta, or rc channel")
+
+
 def guard():
     gate = json.loads(Path("release-gate.json").read_text(encoding="utf-8-sig"))
     version = gate["version"]
+    channel = gate.get("channel", "stable")
+    allow_prerelease = bool(gate.get("allow_prerelease", False))
+    validate_channel(version, channel, allow_prerelease)
     cargo = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8-sig"))["workspace"]["package"]["version"]
     tag = os.getenv("REQUESTED_TAG") or version
     if os.getenv("GITHUB_REF_TYPE") == "tag":
@@ -60,7 +76,13 @@ def manifests(version):
     obtainium = json.loads(Path("packaging/obtainium.json").read_text(encoding="utf-8-sig"))
     (output / "obtainium.json").write_text(json.dumps(obtainium, indent=2))
     pattern = json.loads(obtainium["additionalSettings"])["apkFilterRegEx"]
-    for apk in ("CamWisp.apk", "CamWisp-arm64-v8a.apk", "CamWisp-armeabi-v7a.apk", "CamWisp-x86_64.apk"):
+    expected_apks = (
+        f"CamWisp-v{version}-android-universal.apk",
+        f"CamWisp-v{version}-android-arm64-v8a.apk",
+        f"CamWisp-v{version}-android-armeabi-v7a.apk",
+        f"CamWisp-v{version}-android-x86_64.apk",
+    )
+    for apk in expected_apks:
         if apk not in hashes or not re.fullmatch(pattern, apk):
             raise ValueError(apk)
 

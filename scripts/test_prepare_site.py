@@ -73,6 +73,24 @@ class PagesTests(unittest.TestCase):
         self.assertIn("CamWisp-Setup-1.6.6.exe", pages["docs.html"])
         self.assertEqual(home.count("12.3 MB"), 11)
 
+    def test_versioned_apk_asset_names(self):
+        versioned = dict(tag_name="v1.9.0", draft=False, prerelease=False, assets=[
+            dict(name=name, size=12_345_678) for name in (
+                "CamWisp-Setup-1.9.0.exe", "CamWisp-v1.9.0-windows-x64.zip",
+                "CamWisp-v1.9.0-linux-x64.tar.gz",
+                "CamWisp-v1.9.0-android-universal.apk",
+                "CamWisp-v1.9.0-android-arm64-v8a.apk",
+                "CamWisp-v1.9.0-android-armeabi-v7a.apk",
+                "CamWisp-v1.9.0-android-x86_64.apk",
+                "SHA256SUMS.txt",
+            )
+        ])
+        pages = render(SITE, versioned)
+        home = pages["index.html"]
+        self.assertIn("CamWisp-v1.9.0-android-universal.apk", home)
+        self.assertIn("CamWisp-v1.9.0-android-arm64-v8a.apk", home)
+        self.assertNotIn("/v1.9.0/CamWisp.apk", home)
+
     def test_missing_asset(self):
         self.release["assets"].pop()
         with self.assertRaises(ValueError):
