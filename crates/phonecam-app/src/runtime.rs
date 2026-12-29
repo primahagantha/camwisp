@@ -8558,7 +8558,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("adb.exe"), b"").unwrap();
+        crate::adb::write_test_adb(&dir.join(if cfg!(windows) { "adb.exe" } else { "adb" }));
 
         let adb = crate::adb::Adb::locate(Some(&dir)).expect("locate dummy adb.exe");
         let settings = phonecam_ui::views::state::Settings::default();

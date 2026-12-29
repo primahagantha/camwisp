@@ -84,6 +84,30 @@ pub fn probe_tcp(addr: std::net::SocketAddr, timeout: Duration) -> bool {
     std::net::TcpStream::connect_timeout(&addr, timeout).is_ok()
 }
 
+// A partial Windows installation can open a modal loader error even for
+// "adb version". Check the whole platform-tools set before any subprocess.
+fn complete_adb(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    for dll in ["AdbWinApi.dll", "AdbWinUsbApi.dll"] {
+        if !path.with_file_name(dll).is_file() {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+pub(crate) fn write_test_adb(path: &Path) {
+    std::fs::write(path, b"").unwrap();
+    #[cfg(windows)]
+    for dll in ["AdbWinApi.dll", "AdbWinUsbApi.dll"] {
+        std::fs::write(path.with_file_name(dll), b"").unwrap();
+    }
+}
+
 /// The adb executable, once located.
 #[derive(Debug, Clone)]
 pub struct Adb {
@@ -107,7 +131,7 @@ impl Adb {
         // 1. Explicit environment variable override takes precedence (`CAMWISP_*` preferred).
         if let Some(env_path) = crate::cli::env_var_alias("CAMWISP_ADB_PATH", "PHONECAM_ADB_PATH") {
             let candidate = PathBuf::from(env_path);
-            if candidate.is_file() {
+            if complete_adb(&candidate) {
                 return Ok(Self { path: candidate });
             }
         }
@@ -212,8 +236,8 @@ impl Adb {
             }
         }
 
-        let first_bundled = bundled_candidates.into_iter().find(|p| p.is_file());
-        let first_system = system_candidates.iter().find(|p| p.is_file()).cloned();
+        let first_bundled = bundled_candidates.into_iter().find(|p| complete_adb(p));
+        let first_system = system_candidates.iter().find(|p| complete_adb(p)).cloned();
 
         // Avoid clobbering an already-running system ADB daemon (e.g. Android Studio /
         // Wireless Debugging session on 127.0.0.1:5037) if the bundled adb client has
@@ -227,7 +251,7 @@ impl Adb {
             if !bundled_matches {
                 if let Some(sys) = system_candidates
                     .into_iter()
-                    .find(|p| p.is_file() && adb_client_protocol_version(p) == Some(server_ver))
+                    .find(|p| complete_adb(p) && adb_client_protocol_version(p) == Some(server_ver))
                 {
                     tracing::info!(
                         server_ver,
@@ -1774,13 +1798,31 @@ mod tests {
 
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[cfg(windows)]
+    #[test]
+    fn incomplete_windows_bundle_falls_through_before_version_probe() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let root = TempDirGuard::new("adb_missing_dll");
+        let exe = root.0.join(ADB_EXE);
+        let fallback = root.0.join("platform-tools").join(ADB_EXE);
+        std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        write_test_adb(&fallback);
+        write_test_adb(&exe);
+        for dll in ["AdbWinApi.dll", "AdbWinUsbApi.dll"] {
+            std::fs::remove_file(root.0.join(dll)).unwrap();
+            assert!(!complete_adb(&exe));
+            assert_eq!(Adb::locate(Some(&root.0)).unwrap().path(), fallback);
+            write_test_adb(&exe);
+        }
+    }
+
     #[test]
     fn locate_finds_dist_unpacked_from_target_release_and_workspace() {
         let _guard = ENV_LOCK.lock().unwrap();
         let root = TempDirGuard::new("dist_unpacked");
         let dist_adb = root.0.join("dist").join("unpacked").join(ADB_EXE);
         std::fs::create_dir_all(dist_adb.parent().unwrap()).unwrap();
-        std::fs::write(&dist_adb, b"").unwrap();
+        write_test_adb(&dist_adb);
 
         let target_release = root.0.join("target").join("release");
         std::fs::create_dir_all(&target_release).unwrap();
@@ -1811,7 +1853,7 @@ mod tests {
 
         // exe_dir itself stays highest priority over dist/unpacked.
         let exe_adb = target_release.join(ADB_EXE);
-        std::fs::write(&exe_adb, b"").unwrap();
+        write_test_adb(&exe_adb);
         let found_beside_exe = Adb::locate(Some(&target_release)).expect("locate beside exe");
         assert_eq!(
             found_beside_exe.path().canonicalize().unwrap(),
@@ -1824,7 +1866,7 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap();
         let root = TempDirGuard::new("adb_env_override");
         let custom_adb = root.0.join("custom-adb.exe");
-        std::fs::write(&custom_adb, b"").unwrap();
+        write_test_adb(&custom_adb);
 
         std::env::set_var("PHONECAM_ADB_PATH", &custom_adb);
         let found =
