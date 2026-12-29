@@ -224,7 +224,7 @@ Get-FileHash .\CamWisp-v1.8.0-windows-x64.zip -Algorithm SHA256</code></pre>
       </section>
 
       <section class="docs-section" id="benchmarks">
-        <h2>Local benchmarks for the 1.8.1 preview</h2>
+        <h2>Local benchmarks for CamWisp 1.8.1</h2>
         <p>From the root of a CamWisp source checkout, record the revision and run both commands with Rust installed. They use synthetic frames and need no phone. Keep your results on your computer.</p>
         <pre tabindex="0" role="region" aria-label="Benchmark commands"><code>git rev-parse --short HEAD
 cargo run --locked --release -p phonecam-media --example publish_bench
@@ -236,14 +236,16 @@ cargo run --locked --release -p phonecam-media --example vision_bench</code></pr
           <li><strong>Studio effects.</strong> In <code>vision_bench</code>, p50 is the median frame cost. The slowest 5% take at least the p95 time. These timings do not measure gesture accuracy.</li>
           <li><strong>Live video.</strong> Test USB and Wi-Fi separately. Check the time to first preview, intervals between new frames and the longest gap during each lens switch. A CPU benchmark cannot tell you how long a frame takes to travel from phone to screen.</li>
         </ul>
-        <p><a href="https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md">Read the 1.8.1 preview measurement protocol</a></p>
+        <p><a href="https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md">Read the 1.8.1 measurement protocol</a></p>
       </section>
 
       <section class="docs-section" id="preview-181">
-        <h2>Trying the 1.8.1 preview</h2>
+        <h2>Pairing and preview in 1.8.1</h2>
+        <p>Frame rate depends on the phone, connection and PC. Selecting 30 fps sets a target. A physical lens switch can take longer than half a second. If a swipe triggers an unwanted command, turn off hand gestures in Studio.</p>
+        <p>USB tethering adds a network route. To compare Wi-Fi with USB, check which interface carries the video before attributing delays to either connection.</p>
         <p>For an offline connection, scan the pairing code inside CamWisp. To find the Android app first, choose <strong>Use phone camera</strong> on the PC. Scan with your regular camera, open the page and tap <strong>Open CamWisp</strong>. Chrome can take you to GitHub Releases if CamWisp is missing. Older versions may need to be opened manually.</p>
         <p>Choose <strong>Back to pairing</strong> on the PC and scan that code in CamWisp. Approve only the phone you recognize. Never share the pairing QR.</p>
-        <p>If the picture lags while rotating, try Auto or 720p at 30 fps. A phone using software encoding can fall behind even with a fast cable. <a href="index.html#timing">See measured preview times</a>.</p>
+        <p>If the picture lags while rotating, try Auto or 720p at 30 fps. A phone using software encoding can fall behind even with a fast cable. <a href="index.html#timing">Check your preview settings</a>.</p>
         <figure><img src="assets/camwisp-standby.png" width="1280" height="720" style="width:100%;height:auto" alt="CamWisp Camera on standby, with a pause symbol and reflected caption"><figcaption>CamWisp Camera before the first video frame. The lower caption reads normally in mirrored previews.</figcaption></figure>
       </section>
 

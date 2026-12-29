@@ -5,7 +5,7 @@
 ## Setup and compatibility
 
 - [Setup guide](https://primahagantha.github.io/camwisp/docs.html) covers pairing and Windows virtual camera setup.
-- [Compatibility data](https://primahagantha.github.io/camwisp/compatibility.json) describes CamWisp 1.8.0. Gesture controls and background replacement are experimental.
+- [Compatibility data](https://primahagantha.github.io/camwisp/compatibility.json) describes CamWisp 1.8.1. Gesture controls and background replacement are experimental.
 - [Published releases](https://github.com/primahagantha/camwisp/releases/latest) identify available binaries and checksums. Use the Windows installer and universal Android APK from the same release.
 - [Source and license](https://github.com/primahagantha/camwisp) includes build instructions and known limitations.
 
@@ -15,6 +15,7 @@ Use the release notes for version-specific claims. Linux support is experimental
 
 [Microphone setup](https://primahagantha.github.io/camwisp/docs.html#audio-input) covers Android audio and the Windows communications microphone. Echo cancellation is optional for PC input. Hardware H.264 decoding is opt-in. [Test results](https://github.com/primahagantha/camwisp/blob/v1.8.0/docs/performance-1.8.md) include device limitations.
 
-## 1.8.1 development preview
+## CamWisp 1.8.1 camera stability
+- Start with Auto or 720p30 if software encoding falls behind. Frame rate and switching time depend on the source, connection and computer. Studio 16 gesture controls remain experimental.
 - [Latency test](https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md) explains how to compare USB and Wi-Fi locally. No optical latency or hardware codec claim.
 - [Open CamWisp](https://primahagantha.github.io/camwisp/open.html) links to Android or GitHub. Pair only inside CamWisp.

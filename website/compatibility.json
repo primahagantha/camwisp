@@ -3,7 +3,7 @@
   "product": "CamWisp",
   "previousName": "PhoneCam",
   "channel": "stable",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "windowsExecutable": "camwisp.exe",
   "cameraName": "CamWisp Camera",
   "experimentalControls": {
