@@ -5025,7 +5025,7 @@ pub fn studio_panel(
                 }))
                 .child(
                     Toggle::new(
-                        "Hide background if cutout fails",
+                        "Cover video if face or cutout is lost",
                         state.settings.seg_failure_policy
                             == phonecam_media::SegFailurePolicy::PrivacySafe,
                     )
@@ -5033,7 +5033,7 @@ pub fn studio_panel(
                     .disabled(!blur_enabled)
                     .focus_with(focus.as_deref_mut(), "labs-seg-privacy")
                     .detail(Some(
-                        "Cover the entire video when the cutout is missing or stale. Turning this off can expose your room.",
+                        "Requires a visible face inside the cutout. Looking away can cover the video. Check the preview before sharing.",
                     ))
                     .on_change(|privacy, _window, _cx| {
                         push_effect(SideEffect::SetSegFailurePolicy(if privacy {

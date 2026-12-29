@@ -3913,6 +3913,7 @@ impl Runtime {
                     && snap.matte.as_ref().is_some_and(|m| {
                         m.width as usize == phonecam_media::MATTE_WIDTH
                             && m.height as usize == phonecam_media::MATTE_HEIGHT
+                            && cutout_matches_face(m.as_slice(), snap.focus_face)
                             && plausible_cutout(m.as_slice())
                     })
                     && current;
@@ -9563,6 +9564,68 @@ fn verified_upgrade_never_retries_mismatch() {
     .unwrap_err();
     assert!(err.contains("cancelled"));
     assert!(verified_upgrade(&path, Some(&hash), |_| Ok(())).is_ok());
+}
+
+// In strict mode a plausible matte alone cannot distinguish a presenter
+// from a foreground object. Both predictions use upright coordinates.
+// Require fresh primary-face support across the inner part of the face.
+fn cutout_matches_face(mask: &[u8], face: Option<phonecam_media::FaceRect>) -> bool {
+    use phonecam_media::{MATTE_BYTES, MATTE_HEIGHT, MATTE_WIDTH};
+    let Some(face) = face else {
+        return false;
+    };
+    if mask.len() != MATTE_BYTES
+        || !(0.75..=1.0).contains(&face.confidence)
+        || !(0.0..1.0).contains(&face.x)
+        || !(0.0..1.0).contains(&face.y)
+        || !(0.02..=1.0).contains(&face.width)
+        || !(0.02..=1.0).contains(&face.height)
+        || face.x + face.width > 1.0
+        || face.y + face.height > 1.0
+    {
+        return false;
+    }
+    let mut hits = 0;
+    for ry in [0.3, 0.5, 0.7] {
+        let y = ((face.y + ry * face.height) * MATTE_HEIGHT as f32) as usize;
+        for rx in [0.3, 0.5, 0.7] {
+            let x = ((face.x + rx * face.width) * MATTE_WIDTH as f32) as usize;
+            hits += usize::from(mask[y * MATTE_WIDTH + x] >= 192);
+        }
+    }
+    hits >= 7
+}
+
+#[test]
+fn strict_cutout_requires_a_current_face_inside_the_matte() {
+    use phonecam_media::{FaceRect, MATTE_BYTES, MATTE_WIDTH};
+    let mut mask = vec![0; MATTE_BYTES];
+    for row in mask.chunks_exact_mut(MATTE_WIDTH) {
+        row[..MATTE_WIDTH / 2].fill(255);
+    }
+    assert!(plausible_cutout(&mask));
+    assert!(!cutout_matches_face(&mask, None));
+    let face = FaceRect::new(0.1, 0.1, 0.25, 0.3, 0.95);
+    assert!(cutout_matches_face(&mask, Some(face)));
+    for f in [
+        FaceRect::new(0.6, 0.1, 0.25, 0.3, 0.95),
+        FaceRect::new(0.375, 0.1, 0.25, 0.3, 0.95),
+        FaceRect {
+            confidence: 0.4,
+            ..face
+        },
+        FaceRect {
+            x: f32::NAN,
+            ..face
+        },
+        FaceRect {
+            width: f32::INFINITY,
+            ..face
+        },
+    ] {
+        assert!(!cutout_matches_face(&mask, Some(f)));
+    }
+    assert!(!cutout_matches_face(&mask[1..], Some(face)));
 }
 
 // Strict mode requires evidence of both foreground and background. A saturated

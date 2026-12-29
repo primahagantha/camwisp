@@ -18,6 +18,10 @@ If Preview falls behind Input with a portrait background, try **Eco preview**. I
 
 **Mirror preview** changes your view. **Mirror output** changes what viewers receive when sharing starts. **Reset framing** restores the original composition. Use **Undo** to return to the previous composition.
 
+## Background privacy
+
+A cutout can mistake objects for people. For a stricter check, enable **Cover video if face or cutout is lost**. CamWisp covers the frame when it cannot confirm a current face inside a fresh cutout. Turning away or poor lighting can trigger the cover. Check the preview before sharing. For a confidential room, pause output instead of relying on segmentation.
+
 ## External webcams and virtual sources
 
 If the source has a companion app, start its preview first and leave it running. In CamWisp, refresh **Webcam list**, select the source by its Windows device name and start a private preview. Stop the camera before switching inputs.
