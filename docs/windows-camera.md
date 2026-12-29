@@ -8,6 +8,14 @@
 6. Choose **Turn output on** and pick **CamWisp Camera** in the call. Keep audio routing separate in **Audio**. Avoid feeding CamWisp Camera into an upstream virtual source.
 7. Press **F11** or use **Full screen**. Press **Esc** or choose **Exit full screen** to return. **Pause output** keeps a private preview. **Stop camera** releases the source.
 
+## Checking the preview
+
+Open **Camera settings** to compare the selected format with two measured rates. **Input** counts samples from the driver. **Preview** counts frames submitted to the window. Both use the last two seconds and restart when the format changes. Neither measures display latency or guarantees unique camera frames.
+
+If Preview falls behind Input with a portrait background, try **Eco preview**. In private preview, compatible frames over 960 pixels on the long edge are halved in each direction before the effects run. Small details may look softer. Sharing uses the original input dimensions for processing, so check performance again after enabling output.
+
+**Mirror preview** changes your view. **Mirror output** changes what viewers receive when sharing starts. **Reset framing** restores the original composition. Use **Undo** to return to the previous composition.
+
 ## DroidCam Video
 
 Connect your phone in the DroidCam client first. Leave that client running. In CamWisp, refresh **Webcam list** and start a private preview of **DroidCam Video**. To switch back, stop the camera and choose another input.

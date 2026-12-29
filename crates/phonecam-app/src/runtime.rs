@@ -384,8 +384,8 @@ fn half_preview<'a>(source: YuvPlanes<'_>, storage: &'a mut Vec<u8>) -> Option<Y
             let bottom = src.get(start.checked_add(stride)?..)?.get(..width * 2)?;
             for ((out, a), b) in row
                 .iter_mut()
-                .zip(top.chunks_exact(2))
-                .zip(bottom.chunks_exact(2))
+                .zip(top.as_chunks::<2>().0)
+                .zip(bottom.as_chunks::<2>().0)
             {
                 *out = ((u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1]) + 2)
                     >> 2) as u8;
