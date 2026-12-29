@@ -2503,11 +2503,35 @@ fn compute_face_skin_prior(
 /* LocalVisionEngine (Synchronous Local AI + Graceful CPU Fallback)   */
 /* ------------------------------------------------------------------ */
 
+// Each family can fall back to CPU independently and outlive the others.
+#[derive(Default)]
+struct ModelActivity {
+    backend: MlBackendStatus,
+    last_used: Option<Instant>,
+}
+
+impl ModelActivity {
+    fn expired(&mut self, requested: bool, now: Instant, timeout: Duration) -> bool {
+        // Failed loads stay latched until full idle or a compute mode change.
+        if self.backend == MlBackendStatus::FastCpuFallback {
+            return false;
+        }
+        if requested {
+            self.last_used = Some(now);
+            return false;
+        }
+        self.last_used
+            .is_some_and(|last| now.saturating_duration_since(last) >= timeout)
+    }
+}
+
 /// Self-contained 100% local vision engine supporting YuNet ONNX face detection, MediaPipe
 /// Selfie Segmentation ONNX person matting, pure-Rust [`FaceDetector`] fallback, and scoped
 /// [`GestureDetector`].
 pub struct LocalVisionEngine {
-    backend: MlBackendStatus,
+    face_activity: ModelActivity,
+    matte_activity: ModelActivity,
+    hand_activity: ModelActivity,
     yunet: Option<YunetModel>,
     segmenter: Option<SelfieSegmenterModel>,
     palm_det: Option<PalmDetModel>,
@@ -2558,7 +2582,9 @@ impl LocalVisionEngine {
     /// coverage if only one model is present).
     pub fn new(config: &VisionConfig) -> Self {
         Self {
-            backend: MlBackendStatus::FastCpuFallback,
+            face_activity: ModelActivity::default(),
+            matte_activity: ModelActivity::default(),
+            hand_activity: ModelActivity::default(),
             yunet: None,
             segmenter: None,
             palm_det: None,
@@ -2602,19 +2628,35 @@ impl LocalVisionEngine {
     // Keep the shared ORT environment, compute preference and personal gesture bank.
     // The next frame loads only the models it actually needs.
     fn release_sessions(&mut self) {
+        self.release_face();
+        self.release_matte();
+        self.release_hands();
+    }
+
+    fn release_face(&mut self) {
         // The async worker receives upright frames. Only direct rotated
         // callers need this extra image, allocated lazily on their first use.
         self.rotated_scratch = Vec::new();
         self.yunet = None;
+        self.yunet_attempted = false;
+        self.face_activity = ModelActivity::default();
+    }
+
+    fn release_matte(&mut self) {
         self.segmenter = None;
+        self.segmenter_attempted = false;
+        self.matte_activity = ModelActivity::default();
+    }
+
+    fn release_hands(&mut self) {
         self.palm_det = None;
         self.hand_pose = None;
-        self.yunet_attempted = false;
-        self.segmenter_attempted = false;
         self.hand_models_attempted = false;
+        self.hand_activity = ModelActivity::default();
         self.tracked_palms.clear();
+        self.prev_hand_kps.clear();
+        self.hand_kp_scratch.clear();
         self.palm_refresh_countdown = 0;
-        self.backend = MlBackendStatus::FastCpuFallback;
     }
 
     /// Updates group-framing mode live on the engine.
@@ -2713,7 +2755,7 @@ impl LocalVisionEngine {
                     backend = backend.status_label(),
                     "Loaded local YuNet face detection model"
                 );
-                self.backend = promote_backend(self.backend, backend);
+                self.face_activity.backend = backend;
                 self.yunet = Some(YunetModel::new(session, self.config.face_score_threshold));
             }
             Err(err) => {
@@ -2751,7 +2793,7 @@ impl LocalVisionEngine {
                     backend = backend.status_label(),
                     "Loaded local MediaPipe Selfie Segmentation model"
                 );
-                self.backend = promote_backend(self.backend, backend);
+                self.matte_activity.backend = backend;
                 self.segmenter = Some(SelfieSegmenterModel::new(session));
             }
             Err(err) => {
@@ -2801,8 +2843,7 @@ impl LocalVisionEngine {
                     backend = b_pose.status_label(),
                     "Loaded local MediaPipe PalmDet + HandPose ONNX models"
                 );
-                self.backend = promote_backend(self.backend, b_palm);
-                self.backend = promote_backend(self.backend, b_pose);
+                self.hand_activity.backend = promote_backend(b_palm, b_pose);
                 self.palm_det = Some(PalmDetModel::new(palm_sess));
                 self.hand_pose = Some(HandPoseModel::new(pose_sess));
             }
@@ -2814,13 +2855,16 @@ impl LocalVisionEngine {
 
     /// Returns the active inference backend status.
     pub fn backend_status(&self) -> MlBackendStatus {
-        self.backend
+        promote_backend(
+            promote_backend(self.face_activity.backend, self.matte_activity.backend),
+            self.hand_activity.backend,
+        )
     }
 
     /// Returns the human-readable backend status label (`"Local AI (ONNX DirectML)"`,
     /// `"Local AI (ONNX CPU)"`, or `"Fast CPU Fallback"`).
     pub fn status_label(&self) -> &'static str {
-        self.backend.status_label()
+        self.backend_status().status_label()
     }
 
     /// True if the local YuNet ONNX face model is loaded and active.
@@ -3875,7 +3919,8 @@ fn vision_worker_loop(
         }
         let frame_slice = &consumer.bgra[..active_bytes];
 
-        let (face, landmarks) = if consumer.want_face || consumer.want_gesture {
+        let need_face = consumer.want_face || consumer.want_gesture;
+        let (face, landmarks) = if need_face {
             engine.detect_face_with_landmarks_upright(frame_slice, consumer.width, consumer.height)
         } else {
             (None, None)
@@ -3919,7 +3964,8 @@ fn vision_worker_loop(
         };
 
         let training = calibration_state.is_some();
-        let (gesture, active_candidate, hold_progress) = if consumer.want_gesture || training {
+        let need_hands = consumer.want_gesture || training;
+        let (gesture, active_candidate, hold_progress) = if need_hands {
             let res = engine.detect_gesture_upright_with_landmarks(
                 frame_slice,
                 consumer.width,
@@ -4040,7 +4086,28 @@ fn vision_worker_loop(
 
         frame_seq = frame_seq.wrapping_add(1);
 
-        last_inference = Some(Instant::now());
+        // Frames for one feature keep the worker awake even when another
+        // feature is off. Drop its sessions outside all mailbox/snapshot locks.
+        let finished = Instant::now();
+        last_inference = Some(finished);
+        if engine
+            .face_activity
+            .expired(need_face, finished, idle_timeout)
+        {
+            engine.release_face();
+        }
+        if engine
+            .matte_activity
+            .expired(consumer.want_matte, finished, idle_timeout)
+        {
+            engine.release_matte();
+        }
+        if engine
+            .hand_activity
+            .expired(need_hands, finished, idle_timeout)
+        {
+            engine.release_hands();
+        }
         // Lazy loads above may have changed backend/model availability this
         // frame; republish so snapshot + lock-free flags stay truthful.
         let engine_backend = engine.backend_status();
