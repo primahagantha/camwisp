@@ -44,7 +44,9 @@ fn main() {
                         if std::env::args().any(|a| a == "--appearance") {
                             view.toggle_appearance();
                         }
-                        if std::env::args().any(|s| s == "--monitor" || s == "--fullscreen") {
+                        if std::env::args().any(|s| {
+                            s == "--monitor" || s == "--fullscreen" || s == "--webcam-smoke"
+                        }) {
                             if let Some(i) = &mut view.inputs {
                                 i.selected = i.names.first().cloned();
                                 i.published = true;
@@ -103,6 +105,30 @@ fn main() {
                         if std::env::args().any(|s| s == "--pc-mic") {
                             view.state.pc_input = true;
                         }
+                        if std::env::args().any(|s| s == "--webcam-smoke") {
+                            let i = view.inputs.as_mut().unwrap();
+                            i.preview_only = true;
+                            i.published = false;
+                            i.driver.actual = "Fixture".into();
+                            i.driver.modes = vec!["Fixture".into()];
+                            i.driver.properties.push((
+                                0,
+                                phonecam_ui::views::studio::Property {
+                                    label: "Focus",
+                                    min: 0,
+                                    max: 20,
+                                    step: 2,
+                                    value: 4,
+                                    caps: 3,
+                                    auto: false,
+                                },
+                            ));
+                            i.expanded = true;
+                            view.labs_expanded = true;
+                            view.state.settings.preview_eco_mode = false;
+                            view.state.settings.show_thirds_grid = false;
+                            view.state.settings.show_zebra_clipping = false;
+                        }
                         if std::env::args().any(|s| s == "--smoke") {
                             view.labs_expanded = true;
                         }
@@ -133,6 +159,9 @@ fn main() {
             })
             .expect("set CamWisp icon");
         cx.activate(true);
+        if std::env::args().any(|s| s == "--webcam-smoke") {
+            webcam_smoke(cx, window);
+        }
         if std::env::args().any(|s| s == "--smoke") {
             smoke(cx, window);
         }
@@ -314,6 +343,129 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
         println!(
             "PASS: {tested} Enter/Space actions, tab shortcuts, keyboard activation, audio routing, voice, LUTs and toolbar"
         );
+        cx.update(|cx| cx.quit()).unwrap();
+    })
+    .detach();
+}
+
+// Dispatch against a rendered synthetic window. Drain and compare commands without executing them.
+fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
+    use gpui::{AnyWindowHandle, Keystroke};
+    use phonecam_media::{ArOverlayMode, BackgroundMode, LutPreset};
+    use phonecam_ui::{
+        views::studio::{Composition, Request},
+        SideEffect as E, Tab,
+    };
+    let handle = AnyWindowHandle::from(window);
+    cx.spawn(async move |cx| {
+        let mut tested = 0;
+        for tab in [Tab::Publish, Tab::Studio] {
+            window
+                .update(cx, |v, _, cx| {
+                    v.set_tab(tab);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            let mut check = |id: &str, expected: E| {
+                for key in ["enter", "space"] {
+                    window
+                        .update(cx, |v, w, _| {
+                            assert!(v.focus_control(id, w), "missing {id}")
+                        })
+                        .unwrap();
+                    handle
+                        .update(cx, |_, w, cx| {
+                            w.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+                            assert_eq!(
+                                phonecam_ui::drain_effects().as_slice(),
+                                std::slice::from_ref(&expected),
+                                "{id} via {key}"
+                            );
+                        })
+                        .unwrap();
+                    tested += 1;
+                }
+            };
+            if tab == Tab::Publish {
+                let t = Composition::default();
+                check("toggle-local-output", E::LocalOutput(true));
+                check("read-driver", E::Webcam(Request::Refresh));
+                check("driver-format-0", E::Webcam(Request::Format(0)));
+                for (label, value) in [("−", Some(2)), ("+", Some(6)), ("Auto", None)] {
+                    check(
+                        &format!("driver-0-{label}"),
+                        E::Webcam(Request::Adjust(0, value)),
+                    );
+                }
+                for (id, next) in [
+                    ("webcam-mirror", Composition { preview: true, ..t }),
+                    ("mirror-private", Composition { preview: true, ..t }),
+                    ("mirror-public", Composition { output: true, ..t }),
+                    ("rotate-local", Composition { rotation: 90, ..t }),
+                    ("webcam-fit", Composition { fill: true, ..t }),
+                    ("Zoom in", Composition { zoom: 1, ..t }),
+                ] {
+                    check(id, E::LocalTransform(next));
+                }
+                for (ratio, id) in ["Native", "16:9", "4:3", "1:1", "9:16"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    check(
+                        id,
+                        E::LocalTransform(Composition {
+                            ratio: ratio as u8,
+                            ..t
+                        }),
+                    );
+                }
+                check("webcam-eco", E::SetPreviewEcoMode(true));
+                check("webcam-reset", E::ResetWebcam);
+                check("save-webcam", E::SaveWebcam);
+                check("local-tracking", E::SetAutoFraming(true));
+                check("local-gestures", E::SetHandGestures(true));
+                check("local-wide", E::ResetAutoFraming);
+                check("Blur", E::SetBackgroundMode(BackgroundMode::Blur));
+                check("webcam-studio-tab", E::SetTab(Tab::Studio));
+                check("fullscreen", E::ToggleFocusPreview);
+                check("stop-local", E::StopLocal);
+            } else {
+                check("webcam-studio-tab", E::SetTab(Tab::Publish));
+                check("labs-load-cube-lut", E::LoadCustomLut);
+                check("lut-studio-vignette", E::SetVignette(true));
+                for &preset in LutPreset::all() {
+                    check(
+                        &format!("lut-{}", preset.display_name()),
+                        E::SetLutFilter(preset),
+                    );
+                }
+                check("bg-mode-blur", E::SetBackgroundMode(BackgroundMode::Blur));
+                check("bg-mode-image", E::LoadBackgroundImage);
+                check("labs-auto-framing", E::SetAutoFraming(true));
+                check("labs-hand-gestures", E::SetHandGestures(true));
+                check("labs-thirds-grid", E::SetShowThirdsGrid(true));
+                check("labs-zebra-clipping", E::SetShowZebraClipping(true));
+                check("labs-preview-eco", E::SetPreviewEcoMode(true));
+                for fps in [15, 30] {
+                    check(&format!("vision-fps-{fps}"), E::SetVisionMaxFps(fps));
+                }
+            }
+            for &mode in ArOverlayMode::all() {
+                let prefix = if tab == Tab::Studio {
+                    "ar-overlay"
+                } else {
+                    "local-ar"
+                };
+                check(
+                    &format!("{prefix}-{}", mode.display_name()),
+                    E::SetArOverlayMode(mode),
+                );
+            }
+        }
+        println!("Verified {tested} isolated webcam and Studio keyboard actions");
         cx.update(|cx| cx.quit()).unwrap();
     })
     .detach();

@@ -489,10 +489,10 @@ fn start_effect_pump(
     let mut sources = local_window::Controller::new();
     let adb_tx = spawn_adb_worker();
     cx.spawn(async move |cx| loop {
-        phonecam_ui::views::effects::wait_for_effect_or_tick(
-            cx.background_executor().timer(Duration::from_millis(30)),
-        )
-        .await;
+        let tick = cx.background_executor().timer(Duration::from_millis(30));
+        #[cfg(windows)]
+        let tick = sources.wait_or_frame(tick);
+        phonecam_ui::views::effects::wait_for_effect_or_tick(tick).await;
 
         #[cfg(windows)]
         sources.tick(&window, cx);

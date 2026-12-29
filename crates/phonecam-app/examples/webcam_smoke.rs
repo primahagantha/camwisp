@@ -20,7 +20,13 @@ fn main() -> anyhow::Result<()> {
         },
         time::{Duration, Instant},
     };
+    let formats = std::env::args().nth(2).as_deref() == Some("--formats");
+    let soak = std::env::args().nth(2).as_deref() == Some("--soak");
     let synthetic = std::env::args().nth(1).as_deref() == Some("--synthetic");
+    anyhow::ensure!(
+        !(soak || formats) || !synthetic,
+        "Soak requires an explicitly selected live input"
+    );
     let devices = if synthetic {
         Vec::new()
     } else {
@@ -71,13 +77,20 @@ fn main() -> anyhow::Result<()> {
             vcam_enabled: false,
             ..Default::default()
         });
+        let master = Runtime::new(&phonecam_ui::views::Settings {
+            vcam_enabled: false,
+            ..Default::default()
+        });
         let start = Instant::now();
+        let limit = Duration::from_secs(if soak { 1830 } else { 45 });
+        let mailbox = Arc::new(local_camera::Mailbox::default());
         let worker = {
             let stop = stop.clone();
             let rt = runtime.clone();
+            let mailbox = mailbox.clone();
             std::thread::spawn(move || {
                 let mut scratch = PublishScratch::default();
-                let mailbox = local_camera::Mailbox::default();
+
                 let mut frames = 0;
                 let Some(device) = device else {
                     let y = vec![120; 640 * 360];
@@ -100,21 +113,78 @@ fn main() -> anyhow::Result<()> {
                     }
                     return Ok(frames);
                 };
-                local_camera::capture(&device, &stop, &mailbox, |planes, _| {
+                let mut last = Instant::now();
+                let mut max_gap = Duration::ZERO;
+                let mut reports = 0;
+                let mut switch = 0;
+                let mut modes = Vec::new();
+                let mut next_switch = Instant::now();
+                let mut awaiting = None;
+                local_camera::capture(&device, &stop, &mailbox, |planes, view| {
+                    rt.orient_webcam(view.preview, view.output, view.rotation);
+                    if frames > 0 {
+                        max_gap = max_gap.max(last.elapsed());
+                    }
+                    last = Instant::now();
+                    if start.elapsed().as_secs() / 60 > reports {
+                        reports += 1;
+                        println!("minute {reports} received {frames} max gap {max_gap:?}");
+                        max_gap = Duration::ZERO;
+                    }
                     if let Some(driver) = mailbox.take() {
+                        if formats {
+                            if modes.is_empty() {
+                                for size in ["640 × 480", "1280 × 720"] {
+                                    let id = driver
+                                        .modes
+                                        .iter()
+                                        .position(|m| {
+                                            m.starts_with(size) && m.contains("30.00 fps")
+                                        })
+                                        .ok_or_else(|| {
+                                            anyhow::anyhow!("Required mode unavailable")
+                                        })?;
+                                    modes.push(id);
+                                }
+                            }
+                            if let Some((index, requested_at)) = awaiting.take() {
+                                let elapsed = Instant::now().duration_since(requested_at);
+                                anyhow::ensure!(
+                                    driver.requested == Some(index)
+                                        && driver.warning.is_none()
+                                        && driver.actual.ends_with(&driver.modes[index]),
+                                    "Format switch failed"
+                                );
+                                switch += 1;
+                                println!("mode {switch} first sample {elapsed:?}");
+                                next_switch = Instant::now() + Duration::from_millis(600);
+                            }
+                        }
                         println!(
-                            "formats {} controls {}",
+                            "reader {} formats {} controls {} warning {:?}",
+                            driver.actual,
                             driver.modes.len(),
-                            driver.properties.len()
+                            driver.properties.len(),
+                            driver.warning
                         );
+                    }
+                    if formats && awaiting.is_none() && Instant::now() >= next_switch {
+                        if switch == 20 {
+                            stop.store(true, Ordering::Release);
+                        } else if !modes.is_empty() {
+                            let index = modes[switch % 2];
+                            awaiting = Some((index, Instant::now()));
+                            mailbox.request(phonecam_ui::views::studio::Request::Format(index));
+                        }
                     }
                     assert!(!rt.publish_local(planes, &mut scratch));
                     frames += 1;
-                    if start.elapsed() > Duration::from_secs(60) {
+                    if start.elapsed() > limit + Duration::from_secs(2) {
                         stop.store(true, Ordering::Release);
                     }
                     Ok(())
                 })?;
+                anyhow::ensure!(!formats || switch == 20, "Incomplete mode switches");
                 Ok::<_, anyhow::Error>(frames)
             })
         };
@@ -123,7 +193,12 @@ fn main() -> anyhow::Result<()> {
             let mut due: Option<Instant> = None;
             let mut displayed = 0;
             let mut ok = false;
-            while !worker.is_finished() && start.elapsed() < Duration::from_secs(45) {
+            let mut live_since = None;
+            let mut phase = None;
+            let mut last_frame = Instant::now();
+            let mut last_count = 0;
+            let mut last_report = 0;
+            while !worker.is_finished() && start.elapsed() < limit {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
                     .await;
@@ -141,10 +216,54 @@ fn main() -> anyhow::Result<()> {
                         break;
                     }
                     displayed += 1;
+                    last_frame = Instant::now();
+                    live_since.get_or_insert(last_frame);
                     if due.is_none() {
                         println!("first frame {:?}", start.elapsed());
                         due = Some(Instant::now() + Duration::from_millis(600));
                     }
+                }
+                if formats {
+                    ok=displayed>=20;
+                    continue;
+                }
+                if soak {
+                    if last_frame.elapsed() > Duration::from_secs(10) {
+                        break;
+                    }
+                    let Some(first) = live_since else { continue };
+                    let elapsed = first.elapsed().as_secs();
+                    if elapsed / 60 > last_report {
+                        last_report = elapsed / 60;
+                        println!(
+                            "minute {last_report} preview submissions {}",
+                            displayed - last_count
+                        );
+                        last_count = displayed;
+                    }
+                    if elapsed >= 1800 {
+                        ok = last_report == 30;
+                        break;
+                    }
+                    let next = elapsed / 10;
+                    if phase != Some(next) {
+                        phase = Some(next);
+                        exercise(&runtime, &master, &mailbox, next as usize);
+                        let state = runtime.state.lock().clone();
+                        if window
+                            .update(cx, |v, _, cx| {
+                                v.state = state;
+                                if let Some(i) = v.inputs.as_mut() {
+                                    i.transform = *mailbox.view.lock();
+                                }
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    continue;
                 }
                 if due.is_none_or(|t| Instant::now() < t) {
                     continue;
@@ -242,7 +361,10 @@ fn main() -> anyhow::Result<()> {
                         println!(
                             "steps {steps}, captured {frames}, submitted {displayed}, elapsed {elapsed:?}"
                         );
-                        result.store(ok && steps == 40 && displayed >= 40, Ordering::Release);
+                        result.store(
+                            ok && (formats || ((soak || steps == 40) && displayed >= 40)),
+                            Ordering::Release,
+                        );
                     }
                     Ok(Err(e)) => eprintln!("Camera error {e:#}"),
                     Err(_) => eprintln!("Worker failed"),
@@ -254,4 +376,78 @@ fn main() -> anyhow::Result<()> {
     Application::new().run(run);
     anyhow::ensure!(passed.load(Ordering::Acquire), "Incomplete preview test");
     Ok(())
+}
+
+/// Ten-second phases, one source, no publication or audio. The test profile is disposable.
+#[cfg(windows)]
+fn exercise(
+    rt: &phonecam_app::runtime::Runtime,
+    master: &phonecam_app::runtime::Runtime,
+    mailbox: &phonecam_app::local_camera::Mailbox,
+    phase: usize,
+) {
+    use phonecam_media::{
+        effects::FramingPreset, ArOverlayMode, BackgroundMode, GestureMode, LutPreset,
+    };
+    use phonecam_ui::views::studio::Composition;
+    let minute = phase / 6;
+    let cycle = phase % 6;
+    let mut view = Composition::default();
+    if (2..=5).contains(&minute) {
+        view.rotation = (phase % 4) as u32 * 90;
+        view.preview = phase % 2 == 1;
+        view.ratio = (phase % 5) as u8;
+        view.zoom = (phase % 4) as u8;
+        view.x = (phase % 9) as i8 - 4;
+        view.y = -view.x;
+        view.fill = cycle % 2 == 1;
+    }
+    *mailbox.view.lock() = view;
+    let presets = LutPreset::all();
+    let accessories = ArOverlayMode::all();
+    let ar = if (12..=16).contains(&minute) {
+        accessories[(phase - 72) % accessories.len()]
+    } else {
+        ArOverlayMode::Off
+    };
+    let tracking = (9..=11).contains(&minute);
+    let gestures = (17..=20).contains(&minute);
+    let blur = (7..=8).contains(&minute) || minute == 21;
+    let mut settings = phonecam_ui::views::Settings {
+        preview_enabled: true,
+        vcam_enabled: false,
+        preview_eco_mode: matches!(minute, 1 | 5 | 8 | 10 | 16 | 20 | 21 | 23 | 25 | 27 | 29),
+        vision_max_fps: if minute % 2 == 1 { 15 } else { 30 },
+        auto_framing: tracking || minute == 21,
+        group_framing: minute == 10,
+        hand_gestures: gestures || minute == 21,
+        gesture_mode: if minute >= 19 {
+            GestureMode::StudioSixteen
+        } else {
+            GestureMode::StudioTen
+        },
+        ar_overlay_mode: ar,
+        ar_opacity: if cycle % 2 == 1 { 65 } else { 100 },
+        portrait_blur: blur,
+        portrait_blur_intensity: 0.3 + cycle as f32 * 0.1,
+        background_mode: match cycle % 3 {
+            1 => BackgroundMode::Solid(0x163547),
+            2 => BackgroundMode::ChromaKey(0x00B140),
+            _ => BackgroundMode::Blur,
+        },
+        vignette_enabled: minute == 6 && cycle % 2 == 1,
+        show_zebra_clipping: minute == 4,
+        show_thirds_grid: minute == 4,
+        ..Default::default()
+    };
+    if minute == 6 || minute == 21 {
+        settings.lut_preset = presets[cycle % presets.len()];
+        settings.lut_strength = 0.8;
+    }
+    master.state.lock().settings = settings;
+    rt.sync_local_effects(master);
+    rt.set_gesture_rehearsal(gestures);
+    if tracking {
+        rt.local_preset(FramingPreset::all()[cycle % 3]);
+    }
 }

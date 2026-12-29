@@ -10,8 +10,8 @@ use windows::Win32::Media::{
 #[derive(Default)]
 pub struct Mailbox {
     pub view: Mutex<Composition>,
-    pending: Mutex<VecDeque<Request>>,
-    state: Mutex<Option<Driver>>,
+    pub(super) pending: Mutex<VecDeque<Request>>,
+    pub(super) state: Mutex<Option<Driver>>,
 }
 impl Mailbox {
     pub fn request(&self, request: Request) {
@@ -150,38 +150,9 @@ fn select(
     }
 }
 
-pub(super) struct Controls {
-    modes: Vec<(String, IMFMediaType)>,
-    properties: Vec<(&'static str, Control)>,
-    requested: Option<usize>,
-    previous: Option<usize>,
-    original: IMFMediaType,
-}
-
-impl Controls {
-    pub(super) fn open(
-        source: &IMFMediaSource,
-        reader: &IMFSourceReader,
-        stream: u32,
-        mailbox: &Mailbox,
-    ) -> Result<Self> {
-        let mut modes = Vec::new();
-        // SAFETY: Enumerate synchronously, retaining the COM references only for this capture.
-        let original = unsafe {
-            for index in 0..256 {
-                let Ok(mt) = reader.GetNativeMediaType(stream, index) else {
-                    break;
-                };
-                if let Ok(label) = describe(&mt) {
-                    if mt.GetUINT64(&MF_MT_FRAME_RATE).is_ok()
-                        && !modes.iter().any(|(v, _)| v == &label)
-                    {
-                        modes.push((label, mt));
-                    }
-                }
-            }
-            reader.GetCurrentMediaType(stream)?
-        };
+pub(super) struct Properties(Vec<(&'static str, Control)>);
+impl Properties {
+    pub(super) fn probe(source: &impl Interface) -> Self {
         let mut properties = Vec::new();
         if let Ok(lens) = source.cast::<IAMCameraControl>() {
             for (label, id) in [
@@ -213,6 +184,69 @@ impl Controls {
             }
         }
         properties.retain(|(label, c)| c.read(label).is_some());
+        Self(properties)
+    }
+    pub(super) fn values(&self) -> Vec<(usize, Property)> {
+        self.0
+            .iter()
+            .enumerate()
+            .filter_map(|(id, (label, c))| c.read(label).map(|p| (id, p)))
+            .collect()
+    }
+    pub(super) fn adjust(&self, index: usize, value: Option<i32>) -> Option<&'static str> {
+        let Some((label, c)) = self.0.get(index) else {
+            return Some("Control unavailable.");
+        };
+        let Some(old) = c.read(label) else {
+            return Some("Could not read the camera setting.");
+        };
+        if !allowed(&old, value) {
+            return Some("Setting outside the current camera range.");
+        }
+        if c.set(value.unwrap_or(old.value), value.is_none()).is_ok()
+            && c.read(label)
+                .is_some_and(|p| p.auto == value.is_none() && value.is_none_or(|v| v == p.value))
+        {
+            return None;
+        }
+        let _ = c.set(old.value, old.auto);
+        Some("Camera rejected the change. Check the current value.")
+    }
+}
+
+pub(super) struct Controls {
+    modes: Vec<(String, IMFMediaType)>,
+    properties: Properties,
+    requested: Option<usize>,
+    previous: Option<usize>,
+    original: IMFMediaType,
+}
+
+impl Controls {
+    pub(super) fn open(
+        source: &IMFMediaSource,
+        reader: &IMFSourceReader,
+        stream: u32,
+        mailbox: &Mailbox,
+    ) -> Result<Self> {
+        let mut modes = Vec::new();
+        // SAFETY: Enumerate synchronously, retaining the COM references only for this capture.
+        let original = unsafe {
+            for index in 0..256 {
+                let Ok(mt) = reader.GetNativeMediaType(stream, index) else {
+                    break;
+                };
+                if let Ok(label) = describe(&mt) {
+                    if mt.GetUINT64(&MF_MT_FRAME_RATE).is_ok()
+                        && !modes.iter().any(|(v, _)| v == &label)
+                    {
+                        modes.push((label, mt));
+                    }
+                }
+            }
+            reader.GetCurrentMediaType(stream)?
+        };
+        let properties = Properties::probe(source);
         let controls = Self {
             modes,
             properties,
@@ -235,12 +269,7 @@ impl Controls {
             .ok()
             .and_then(|mt| describe(&mt).ok())
             .unwrap_or_else(|| "Unavailable".into());
-        let properties = self
-            .properties
-            .iter()
-            .enumerate()
-            .filter_map(|(id, (label, c))| c.read(label).map(|p| (id, p)))
-            .collect();
+        let properties = self.properties.values();
         let state = Driver {
             modes: self.modes.iter().map(|(label, _)| label.clone()).collect(),
             requested: self.requested,
@@ -263,21 +292,7 @@ impl Controls {
         let mut resize = None;
         match request {
             Request::Refresh => {}
-            Request::Adjust(index, value) => {
-                if let Some((label, c)) = self.properties.get(index) {
-                    if let Some(old) = c.read(label) {
-                        if allowed(&old, value)
-                            && (c.set(value.unwrap_or(old.value), value.is_none()).is_err()
-                                || !c.read(label).is_some_and(|p| {
-                                    p.auto == value.is_none() && value.is_none_or(|v| v == p.value)
-                                }))
-                        {
-                            let _ = c.set(old.value, old.auto);
-                            warning = Some("Camera rejected the change. Check the current value.");
-                        }
-                    }
-                }
-            }
+            Request::Adjust(index, value) => warning = self.properties.adjust(index, value),
             Request::Format(index) => {
                 if let Some((_, mt)) = self.modes.get(index) {
                     self.requested = Some(index);

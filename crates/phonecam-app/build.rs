@@ -13,6 +13,14 @@ fn main() {
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=src/microphone.cpp");
+        println!("cargo:rerun-if-changed=src/local_camera/dshow.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .std("c++17")
+            .flag_if_supported("/EHsc")
+            .file("src/local_camera/dshow.cpp")
+            .compile("cw_capture");
+        println!("cargo:rustc-link-lib=oleaut32");
         cc::Build::new()
             .cpp(true)
             .std("c++17")

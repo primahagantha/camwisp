@@ -298,7 +298,7 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                     div()
                         .font(Fonts::display())
                         .text_size(px(17.))
-                        .child("Windows cameras"),
+                        .child("Webcam list"),
                 )
                 .child(button(
                     Button::ghost(if input.scanning {

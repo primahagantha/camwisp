@@ -1,6 +1,7 @@
 //! Windows camera inputs. Discovery only reads device metadata. Activation requires
 //! an explicit selection and rechecks the symbolic link on the capture thread.
 mod controls;
+mod dshow;
 use anyhow::{ensure, Context, Result};
 pub use controls::Mailbox;
 use phonecam_media::YuvPlanes;
@@ -278,8 +279,17 @@ pub fn capture(
             return Ok(());
         }
         // SAFETY: Activate only the selected capture source on its owning MTA.
-        let source: IMFMediaSource =
-            unsafe { handle.ActivateObject().context("Activate video source")? };
+        let source: IMFMediaSource = match unsafe { handle.ActivateObject() } {
+            Ok(source) => source,
+            Err(err)
+                if err.code() == windows::Win32::Foundation::E_ACCESSDENIED
+                    && device.name.eq_ignore_ascii_case("DroidCam Video") =>
+            {
+                return dshow::capture(device, stop, mailbox, publish)
+                    .context("DroidCam compatibility capture");
+            }
+            Err(err) => return Err(err).context("Activate video source"),
+        };
         let result = (|| -> Result<()> {
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
             let attrs = attributes()?;
