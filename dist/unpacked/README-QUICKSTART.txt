@@ -7,7 +7,7 @@ CONTENTS OF THIS PACKAGE:
 -------------------------
 1. camwisp.exe                  - Native Rust desktop app (GPUI + openh264)
 2. run-portable.bat              - Portable launcher (checks vcam + sets ADB PATH)
-3. PhoneCam.apk                  - Android Camera2 + MediaCodec H.264 client app
+3. CamWisp.apk                  - Android Camera2 + MediaCodec H.264 client app
 4. PhoneCamVirtualCamera.dll     - Windows 11 Media Foundation vcam DLL (built via scripts/build-vcam.ps1)
 5. PhoneCamDirectShowCam.dll     - Windows 10 DirectShow vcam DLL (built via scripts/build-vcam.ps1)
 6. phonecam-vcam-register.exe    - Virtual camera registration helper (auto-selects Win11 MF / Win10 DirectShow)
@@ -24,10 +24,10 @@ Step 1: Register the Windows Virtual Camera (One-Time Setup)
     "CamWisp Camera" so OBS, Zoom, Discord, Teams, and browsers can select it.
 
 Step 2: Install CamWisp on your Android phone
-  - Copy `PhoneCam.apk` to your phone and install it (allow "Install unknown apps"),
+  - Copy `CamWisp.apk` to your phone and install it (allow "Install unknown apps"),
     OR connect via USB with USB Debugging enabled and click "Install app on phone"
     in the CamWisp desktop Setup tab.
-  - Note: If `PhoneCam.apk` is missing or empty in a dev build, download the latest
+  - Note: If `CamWisp.apk` is missing or empty in a dev build, download the latest
     APK from https://github.com/primahagantha/camwisp/releases
 
 Step 3: Allow Firewall Ports (Wi-Fi Mode) & Connect

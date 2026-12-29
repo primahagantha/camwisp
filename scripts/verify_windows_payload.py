@@ -8,7 +8,7 @@ import zipfile
 
 
 FILES = (
-    "camwisp.exe", "phonecam-vcam-register.exe", "camwisp.ico", "PhoneCam.apk",
+    "camwisp.exe", "phonecam-vcam-register.exe", "camwisp.ico", "CamWisp.apk",
     "PhoneCamDirectShowCam.dll", "PhoneCamVirtualCamera.dll",
     "models/onnxruntime.dll", "models/yunet.onnx", "models/selfie_segmenter.onnx",
     "models/palm_detection_mediapipe_2023feb.onnx",

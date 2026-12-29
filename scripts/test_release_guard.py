@@ -50,6 +50,17 @@ class ReleaseTests(unittest.TestCase):
             strings = Path(f"apps/android/app/src/main/res/{locale}/strings.xml")
             self.assertNotIn("PhoneCam", strings.read_text(encoding="utf-8"))
 
+    def test_windows_packages_share_installed_apk_name(self):
+        from verify_windows_payload import FILES
+        installer = Path("scripts/installer.nsi").read_text(encoding="utf-8")
+        workflow = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
+        guide = Path("dist/unpacked/README-QUICKSTART.txt").read_text(encoding="utf-8")
+        self.assertIn("File /oname=CamWisp.apk ", installer)
+        self.assertEqual([f for f in FILES if f.endswith(".apk")], ["CamWisp.apk"])
+        self.assertIn('Rename-Item -LiteralPath (Join-Path $portableDir "PhoneCam.apk") -NewName "CamWisp.apk"', workflow)
+        self.assertIn("CamWisp.apk", guide)
+        self.assertNotIn("PhoneCam.apk", guide)
+
     def test_windows_brand_assets(self):
         from verify_windows_payload import verify_icon
         icon = Path("assets/camwisp.ico").read_bytes()
