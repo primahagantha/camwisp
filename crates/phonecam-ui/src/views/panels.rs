@@ -161,7 +161,7 @@ fn battery_indicator(battery: i32, charging: bool, tone: Tone, label: &str) -> A
     let pct = (battery.clamp(0, 100) as f32) / 100.0;
     let fill_color = if charging {
         Status::OK
-    } else if battery <= 15 {
+    } else if battery <= 20 {
         Status::WARN
     } else {
         tone.fg()
@@ -267,7 +267,7 @@ pub fn status_strip_with_ui(
     let phone_state = state.core.as_ref().and_then(|c| c.phone.as_ref());
     let battery_info = phone_state.and_then(|p| {
         format_battery(p.battery, p.charging).map(|batt| {
-            let tone = if p.battery <= 15 && !p.charging {
+            let tone = if p.battery <= 20 && !p.charging {
                 Tone::Warn
             } else {
                 Tone::Neutral

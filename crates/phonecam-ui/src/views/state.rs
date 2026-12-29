@@ -570,6 +570,52 @@ pub enum MicPhase {
     Stopping,
 }
 
+/// Per connected phone, in memory only. A skipped reading emits only the
+/// most urgent warning, and a one-point gauge bounce does not rearm it.
+#[derive(Debug, Clone, Default)]
+pub struct BatteryAlerts {
+    last_band: Option<i32>,
+    active: Option<(String, i64)>,
+}
+
+impl BatteryAlerts {
+    fn update(&mut self, percent: i32, charging: bool, now: i64) {
+        if charging {
+            *self = Self::default();
+            return;
+        }
+        if !(0..=100).contains(&percent) {
+            self.active = None;
+            return;
+        }
+        if self.last_band.is_some_and(|b| percent >= b + 2) {
+            self.active = None;
+            self.last_band = [5, 10, 15, 20].into_iter().find(|&b| percent <= b);
+            return;
+        }
+        let Some(band) = [5, 10, 15, 20].into_iter().find(|&b| percent <= b) else {
+            self.active = None;
+            return;
+        };
+        if self.last_band.is_none_or(|last| band < last) {
+            self.last_band = Some(band);
+            let advice = if band <= 5 {
+                "Plug in now to keep streaming."
+            } else {
+                "Connect a charger."
+            };
+            self.active = Some((
+                format!("Phone battery at {percent}%. {advice}"),
+                now.saturating_add(8000),
+            ));
+        }
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.active.as_ref().map(|(s, _)| s.as_str())
+    }
+}
+
 /// Everything the window draws.
 #[derive(Debug, Clone)]
 pub struct AppState {
@@ -583,6 +629,7 @@ pub struct AppState {
     pub log_filter_level: Option<phonecam_protocol::LogLevel>,
     pub log_filter_source: Option<LogSource>,
     pub pairing_prompt: Option<PairingPrompt>,
+    pub battery_alerts: BatteryAlerts,
     pub toast: Option<String>,
     pub toast_expires_at_ms: Option<i64>,
     /// The size of the picture this window is showing, if any.
@@ -680,6 +727,7 @@ impl Default for AppState {
             log_filter_level: None,
             log_filter_source: None,
             pairing_prompt: None,
+            battery_alerts: BatteryAlerts::default(),
             toast: None,
             toast_expires_at_ms: None,
             frame_size: None,
@@ -936,6 +984,26 @@ impl AppState {
         }
     }
 
+    pub fn update_phone_battery(&mut self, next: &CoreState, now: i64) {
+        let old_id = self
+            .core
+            .as_ref()
+            .and_then(|c| c.device.as_ref())
+            .map(|d| &d.device_id);
+        let new_id = next.device.as_ref().map(|d| &d.device_id);
+        if old_id != new_id || new_id.is_none() {
+            self.battery_alerts = BatteryAlerts::default();
+        }
+        if new_id.is_some() {
+            if let Some(phone) = next.phone.as_ref() {
+                self.battery_alerts
+                    .update(phone.battery, phone.charging, now);
+            } else {
+                self.battery_alerts.active = None;
+            }
+        }
+    }
+
     /// Shows a transient toast message that expires after `ttl_ms` milliseconds.
     pub fn set_toast(&mut self, msg: impl Into<String>, ttl_ms: i64) {
         self.toast = Some(msg.into());
@@ -944,6 +1012,14 @@ impl AppState {
 
     /// Clears the active toast if `now_ms` has reached its expiration timestamp.
     pub fn expire_toast_if_due(&mut self, now_ms: i64) -> bool {
+        let expired = self
+            .battery_alerts
+            .active
+            .as_ref()
+            .is_some_and(|(_, deadline)| now_ms >= *deadline);
+        if expired {
+            self.battery_alerts.active = None;
+        }
         if let Some(expires_at) = self.toast_expires_at_ms {
             if now_ms >= expires_at {
                 self.toast = None;
@@ -951,7 +1027,7 @@ impl AppState {
                 return true;
             }
         }
-        false
+        expired
     }
 }
 
@@ -1039,7 +1115,7 @@ pub fn resolution_label_of(value: &str) -> String {
 
 /// Formats phone battery percentage and charging state when reported (`>= 0`).
 pub fn format_battery(battery: i32, charging: bool) -> Option<String> {
-    if battery < 0 {
+    if !(0..=100).contains(&battery) {
         return None;
     }
     Some(if charging {
@@ -1362,7 +1438,71 @@ mod tests {
     }
 
     #[test]
+    fn low_battery_warns_once_per_crossing_and_expires_independently() {
+        let mut state = AppState::default();
+        for level in [20, 15, 10, 5] {
+            state.battery_alerts.update(level, false, 100);
+            assert!(state
+                .battery_alerts
+                .message()
+                .unwrap()
+                .contains(&format!("{level}%")));
+            state.battery_alerts.update(level, false, 5000);
+            assert!(!state.expire_toast_if_due(8099));
+            assert!(state.expire_toast_if_due(8100));
+            for p in [level + 1, -1, level] {
+                state.battery_alerts.update(p, false, 8200);
+                assert!(state.battery_alerts.message().is_none());
+            }
+        }
+        state.battery_alerts.update(4, true, 9000);
+        assert!(state.battery_alerts.message().is_none());
+        state.battery_alerts.update(101, false, 9001);
+        assert!(state.battery_alerts.message().is_none());
+        state.battery_alerts.update(24, false, 9002);
+        state.battery_alerts.update(8, false, 9003);
+        assert!(state.battery_alerts.message().unwrap().contains("8%"));
+        state.battery_alerts.update(0, false, 9004);
+        assert!(state.battery_alerts.message().unwrap().contains("0%"));
+        state.battery_alerts.update(0, true, 9005);
+        assert!(state.battery_alerts.message().is_none());
+    }
+
+    #[test]
+    fn battery_alerts_follow_the_phone_and_leave_other_toasts_intact() {
+        let mut state = AppState::default();
+        let mut core = CoreState {
+            device: Some(phonecam_protocol::DeviceIdentity {
+                device_id: "a".into(),
+                name: "Test".into(),
+                model: "Test".into(),
+                android_version: 34,
+            }),
+            phone: Some(phonecam_protocol::PhoneState {
+                battery: 15,
+                charging: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        state.set_toast("Other action", 3000);
+        state.update_phone_battery(&core, 0);
+        state.core = Some(core.clone());
+        assert!(state.battery_alerts.message().is_some());
+        assert!(state.expire_toast_if_due(8000));
+        assert_eq!(state.toast.as_deref(), Some("Other action"));
+        state.update_phone_battery(&core, 8001);
+        assert!(state.battery_alerts.message().is_none());
+        core.device.as_mut().unwrap().device_id = "b".into();
+        state.update_phone_battery(&core, 8002);
+        assert!(state.battery_alerts.message().is_some());
+        state.update_phone_battery(&CoreState::default(), 8003);
+        assert!(state.battery_alerts.message().is_none());
+    }
+
+    #[test]
     fn battery_formatting_respects_reported_and_charging_state() {
+        assert_eq!(format_battery(101, false), None);
         assert_eq!(format_battery(-1, false), None);
         assert_eq!(format_battery(-1, true), None);
         assert_eq!(format_battery(84, false).as_deref(), Some("84%"));

@@ -1215,7 +1215,12 @@ impl Render for AppView {
 
         root = root.child(content_row);
 
-        if let Some(toast) = self.state.toast.as_deref() {
+        let battery = self
+            .state
+            .battery_alerts
+            .message()
+            .filter(|_| self.inputs.is_none());
+        if let Some(toast) = self.state.toast.as_deref().or(battery) {
             // Only the normal phone stage already renders the confirmation chip.
             let shown_on_stage = !self.focus_preview
                 && self.inputs.is_none()

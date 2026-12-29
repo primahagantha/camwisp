@@ -1371,8 +1371,10 @@ impl Runtime {
             .store(state.settings.hand_gestures, Ordering::Relaxed);
         self.preview_eco_mode
             .store(state.settings.preview_eco_mode, Ordering::Relaxed);
-        self.has_active_toast
-            .store(state.toast_expires_at_ms.is_some(), Ordering::Relaxed);
+        self.has_active_toast.store(
+            state.toast_expires_at_ms.is_some() || state.battery_alerts.message().is_some(),
+            Ordering::Relaxed,
+        );
     }
 
     /// Lazily spawns the dedicated background [`phonecam_media::AsyncVisionPipeline`] once
@@ -6314,6 +6316,7 @@ impl Runtime {
                 }
             }
         }
+        state.update_phone_battery(&core, now_ms());
         state.core = Some(core);
         state.vcam.backend = self.vcam_backend.lock().clone();
         state.local_ip = local_ipv4_addresses()

@@ -23,6 +23,8 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 On Windows, open **Webcam list** and select **Start preview** to check your framing privately. Choose **Turn output on** before selecting **CamWisp Camera** in a call. The two mirror controls let you keep text readable for viewers. Use **F11** to enter full screen and **Esc** to leave. See [Webcam controls and troubleshooting](docs/windows-camera.md).
 
+When using an Android phone as the source, the desktop preview warns you at **20%, 15%, 10% and 5%** battery. Alerts pause while the phone reports charging and stay out of the shared video.
+
 ### 1.8.1 · Camera stability
 
 If your picture trails your movements, try **Auto** or start at 720p30. Manual resolution remains available. Software encoding at 1080p can add delay. A 30 fps setting does not guarantee continuous delivery during lens changes. Physical camera switches may take longer than 500 ms. Studio 16 can mistake a swipe for a held palm. [Compare USB and Wi-Fi locally](docs/performance-1.8.1.md).

@@ -374,7 +374,7 @@ fn start_ui_pump(
 
             let toast_expired = if runtime.has_active_toast() {
                 let mut state = runtime.state.lock();
-                state.toast_expires_at_ms.is_some() && state.expire_toast_if_due(now_ms())
+                state.expire_toast_if_due(now_ms())
             } else {
                 false
             };
