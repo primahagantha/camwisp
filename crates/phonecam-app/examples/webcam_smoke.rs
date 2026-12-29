@@ -122,7 +122,7 @@ fn main() -> anyhow::Result<()> {
             let mut steps = 0;
             let mut due: Option<Instant> = None;
             let mut displayed = 0;
-            let mut ok = true;
+            let mut ok = false;
             while !worker.is_finished() && start.elapsed() < Duration::from_secs(45) {
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -138,7 +138,6 @@ fn main() -> anyhow::Result<()> {
                         })
                         .is_err()
                     {
-                        ok = false;
                         break;
                     }
                     displayed += 1;
@@ -162,10 +161,39 @@ fn main() -> anyhow::Result<()> {
                     .ok();
                 if state != Some((expected, expected, true)) {
                     println!("unexpected fullscreen state at step {steps} {state:?}");
-                    ok = false;
                     break;
                 }
                 if steps == 40 {
+                    // Exercise loss while full screen, with no further frames handed to the view.
+                    window
+                        .update(cx, |v, w, cx| {
+                            v.fullscreen(w);
+                            cx.notify();
+                        })
+                        .unwrap();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    ok = window
+                        .update(cx, |v, w, cx| {
+                            let entered = v.focus_preview && w.is_fullscreen();
+                            v.clear_preview_in(Some(w));
+                            v.inputs.as_mut().unwrap().selected = None;
+                            cx.notify();
+                            entered
+                        })
+                        .unwrap_or(false);
+                    cx.background_executor()
+                        .timer(Duration::from_millis(400))
+                        .await;
+                    ok &= window
+                        .update(cx, |v, w, _| {
+                            !v.focus_preview
+                                && !w.is_fullscreen()
+                                && v.preview_image.is_none()
+                                && v.focus_control("source-refresh", w)
+                        })
+                        .unwrap_or(false);
                     break;
                 }
                 let key = match steps % 4 {
@@ -179,7 +207,6 @@ fn main() -> anyhow::Result<()> {
                         .update(cx, |v, w, _| v.focus_control(id, w))
                         .unwrap_or(false)
                     {
-                        ok = false;
                         break;
                     }
                 }

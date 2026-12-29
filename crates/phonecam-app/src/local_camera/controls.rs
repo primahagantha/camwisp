@@ -2,6 +2,7 @@
 use super::*;
 use parking_lot::Mutex;
 use phonecam_ui::views::studio::{Driver, Property, Request};
+use std::collections::VecDeque;
 use windows::Win32::Media::{
     DirectShow::*, KernelStreaming::KSPROPERTY_VIDEOPROCAMP_POWERLINE_FREQUENCY,
 };
@@ -9,12 +10,24 @@ use windows::Win32::Media::{
 #[derive(Default)]
 pub struct Mailbox {
     pub view: Mutex<Composition>,
-    pending: Mutex<Option<Request>>,
+    pending: Mutex<VecDeque<Request>>,
     state: Mutex<Option<Driver>>,
 }
 impl Mailbox {
     pub fn request(&self, request: Request) {
-        *self.pending.lock() = Some(request);
+        // Coalesce repeats of the same setting, never discard an unrelated change
+        // when the next UI event arrives before the next frame.
+        let mut pending = self.pending.lock();
+        pending.retain(|previous| match (*previous, request) {
+            (Request::Format(_), Request::Format(_)) | (Request::Refresh, Request::Refresh) => {
+                false
+            }
+            (Request::Adjust(i, _), Request::Adjust(j, _)) => i != j,
+            _ => true,
+        });
+        if pending.len() < 16 {
+            pending.push_back(request);
+        }
     }
     pub fn take(&self) -> Option<Driver> {
         self.state.lock().take()
@@ -243,7 +256,7 @@ impl Controls {
         stream: u32,
         mailbox: &Mailbox,
     ) -> Result<Option<(bool, u32, u32)>> {
-        let Some(request) = mailbox.pending.lock().take() else {
+        let Some(request) = mailbox.pending.lock().pop_front() else {
             return Ok(None);
         };
         let mut warning = None;
@@ -298,6 +311,23 @@ impl Controls {
         self.report(reader, stream, mailbox, warning);
         Ok(resize)
     }
+}
+
+#[test]
+fn rapid_changes_only_replace_the_same_setting() {
+    let mailbox = Mailbox::default();
+    mailbox.request(Request::Format(1));
+    mailbox.request(Request::Adjust(0, Some(10)));
+    mailbox.request(Request::Format(2));
+    mailbox.request(Request::Refresh);
+    assert_eq!(
+        *mailbox.pending.lock(),
+        [
+            Request::Adjust(0, Some(10)),
+            Request::Format(2),
+            Request::Refresh
+        ]
+    );
 }
 
 #[test]

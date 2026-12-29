@@ -252,6 +252,16 @@ impl AppView {
                 "appearance-cancel",
                 "appearance-save",
             ])
+        } else if self.focus_preview
+            && !self.show_updates
+            && !self.show_preferences
+            && self.state.pairing_prompt.is_none()
+        {
+            let mut stops = vec!["exit-full"];
+            if self.state.settings.hand_gestures || self.state.settings.auto_framing {
+                stops.push("reset-full");
+            }
+            Some(stops)
         } else {
             modal_focus_ids(&self.state, self.show_updates, self.show_preferences)
         }) else {

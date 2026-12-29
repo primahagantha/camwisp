@@ -217,9 +217,7 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
             }),
         };
         if !input.stopping && view.preview_image.is_some() {
-            if super::preview::has_framing_overlay(&view.state) {
-                canvas = canvas.child(super::preview::stage_framing_overlay(&view.state));
-            }
+            canvas = canvas.child(super::preview::stage_gesture_feedback(&view.state));
             if let Some(text) = &input.feedback {
                 canvas = canvas.child(
                     div()
