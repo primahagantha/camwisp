@@ -1368,8 +1368,10 @@ struct PalmMotion {
     elapsed: u32,
 }
 impl PalmMotion {
+    const MAX_SAMPLE_MS: u32 = 100;
+
     fn observe(&mut self, x: f32, y: f32, dt: u32) -> bool {
-        if dt > 100 {
+        if dt > Self::MAX_SAMPLE_MS {
             *self = Self::default();
             return true;
         }
@@ -1981,9 +1983,11 @@ impl GestureDetector {
                     self.dropout_grace_ms = 0;
                     self.challenger_frames = 0;
                 } else if best_gesture != HandGesture::None && best_conf >= min_conf {
-                    // A single class flip also clears motion history without ending the hold.
-                    self.palm_interrupted |=
-                        self.dropout_grace_ms != 0 || self.challenger_frames != 0;
+                    // Sparse observations and class flips reset the motion window.
+                    // Keep testing horizontal travel for the entire candidate hold.
+                    self.palm_interrupted |= hold_dt_ms > PalmMotion::MAX_SAMPLE_MS
+                        || self.dropout_grace_ms != 0
+                        || self.challenger_frames != 0;
                     self.dropout_grace_ms = 0;
                     // Compare against the start of the hold so gradual swipes cannot accumulate dwell.
                     let edge_pose = self.mode == GestureMode::StudioSixteen
@@ -3671,6 +3675,35 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn studio_sparse_motion_cannot_confirm_a_swipe_but_a_stationary_hold_can() {
+        for dt in [125, 167, 200] {
+            for direction in [-1., 1.] {
+                let mut detector = GestureDetector::with_mode(GestureMode::StudioSixteen);
+                for _ in 0..12 {
+                    detector.advance_temporal_state(
+                        HandGesture::None,
+                        0.,
+                        0.5,
+                        0.5,
+                        false,
+                        0.6,
+                        dt,
+                    );
+                }
+                let mut step = |x| {
+                    detector
+                        .advance_temporal_state(HandGesture::OpenPalm, 1., x, 0.5, false, 0.6, dt)
+                        .triggered
+                };
+                for i in 0..6 {
+                    assert!(!step(0.5 + direction * i as f32 * 0.03));
+                }
+                assert_eq!((0..14).filter(|_| step(0.5 + direction * 0.15)).count(), 1);
+            }
+        }
+    }
+
     #[test]
     fn learned_palm_motion_rejects_horizontal_drift() {
         let mut d = super::PalmMotion::default();
