@@ -938,6 +938,8 @@ private fun StatusScreen(
             onForget = onForget,
         )
 
+        if (!isRunning && cameraGranted) OptionalMicrophoneAccess()
+
         // Status facts belong to the Status tab (requested vs actual
         // quality, transport, battery/thermal) — moved here from Output.
         StatusCard(state = state)
@@ -1684,6 +1686,31 @@ private fun ConnectingCard(
             ) {
                 Text(stringResource(R.string.action_scan_qr))
             }
+        }
+    }
+}
+
+/** Opt in before starting the foreground service so Android can include its microphone type. */
+@Composable
+private fun OptionalMicrophoneAccess() {
+    val context = LocalContext.current
+    if (!remember(context) { context.declaresMicrophone() }) return
+    var granted by remember { mutableStateOf(context.hasMicrophonePermission()) }
+    var needsSettings by rememberSaveable { mutableStateOf(false) }
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        granted = context.hasMicrophonePermission()
+    }
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = it
+        needsSettings = !it && (context as? androidx.activity.ComponentActivity)
+            ?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == false
+    }
+    if (!granted) {
+        TextButton(onClick = {
+            if (needsSettings) settings.launch(context.appSettingsIntent())
+            else request.launch(Manifest.permission.RECORD_AUDIO)
+        }) {
+            Text(stringResource(if (needsSettings) R.string.mic_settings else R.string.mic_allow))
         }
     }
 }

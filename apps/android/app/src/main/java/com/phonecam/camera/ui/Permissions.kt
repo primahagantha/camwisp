@@ -68,3 +68,12 @@ internal fun Context.openAppSettings() {
 
 /** True when this context can host a permission request. */
 internal fun Context.canRequestPermissions(): Boolean = this is Activity
+
+@Suppress("DEPRECATION") // The flags overload also works on Android 8–12.
+internal fun Context.declaresMicrophone(): Boolean =
+    packageManager.getPackageInfo(packageName, PackageManager.GET_PERMISSIONS)
+        .requestedPermissions?.contains(Manifest.permission.RECORD_AUDIO) == true
+
+internal fun Context.hasMicrophonePermission(): Boolean =
+    ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED

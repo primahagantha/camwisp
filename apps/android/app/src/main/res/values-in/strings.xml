@@ -318,4 +318,6 @@
     <string name="tls_required">TLS 1.3 diperlukan. Gunakan Android 10 atau lebih baru.</string>
     <string name="browser_failed">GitHub tidak dapat dibuka. Salin laporan atau coba lagi.</string>
     <string name="delete_report">Hapus laporan</string>
+    <string name="mic_allow">Izinkan mikrofon HP (opsional)</string>
+    <string name="mic_settings">Buka pengaturan mikrofon</string>
 </resources>

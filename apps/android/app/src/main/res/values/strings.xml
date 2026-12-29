@@ -340,4 +340,6 @@
     <string name="tls_required">TLS 1.3 is required. Use Android 10 or later.</string>
     <string name="browser_failed">Could not open GitHub. Copy the report or retry.</string>
     <string name="delete_report">Delete report</string>
+    <string name="mic_allow">Allow phone microphone (optional)</string>
+    <string name="mic_settings">Open microphone settings</string>
 </resources>
