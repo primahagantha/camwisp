@@ -28,7 +28,7 @@
 #[cfg(windows)]
 mod local_window;
 
-use phonecam_app::{console, logging, runtime, settings, tray};
+use phonecam_app::{cli, console, logging, runtime, settings, tray};
 
 use std::future::Future;
 use std::pin::Pin;
@@ -81,6 +81,28 @@ impl Drop for MultimediaTimerGuard {
 }
 
 fn main() -> anyhow::Result<()> {
+    let console_flag = match cli::parse_args(std::env::args().skip(1)) {
+        cli::CliAction::RunGui { console } => console,
+        cli::CliAction::Help => {
+            cli::write_line(cli::format_usage(), false);
+            std::process::exit(cli::EXIT_OK);
+        }
+        cli::CliAction::Version { json } => {
+            cli::write_line(&cli::format_version(json), false);
+            std::process::exit(cli::EXIT_OK);
+        }
+        cli::CliAction::Status { json } => {
+            let snapshot = cli::collect_status();
+            cli::write_line(&cli::format_status(&snapshot, json), false);
+            std::process::exit(cli::EXIT_OK);
+        }
+        cli::CliAction::Invalid(message) => {
+            cli::write_line(&message, true);
+            cli::write_line(cli::format_usage(), true);
+            std::process::exit(cli::EXIT_INVALID_ARGS);
+        }
+    };
+
     let _single_instance = match tray::acquire_single_instance_or_focus() {
         Some(guard) => guard,
         None => return Ok(()),
@@ -89,7 +111,6 @@ fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     let _timer_guard = MultimediaTimerGuard::new();
 
-    let console_flag = std::env::args().any(|arg| arg == "--console");
     let settings = settings::load();
     if console_flag || settings.show_debug_console {
         console::set_visible(true, console_flag);

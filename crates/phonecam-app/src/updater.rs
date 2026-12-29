@@ -619,12 +619,23 @@ fn setup_metadata(
         return Err("Release changed. Check for updates again.".into());
     }
     let data: serde_json::Value = serde_json::from_str(json).map_err(|_| "Invalid metadata")?;
-    let path =
+    let canonical_path = format!(
+        "/primahagantha/camwisp/releases/download/v{target}/CamWisp-v{target}-windows-x64-setup.exe"
+    );
+    let legacy_path =
         format!("/primahagantha/camwisp/releases/download/v{target}/CamWisp-Setup-{target}.exe");
-    let url = format!("https://github.com{path}");
-    let asset = data["assets"]
+    let assets = data["assets"]
         .as_array()
-        .and_then(|a| a.iter().find(|item| item["browser_download_url"] == url))
+        .ok_or("No official Windows installer for this version.")?;
+    let (path, asset) = [canonical_path, legacy_path]
+        .into_iter()
+        .find_map(|candidate| {
+            let url = format!("https://github.com{candidate}");
+            assets
+                .iter()
+                .find(|item| item["browser_download_url"] == url)
+                .map(|item| (candidate, item))
+        })
         .ok_or("No official Windows installer for this version.")?;
     let digest = asset["digest"]
         .as_str()
@@ -725,6 +736,16 @@ fn setup_requires_official_newer_release_and_matching_bytes() {
     )
     .is_err());
     assert!(setup_metadata(&json.replace("sha256:", ""), "1.0.0", "2.0.0").is_err());
+
+    let versioned_json = json.replace(
+        "CamWisp-Setup-2.0.0.exe",
+        "CamWisp-v2.0.0-windows-x64-setup.exe",
+    );
+    let (versioned_path, versioned_size, versioned_hash) =
+        setup_metadata(&versioned_json, "1.0.0", "2.0.0").unwrap();
+    assert!(versioned_path.ends_with("/CamWisp-v2.0.0-windows-x64-setup.exe"));
+    assert_eq!(versioned_size, bytes.len());
+    assert_eq!(versioned_hash, digest);
 }
 
 #[cfg(not(windows))]

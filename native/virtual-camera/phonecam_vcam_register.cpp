@@ -15,7 +15,7 @@
  *   phonecam-vcam-register.exe register [--directshow]
  *   phonecam-vcam-register.exe --unregister
  *   phonecam-vcam-register.exe unregister
- *   phonecam-vcam-register.exe --status | status | --check
+ *   phonecam-vcam-register.exe --status | status | --check [--json]
  */
 
 #include <windows.h>
@@ -614,25 +614,47 @@ int DoUnregister() {
   return exitCode;
 }
 
-int DoStatus() {
+int DoStatus(bool jsonOutput) {
   MfVirtualCameraApi mfApi;
-  const bool mfAvailable = mfApi.IsSoftwareCameraSupported() && FileExists(GetMfDllPath());
+  const bool mfSupported = mfApi.IsSoftwareCameraSupported();
+  const bool mfAvailable = mfSupported && FileExists(GetMfDllPath());
   const bool mfComOk = CheckComServerRegistered(kClsidMfVirtualCameraString);
   const bool mfEnumerable = mfApi.HasSymbols() ? MfDeviceIsEnumerable() : false;
 
   const bool dshowAvailable = FileExists(GetDirectShowDllPath());
   const bool dshowComOk = CheckComServerRegistered(kClsidDirectShowCameraString);
   const bool dshowEnumerable = DirectShowDeviceIsEnumerable();
+  const bool elevated = IsProcessElevated();
 
   const bool anyEnumerable = mfEnumerable || dshowEnumerable;
-  const wchar_t* activeBackend = L"none";
+  const char* activeBackend = "none";
   if (mfEnumerable) {
-    activeBackend = L"media_foundation";
+    activeBackend = "media_foundation";
   } else if (dshowEnumerable) {
-    activeBackend = L"directshow";
+    activeBackend = "directshow";
   }
 
-  const wchar_t* preferredBackend = mfAvailable ? L"media_foundation" : L"directshow";
+  const char* preferredBackend = mfAvailable ? "media_foundation" : "directshow";
+  const int exitCode = anyEnumerable ? 0 : 1;
+
+  if (jsonOutput) {
+    std::cout << "{\"schema_version\":1"
+              << ",\"camera_name\":\"CamWisp Camera\""
+              << ",\"backend\":\"" << activeBackend << "\""
+              << ",\"preferred_backend\":\"" << preferredBackend << "\""
+              << ",\"installed\":" << (anyEnumerable ? "true" : "false")
+              << ",\"media_foundation_available\":" << (mfAvailable ? "true" : "false")
+              << ",\"media_foundation_registered\":" << (mfEnumerable ? "true" : "false")
+              << ",\"mf_com_registered\":" << (mfComOk ? "true" : "false")
+              << ",\"mf_software_camera_supported\":" << (mfSupported ? "true" : "false")
+              << ",\"directshow_available\":" << (dshowAvailable ? "true" : "false")
+              << ",\"directshow_registered\":" << (dshowEnumerable ? "true" : "false")
+              << ",\"directshow_com_registered\":" << (dshowComOk ? "true" : "false")
+              << ",\"elevated\":" << (elevated ? "true" : "false")
+              << ",\"exit_code\":" << exitCode
+              << "}\n";
+    return exitCode;
+  }
 
   std::wcout << L"Virtual camera status check for '" << kVirtualCameraFriendlyName << L"':\n";
   std::wcout << L"  backend: " << activeBackend << L"\n";
@@ -645,12 +667,12 @@ int DoStatus() {
   std::wcout << L"  COM registration: " << ((mfComOk || dshowComOk) ? L"PRESENT" : L"NOT FOUND")
              << L"\n";
   std::wcout << L"  MF Software Camera Source support: "
-             << (mfApi.IsSoftwareCameraSupported() ? L"SUPPORTED" : L"UNSUPPORTED") << L"\n";
+             << (mfSupported ? L"SUPPORTED" : L"UNSUPPORTED") << L"\n";
   std::wcout << L"  DirectShow capture filter: " << (dshowEnumerable ? L"PRESENT" : L"NOT FOUND")
              << L"\n";
   std::wcout << L"  Device enumerable: " << (anyEnumerable ? L"YES" : L"NO") << L"\n";
 
-  return anyEnumerable ? 0 : 1;
+  return exitCode;
 }
 
 void PrintUsage() {
@@ -659,7 +681,11 @@ void PrintUsage() {
                "  phonecam-vcam-register.exe --register [--directshow]\n"
                "  phonecam-vcam-register.exe register [--directshow]\n"
                "  phonecam-vcam-register.exe --unregister | unregister\n"
-               "  phonecam-vcam-register.exe --status | status | --check\n";
+               "  phonecam-vcam-register.exe --status | status | --check [--json]\n"
+               "Exit codes:\n"
+               "  0  Success (or camera registered and enumerable for --status)\n"
+               "  1  Operation failed or virtual camera not registered/enumerable\n"
+               "  2  Invalid command-line argument\n";
 }
 
 }  // namespace
@@ -673,6 +699,7 @@ int main(int argc, char** argv) {
   enum class Action { kNone, kRegister, kUnregister, kStatus, kHelp };
   Action action = Action::kNone;
   bool forceDirectShow = false;
+  bool jsonOutput = false;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -685,14 +712,23 @@ int main(int argc, char** argv) {
       action = Action::kStatus;
     } else if (arg == "--directshow" || arg == "--dshow") {
       forceDirectShow = true;
+    } else if (arg == "--json") {
+      jsonOutput = true;
     } else if (arg == "--help" || arg == "help" || arg == "-h") {
       action = Action::kHelp;
     } else {
       std::cerr << "Unknown argument: " << arg << "\n";
-      return 1;
+      return 2;
     }
   }
 
+  if (jsonOutput && action == Action::kNone) {
+    action = Action::kStatus;
+  }
+  if (jsonOutput && action != Action::kStatus) {
+    std::cerr << "--json is only supported with --status\n";
+    return 2;
+  }
   if (action == Action::kNone && forceDirectShow) {
     action = Action::kRegister;
   }
@@ -705,7 +741,7 @@ int main(int argc, char** argv) {
     case Action::kUnregister:
       return DoUnregister();
     case Action::kStatus:
-      return DoStatus();
+      return DoStatus(jsonOutput);
     case Action::kHelp:
     case Action::kNone:
       PrintUsage();

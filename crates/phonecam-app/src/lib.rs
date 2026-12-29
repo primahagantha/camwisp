@@ -16,6 +16,7 @@
 
 pub mod adb;
 pub mod audio_out;
+pub mod cli;
 pub mod console;
 pub mod diag;
 #[cfg(windows)]

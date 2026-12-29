@@ -1141,9 +1141,14 @@ mod imp {
             let dev_path = if path.starts_with("/dev/") {
                 path.to_string()
             } else {
-                std::env::var("PHONECAM_V4L2_DEVICE")
+                std::env::var("CAMWISP_V4L2_DEVICE")
                     .ok()
                     .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        std::env::var("PHONECAM_V4L2_DEVICE")
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                    })
                     .unwrap_or_else(Self::discover_v4l2_device)
             };
 
