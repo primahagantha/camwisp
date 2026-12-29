@@ -445,28 +445,26 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                 .child("CamWisp"),
         );
     if let Some(input) = &view.inputs {
-        let title = if let Some(name) = &input.selected {
-            if input.stopping {
-                "Stopping…".to_owned()
+        let mut source = div().flex_1().min_w_0();
+        if let Some(name) = &input.selected {
+            let status = if input.stopping {
+                "Stopping…"
             } else if input.published {
-                format!("{name}  →  CamWisp Camera")
+                "Output on"
             } else if view.preview_image.is_some() {
-                format!("{name} · Preview only")
+                "Preview only"
             } else {
-                name.clone()
-            }
-        } else {
-            "".into()
-        };
-        bar = bar.child(
-            div()
-                .flex_1()
+                "Starting…"
+            };
+            source = source
                 .min_w(px(148.))
-                .truncate()
                 .ml(px(12.))
-                .text_color(Text::BODY)
-                .child(title),
-        );
+                .flex()
+                .flex_col()
+                .child(div().text_color(Text::PRIMARY).child(status))
+                .child(div().truncate().text_color(Text::BODY).child(name.clone()));
+        }
+        bar = bar.child(source);
         if active {
             let preview = input.transform.preview;
             let studio = view.tab == super::Tab::Studio;
