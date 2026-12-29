@@ -39,7 +39,7 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     };
     anyhow::ensure!(
-        std::env::var_os("PHONECAM_DATA_DIR").is_some(),
+        phonecam_app::cli::env_var_os_alias("CAMWISP_DATA_DIR", "PHONECAM_DATA_DIR").is_some(),
         "Choose a disposable test profile"
     );
     let mut matches = devices.into_iter().filter(|d| d.name == name);

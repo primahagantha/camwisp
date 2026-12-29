@@ -21,7 +21,7 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 ### 1.9.0 development · Windows webcams
 
-In builds from this branch, select **Start preview** to check your framing privately. Choose **Turn output on** before selecting **CamWisp Camera** in a call. The two mirror controls let you keep text readable for viewers. Use **F11** to enter full screen and **Esc** to leave. See [Windows camera controls and troubleshooting](docs/windows-camera.md).
+In builds from this branch, open **Webcam list** and select **Start preview** to check your framing privately. Choose **Turn output on** before selecting **CamWisp Camera** in a call. The two mirror controls let you keep text readable for viewers. Use **F11** to enter full screen and **Esc** to leave. See [Windows camera controls and troubleshooting](docs/windows-camera.md).
 
 ### 1.8.1 · Camera stability
 

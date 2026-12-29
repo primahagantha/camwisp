@@ -1,12 +1,18 @@
 # Windows camera workflow for 1.9 development builds
 
-1. Start the source application first if you use a virtual input. Choose **Start preview** beside the Windows camera. A source can appear in the list even if its driver cannot deliver frames.
+1. Start the source application first if you use a virtual input. In **Webcam list**, choose **Start preview** beside the source. A source can appear in the list even if its driver cannot deliver frames.
 2. In **Camera settings**, compare the requested capture format with the negotiated reader format. Windows may decode compressed video to NV12 or YUY2. The negotiated rate describes the format. It does not measure unique frames delivered.
 3. Choose **Mirror preview** to change only your view. Use **Mirror output** separately for viewers. Hold up printed text to check orientation. **Fit preview** keeps the edges visible. **Fill preview** may hide them.
 4. Choose an aspect ratio and digital crop before applying face tracking. Pan moves within the remaining sensor area. The crop feeds both preview and virtual output. Fixed virtual output dimensions remain in effect. **Save view for this camera** saves orientation, crop and preview fit locally. It never starts capture or enables sharing. **Undo view** swaps the most recent composition change.
 5. Open **Studio** for color, background, framing and gesture tools. On a slow laptop, try **Eco preview** and the light vision rate first. For a lower capture load select a smaller supported camera format. Eco leaves the output rate and enabled effects alone.
 6. Choose **Turn output on** and pick **CamWisp Camera** in the call. Keep audio routing separate in **Audio**. Avoid feeding CamWisp Camera into an upstream virtual source.
 7. Press **F11** or use **Full screen**. Press **Esc** or choose **Exit full screen** to return. **Pause output** keeps a private preview. **Stop camera** releases the source.
+
+## DroidCam Video
+
+Connect your phone in the DroidCam client first. Leave that client running. In CamWisp, refresh **Webcam list** and start a private preview of **DroidCam Video**. To switch back, stop the camera and choose another input.
+
+CamWisp normally uses Media Foundation. If Windows denies activation of **DroidCam Video**, CamWisp also tries a video-only DirectShow graph for the same device instance and pin. This path requires a compatible YUY2 format and the Windows Sample Grabber. The reader label shows **DirectShow** when active. Camera controls appear only if the selected driver exposes a range and a readable current value. Audio remains separate. No driver installation or elevated privileges are required by this fallback.
 
 ## Recovery
 
@@ -16,6 +22,16 @@
 
 ## Maintainer checks
 
-Use an ignored disposable directory under target for PHONECAM_DATA_DIR. Run the webcam_smoke example with --synthetic after the Cargo argument separator. It exercises F11, Esc and focused full-screen buttons with private frames. Running without arguments lists available sources. Pass one exact, explicitly authorized camera name for a private live check. Never upload test output.
+Set CAMWISP_DATA_DIR to an ignored disposable directory under target. Run the webcam_smoke example with --synthetic after the Cargo argument separator. It exercises F11, Esc and focused full-screen buttons with private frames. Running without arguments lists available sources. Pass one exact, explicitly authorized camera name for a private live check. Never upload test output.
+
+Use the synthetic check with no capture permissions. For live checks, obtain separate permission for the source, duration and mode switching first. Replace the placeholder with the exact unique source name. The format test switches between 640 × 480 and 1280 × 720 at 30 fps. The soak test changes framing and Studio presets over 30 minutes. It keeps audio and virtual output off. Keep the test window open. Treat preview submissions and callback counts as separate from unique source frames or optical latency.
+
+```powershell
+$env:CAMWISP_DATA_DIR = Join-Path $PWD "target/webcam-private"
+New-Item -ItemType Directory -Force $env:CAMWISP_DATA_DIR | Out-Null
+cargo run -p phonecam-app --example ui_only -- --webcam-smoke --compact
+cargo run -p phonecam-app --release --example webcam_smoke -- "<source name>" --formats
+cargo run -p phonecam-app --release --example webcam_smoke -- "<source name>" --soak
+```
 
 Separately verify source loss, unplug and reconnect, identical display names, saved views, different monitor scales, tab navigation and screen reader focus. With separate permission test each physical or virtual source in a call for 30 minutes. Compare startup, frame cadence, memory and audio synchronization with Eco on and off. Verify that controls never appear in the received video.
