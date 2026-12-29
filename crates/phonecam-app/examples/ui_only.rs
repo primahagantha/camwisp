@@ -307,6 +307,11 @@ fn smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     );
                 }
             } else if tab == Tab::Capture {
+                check("quick-preview-mirror", SideEffect::SetPreviewMirror(true));
+                check("quick-mirror", SideEffect::SetMirror(true));
+                for angle in [0, 90, 180, 270] {
+                    check(&format!("quick-rot-{angle}"), SideEffect::SetRotation(angle));
+                }
                 for res in ["auto", "1920x1080", "1280x720", "854x480", "640x360"] {
                     check(&format!("res-{res}"), SideEffect::SetResolution(res.into()));
                 }
@@ -479,7 +484,10 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     ("webcam-mirror", Composition { preview: true, ..t }),
                     ("mirror-private", Composition { preview: true, ..t }),
                     ("mirror-public", Composition { output: true, ..t }),
+                    ("local-0", t),
                     ("rotate-local", Composition { rotation: 90, ..t }),
+                    ("local-180", Composition { rotation: 180, ..t }),
+                    ("local-270", Composition { rotation: 270, ..t }),
                     ("webcam-fit", Composition { fill: true, ..t }),
                     ("Zoom in", Composition { zoom: 1, ..t }),
                 ] {

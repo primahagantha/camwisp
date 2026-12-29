@@ -343,6 +343,7 @@ pub struct Settings {
     /// On by default: the camera is the product. A false default made a fresh
     /// install hide the camera from OBS and Meet.
     pub vcam_enabled: bool,
+    pub preview_mirror: bool,
     pub output_mirror: bool,
     pub output_rotation: u32,
     pub output_width: u32,
@@ -431,6 +432,7 @@ impl Default for Settings {
             accent_hue: 174,
             interface_font: "Inter".into(),
             vcam_enabled: true,
+            preview_mirror: false,
             output_mirror: false,
             output_rotation: 0,
             output_width: 1920,

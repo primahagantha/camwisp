@@ -1107,7 +1107,8 @@ mod imp {
             }
         }
 
-        pub fn notify_status(&self, message: &str, warning: bool) {
+        /// Reports Shell acceptance only. Quiet hours may suppress the banner.
+        pub fn notify_status(&self, message: &str, warning: bool) -> bool {
             use windows::Win32::UI::Shell::{
                 NIF_INFO, NIF_REALTIME, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING,
             };
@@ -1129,7 +1130,11 @@ mod imp {
             }
             // SAFETY: data identifies this live tray icon. Both UTF-16 arrays
             // retain a trailing zero, and Shell_NotifyIconW copies the data.
-            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+            let accepted = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool();
+            if !accepted {
+                tracing::warn!("Windows declined tray notification");
+            }
+            accepted
         }
 
         /// Updates the hover tooltip.
@@ -1196,7 +1201,9 @@ mod imp {
             None
         }
         pub fn set_tooltip(&self, _tooltip: &str) {}
-        pub fn notify_status(&self, _message: &str, _warning: bool) {}
+        pub fn notify_status(&self, _message: &str, _warning: bool) -> bool {
+            false
+        }
         pub fn drain(&self) -> Vec<TrayCommand> {
             Vec::new()
         }

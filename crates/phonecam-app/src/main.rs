@@ -383,6 +383,36 @@ impl ConnectionAlerts {
     }
 }
 
+fn phone_notification(
+    battery: Option<String>,
+    connection: Option<(&'static str, bool)>,
+) -> Option<(String, bool)> {
+    match (battery, connection) {
+        (Some(level), Some((link, _))) => Some((format!("{link}. {level}"), true)),
+        (Some(level), None) => Some((level, true)),
+        (None, link) => link.map(|(message, warning)| (message.to_owned(), warning)),
+    }
+}
+
+#[test]
+fn notification_keeps_both_events_when_a_low_phone_connects() {
+    assert_eq!(phone_notification(None, None), None);
+    let link = Some(("Phone connected", false));
+    assert_eq!(
+        phone_notification(None, link),
+        Some(("Phone connected".into(), false))
+    );
+    let low = "Phone battery at 5%. Plug in now to keep streaming.";
+    assert_eq!(
+        phone_notification(Some(low.into()), None),
+        Some((low.into(), true))
+    );
+    assert_eq!(
+        phone_notification(Some(low.into()), link),
+        Some((format!("Phone connected. {low}"), true))
+    );
+}
+
 #[test]
 fn connection_alerts_ignore_setup_and_stream_toggles() {
     use phonecam_protocol::StreamPhase::*;
@@ -486,13 +516,13 @@ fn start_ui_pump(
                     }
                     (state.clone(), alert, link)
                 };
-                if let Some(message) = alert {
-                    if let Some(tray) = runtime.tray.lock().as_ref() {
-                        tray.notify_status(&message, true);
+                if let Some((message, warning)) = phone_notification(alert, link) {
+                    // The link toast was created after the last cached state update.
+                    if link.is_some() {
+                        runtime.bump_state_version();
                     }
-                } else if let Some((message, warning)) = link {
                     if let Some(tray) = runtime.tray.lock().as_ref() {
-                        tray.notify_status(message, warning);
+                        tray.notify_status(&message, warning);
                     }
                 }
                 Some(snapshot)
@@ -782,6 +812,7 @@ fn apply_effect(
                     .ok();
             }
         }
+        SideEffect::SetPreviewMirror(mirror) => runtime.set_preview_mirror(mirror),
         SideEffect::SetMirror(mirror) => runtime.set_output_mirror(mirror),
         SideEffect::SetRotation(rotation) => runtime.set_manual_rotation(rotation),
         SideEffect::SetOutputSize(width, height) => {

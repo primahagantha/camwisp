@@ -48,6 +48,7 @@ pub enum SideEffect {
     SetTab(Tab),
     ToggleFocusPreview,
     SetPreviewEnabled(bool),
+    SetPreviewMirror(bool),
     SetMirror(bool),
     SetRotation(u32),
     SetOutputSize(u32, u32),

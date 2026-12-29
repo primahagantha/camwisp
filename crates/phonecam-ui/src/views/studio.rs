@@ -8,6 +8,10 @@ use crate::theme::{Accent, Fonts, Text, SHELL};
 use gpui::{div, img, prelude::*, px, AnyElement};
 use std::sync::{Arc, OnceLock};
 
+pub(super) const MIRROR_HELP: &str =
+    "Mirror preview flips only your view. Mirror output flips the video sent to other apps.";
+pub(super) const ANGLES: [u32; 4] = [0, 90, 180, 270];
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
     Format(usize),
@@ -772,6 +776,12 @@ pub fn output_panel(
         )
         .child(
             div()
+                .text_size(px(13.))
+                .text_color(Text::MUTED)
+                .child(MIRROR_HELP),
+        )
+        .child(
+            div()
                 .flex()
                 .flex_wrap()
                 .gap(px(8.))
@@ -793,15 +803,22 @@ pub fn output_panel(
                     }),
                     focus,
                 ))
-                .child(button(
-                    Button::new(format!("Rotate {rotation}° +90°")),
-                    "rotate-local",
-                    SideEffect::LocalTransform(Composition {
-                        rotation: (rotation + 90) % 360,
-                        ..t
-                    }),
-                    focus,
-                ))
+                .children(
+                    ANGLES
+                        .into_iter()
+                        .zip(["local-0", "rotate-local", "local-180", "local-270"])
+                        .map(|(angle, id)| {
+                            button(
+                                Button::new(format!("{angle}°")).selected(rotation == angle),
+                                id,
+                                SideEffect::LocalTransform(Composition {
+                                    rotation: angle,
+                                    ..t
+                                }),
+                                focus,
+                            )
+                        }),
+                )
                 .children(input.previous_transform.map(|old| {
                     button(
                         Button::ghost("Undo view"),

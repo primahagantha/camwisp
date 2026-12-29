@@ -97,6 +97,7 @@ struct SettingsFile {
     #[serde(default)]
     vcam_enabled: Option<bool>,
     #[serde(default)]
+    preview_mirror: Option<bool>,
     output_mirror: Option<bool>,
     #[serde(default)]
     output_rotation: Option<u32>,
@@ -248,6 +249,11 @@ fn coerce(file: SettingsFile) -> Settings {
             .filter(|s| !s.trim().is_empty() && s.len() <= 128 && !s.contains(char::is_control))
             .unwrap_or(defaults.interface_font),
         vcam_enabled: file.vcam_enabled.unwrap_or(defaults.vcam_enabled),
+        // Legacy profiles mirrored both views together.
+        preview_mirror: file
+            .preview_mirror
+            .or(file.output_mirror)
+            .unwrap_or(defaults.preview_mirror),
         output_mirror: file.output_mirror.unwrap_or(defaults.output_mirror),
         output_rotation: file
             .output_rotation
@@ -524,6 +530,7 @@ fn save_at(
         accent_hue: Some(settings.accent_hue),
         interface_font: Some(settings.interface_font.clone()),
         vcam_enabled: Some(settings.vcam_enabled),
+        preview_mirror: Some(settings.preview_mirror),
         output_mirror: Some(settings.output_mirror),
         output_rotation: Some(settings.output_rotation),
         output_width: Some(settings.output_width),
@@ -645,6 +652,14 @@ mod tests {
             new.seg_failure_policy,
             phonecam_media::SegFailurePolicy::PrivacySafe
         );
+    }
+
+    #[test]
+    fn preview_mirror_migrates_once_and_preserves_an_explicit_choice() {
+        let legacy = parse(r#"{"output_mirror":true}"#);
+        assert!(legacy.preview_mirror && legacy.output_mirror);
+        let separate = parse(r#"{"preview_mirror":false,"output_mirror":true}"#);
+        assert!(!separate.preview_mirror && separate.output_mirror);
     }
 
     #[test]

@@ -909,8 +909,17 @@ fn composite_rows(
     stride: usize,
     render: impl Fn(usize, &mut [u8]) + Sync + Send,
 ) {
+    process_rows(pixels, stride, pixels.len(), render)
+}
+
+fn process_rows(
+    pixels: &mut [u8],
+    stride: usize,
+    source_bytes: usize,
+    render: impl Fn(usize, &mut [u8]) + Sync + Send,
+) {
     use rayon::prelude::*;
-    if pixels.len() >= 960 * 540 * 4 {
+    if source_bytes >= 960 * 540 * 4 {
         if let Some(pool) = effect_pool() {
             pool.install(|| {
                 pixels
@@ -1428,6 +1437,7 @@ pub struct EffectsScratch {
     chroma_ds4: Vec<u16>,
     /// 1/4-resolution edge-refined alpha matte (`ds4_w * ds4_h`).
     matte_ds4: Vec<u8>,
+    matte_columns: Vec<(isize, [u32; 3])>,
     /// 1/4-res 4-channel premultiplied background `[B*w, G*w, R*w, w]` ping-pong A (`ds4_w * ds4_h * 4`).
     bg_ds4_a: Vec<u16>,
     /// 1/4-res 4-channel premultiplied background ping-pong B (`ds4_w * ds4_h * 4`).
@@ -2246,11 +2256,17 @@ pub fn apply_background_effect_with_matte(
         let max_mx = mw as isize - 1;
         let max_my = mh as isize - 1;
 
-        for dy in 0..ds4_h {
+        // The horizontal kernel is identical on every row. Reuse the scratch
+        // allocation and keep each row independent on the bounded effects pool.
+        scratch.matte_columns.resize(ds4_w, (0, [0; 3]));
+        for (x, kernel) in scratch.matte_columns.iter_mut().enumerate() {
+            *kernel = matte_axis(x, ds4_w, mw);
+        }
+        let columns = &scratch.matte_columns;
+        let render = |dy: usize, row: &mut [u8]| {
             let (cy, wy) = matte_axis(dy, ds4_h, mh);
             let ds_row = dy * ds4_w;
-            for dx in 0..ds4_w {
-                let (cx, wx) = matte_axis(dx, ds4_w, mw);
+            for (dx, &(cx, wx)) in columns.iter().enumerate() {
                 let guide_y = luma_ds4[ds_row + dx];
                 let guide_c = chroma_ds4[ds_row + dx];
 
@@ -2270,13 +2286,14 @@ pub fn apply_background_effect_with_matte(
                     }
                 }
 
-                out_matte[ds_row + dx] = if acc_w > 0 {
+                row[dx] = if acc_w > 0 {
                     ((acc_a + (acc_w >> 1)) / acc_w).min(255) as u8
                 } else {
                     smoothed[cy as usize * mw + cx as usize]
                 };
             }
-        }
+        };
+        process_rows(out_matte, ds4_w, byte_len, render);
     }
 
     // 3. Replacement modes (`Solid` / `ChromaKey` / cached `Image`) skip the Dual-Kawase blur pyramid!
@@ -4599,6 +4616,83 @@ pub fn apply_ar_styled(
                 }
             }
         }
+    }
+}
+
+/// Q8 gain loss for one half of the vertically symmetric Studio vignette.
+#[derive(Default)]
+pub struct StudioVignette {
+    size: (u32, u32),
+    loss: Vec<u8>,
+}
+
+impl StudioVignette {
+    pub fn apply(&mut self, pixels: &mut [u8], width: u32, height: u32) {
+        let (w, h) = (width as usize, height as usize);
+        let Some(bytes) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+            return;
+        };
+        if bytes == 0 || pixels.len() < bytes {
+            return;
+        }
+        if self.size != (width, height) {
+            let cx = (w as f32 - 1.0) * 0.5;
+            let cy = (h as f32 - 1.0) * 0.5;
+            let inv_rx = 1.0 / cx.max(1.0);
+            let inv_ry = 1.0 / cy.max(1.0);
+            // Max corner darkening ~32% at strength = 1.0 so center skin tones stay untouched.
+            let drop = 0.32 * 0.85;
+
+            self.loss.resize(w * h.div_ceil(2), 0);
+            process_rows(&mut self.loss, w, bytes, |y, row| {
+                let ny = (y as f32 - cy) * inv_ry;
+                let ny2 = ny * ny;
+                for (x, v) in row.iter_mut().enumerate() {
+                    let nx = (x as f32 - cx) * inv_rx;
+                    let r2 = (nx * nx + ny2) * 0.5; // 0 at center, ~1.0 at extreme corners
+                    if r2 <= 0.25 {
+                        *v = 0;
+                        continue;
+                    }
+                    let t = ((r2 - 0.25) / 0.75).clamp(0.0, 1.0);
+                    let gain = (1.0 - drop * t * t).clamp(0.4, 1.0);
+                    let gain_q8 = (gain * 256.0).round() as u32;
+
+                    *v = (256 - gain_q8) as u8;
+                }
+            });
+            self.size = (width, height);
+        }
+        composite_rows(&mut pixels[..bytes], w * 4, |y, row| {
+            let off = y.min(h - 1 - y) * w;
+            for (px, &loss) in row.chunks_exact_mut(4).zip(&self.loss[off..off + w]) {
+                if loss != 0 {
+                    let gain = 256 - u16::from(loss);
+                    for c in &mut px[..3] {
+                        *c = ((u16::from(*c) * gain) >> 8) as u8;
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn cached_studio_vignette_matches_reference_on_resize_and_reuse() {
+    let mut cache = StudioVignette::default();
+    for (w, h) in [
+        (1, 1),
+        (17, 32),
+        (1280, 720),
+        (1280, 720),
+        (721, 1281),
+        (8, 8),
+    ] {
+        let mut input: Vec<_> = (0..w * h * 4 + 3).map(|n| (n % 251) as u8).collect();
+        let mut expected = input.clone();
+        apply_studio_vignette(&mut expected, w, h, 0.85);
+        cache.apply(&mut input, w, h);
+        assert!(input == expected);
     }
 }
 

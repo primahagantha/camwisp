@@ -1140,7 +1140,7 @@ pub fn live_studio_hud(
 ) -> AnyElement {
     let preview_failed = state.has_notice(crate::views::state::FailureCode::DecoderFailed)
         || state.has_notice(crate::views::state::FailureCode::DecoderUnsupported);
-    let mirror = state.settings.output_mirror;
+    let mirror = state.settings.preview_mirror;
     let next_rot = (state.settings.output_rotation + 90) % 360;
     let fps = state.core.as_ref().map(|c| c.stats.fps).unwrap_or(0.0);
     let rtt = state
@@ -1251,11 +1251,11 @@ pub fn live_studio_hud(
         .child(hud_btn(
             "hud-mirror",
             if mirror { "Mirrored" } else { "Mirror" },
-            "Flip horizontally",
+            "Mirror preview only",
             mirror,
             false,
             focus.as_deref_mut(),
-            Box::new(move |_w, _cx| push_effect(SideEffect::SetMirror(!mirror))),
+            Box::new(move |_w, _cx| push_effect(SideEffect::SetPreviewMirror(!mirror))),
         ))
         .child(hud_btn(
             "hud-rotate",

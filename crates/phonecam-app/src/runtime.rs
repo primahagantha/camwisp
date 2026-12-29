@@ -481,6 +481,7 @@ pub struct PublishScratch {
     pub effects_scratch: phonecam_media::EffectsScratch,
     /// Timestamp (us) of the previous FX step for frame-rate independent smoothing.
     pub last_fx_us: i64,
+    vignette: Option<phonecam_media::effects::StudioVignette>,
     last_scratch_use_us: Option<i64>,
     /// A recycled BGRA buffer, swapped with the mailbox's previous one.
     pub spare: Vec<u8>,
@@ -787,6 +788,7 @@ impl Default for PublishScratch {
             auto_framing_scratch: Vec::new(),
             effects_scratch: phonecam_media::EffectsScratch::new(),
             last_fx_us: 0,
+            vignette: None,
             last_scratch_use_us: None,
             spare: Vec::new(),
             last_size: None,
@@ -937,7 +939,8 @@ pub struct Runtime {
     /// Current digital zoom value stored as `f32::to_bits`.
     zoom_bits: AtomicU32,
     switch_deadline_ms: AtomicI64,
-    /// Atomic mirror of `settings.output_mirror` for lock-free per-frame reads.
+    /// Independent preview and virtual camera transforms.
+    preview_mirror: AtomicBool,
     output_mirror: AtomicBool,
     // One snapshot per webcam frame. Bits 0/1 select preview/output, bits 2/3 the quarter turn.
     webcam_transform: AtomicU32,
@@ -1231,6 +1234,7 @@ impl Runtime {
             active_usb_serial: Mutex::new(None),
             zoom_bits: AtomicU32::new(1.0f32.to_bits()),
             switch_deadline_ms: AtomicI64::new(0),
+            preview_mirror: AtomicBool::new(settings.preview_mirror),
             output_mirror: AtomicBool::new(settings.output_mirror),
             webcam_transform: AtomicU32::new(0),
             output_rotation: AtomicU32::new(settings.output_rotation % 360),
@@ -1337,6 +1341,8 @@ impl Runtime {
     }
 
     fn sync_cached_settings_from_state(&self, state: &AppState) {
+        self.preview_mirror
+            .store(state.settings.preview_mirror, Ordering::Relaxed);
         self.output_mirror
             .store(state.settings.output_mirror, Ordering::Relaxed);
         self.output_rotation
@@ -1526,6 +1532,16 @@ impl Runtime {
         self.apply_output_transform(None, Some(rotation), true, true);
     }
 
+    pub fn set_preview_mirror(&self, mirror: bool) {
+        {
+            let mut state = self.state.lock();
+            state.settings.preview_mirror = mirror;
+            self.preview_mirror.store(mirror, Ordering::Relaxed);
+            let _ = crate::settings::save(&state.settings);
+        }
+        self.bump_state_version();
+    }
+
     pub fn set_output_mirror(&self, mirror: bool) {
         self.apply_output_transform(Some(mirror), None, true, false);
     }
@@ -1635,7 +1651,7 @@ impl Runtime {
     pub fn take_preview(&self) -> Option<Frame> {
         let frame = self.frames.lock().take()?;
         if frame.rotation != self.output_rotation.load(Ordering::Relaxed)
-            || frame.mirror != self.output_mirror.load(Ordering::Relaxed)
+            || frame.mirror != self.preview_mirror.load(Ordering::Relaxed)
         {
             self.return_buffer(frame.bgra);
             return None;
@@ -3647,7 +3663,7 @@ impl Runtime {
         } else {
             let mirror = self.output_mirror.load(Ordering::Relaxed);
             (
-                mirror,
+                self.preview_mirror.load(Ordering::Relaxed),
                 mirror,
                 self.output_rotation.load(Ordering::Relaxed) % 360,
             )
@@ -3666,6 +3682,10 @@ impl Runtime {
         let hand_gestures = self.hand_gestures.load(Ordering::Relaxed);
         let calibrating = self.calibrating_active.load(Ordering::Relaxed);
         let vignette_enabled = self.vignette_enabled.load(Ordering::Relaxed);
+        // The no-effects path returns before the compositor runs.
+        if !vignette_enabled {
+            scratch.vignette = None;
+        }
         let ar_mode = u8_to_ar_overlay(self.ar_overlay_mode.load(Ordering::Relaxed));
         let pointer = ar_mode == phonecam_media::ArOverlayMode::Pointer;
         let ar_active = ar_mode != phonecam_media::ArOverlayMode::Off;
@@ -4135,25 +4155,32 @@ impl Runtime {
                 let crop = scratch
                     .tracker
                     .compute_crop_f32(planes.width, planes.height);
-                if scratch.auto_framing_scratch.capacity() < needed {
-                    if let Some(buf) = self.take_spare_buffer(needed) {
-                        scratch.auto_framing_scratch = buf;
-                    } else {
-                        scratch.auto_framing_scratch = Vec::with_capacity(needed);
+                // Keep advancing the tracker at 1x without copying the full frame.
+                if crop.x != 0.0
+                    || crop.y != 0.0
+                    || crop.width != planes.width as f32
+                    || crop.height != planes.height as f32
+                {
+                    if scratch.auto_framing_scratch.capacity() < needed {
+                        if let Some(buf) = self.take_spare_buffer(needed) {
+                            scratch.auto_framing_scratch = buf;
+                        } else {
+                            scratch.auto_framing_scratch = Vec::with_capacity(needed);
+                        }
                     }
+                    scratch.auto_framing_scratch.resize(needed, 0);
+                    phonecam_media::AutoFramingTracker::crop_bgra_with_scratch(
+                        &scratch.bgra,
+                        planes.width as usize,
+                        planes.height as usize,
+                        crop,
+                        &mut scratch.auto_framing_scratch,
+                        planes.width as usize,
+                        planes.height as usize,
+                        &mut scratch.effects_scratch,
+                    );
+                    std::mem::swap(&mut scratch.bgra, &mut scratch.auto_framing_scratch);
                 }
-                scratch.auto_framing_scratch.resize(needed, 0);
-                phonecam_media::AutoFramingTracker::crop_bgra_with_scratch(
-                    &scratch.bgra,
-                    planes.width as usize,
-                    planes.height as usize,
-                    crop,
-                    &mut scratch.auto_framing_scratch,
-                    planes.width as usize,
-                    planes.height as usize,
-                    &mut scratch.effects_scratch,
-                );
-                std::mem::swap(&mut scratch.bgra, &mut scratch.auto_framing_scratch);
             } else {
                 scratch.last_fx_us = 0;
             }
@@ -4184,11 +4211,10 @@ impl Runtime {
             }
 
             if vignette_enabled {
-                phonecam_media::apply_studio_vignette(
+                scratch.vignette.get_or_insert_with(Default::default).apply(
                     &mut scratch.bgra,
                     planes.width,
                     planes.height,
-                    0.85,
                 );
             }
 
@@ -8222,6 +8248,38 @@ mod tests {
     }
 
     #[test]
+    fn phone_preview_mirror_changes_pixels_without_changing_output() {
+        let rt = Runtime::new(&phonecam_ui::views::state::Settings {
+            vcam_enabled: false,
+            preview_enabled: true,
+            preview_eco_mode: false,
+            ..Default::default()
+        });
+        let mut scratch = PublishScratch::default();
+        let frame = phonecam_media::DecodedFrame::new(
+            4,
+            2,
+            vec![16, 50, 90, 220, 16, 50, 90, 220, 128, 128, 128, 128],
+            123,
+        );
+        rt.publish(frame.clone(), &mut scratch);
+        let normal = rt.take_preview().unwrap();
+        rt.set_preview_mirror(true);
+        rt.publish(frame.clone(), &mut scratch);
+        let flipped = rt.take_preview().unwrap();
+        assert!(flipped.mirror);
+        assert_ne!(&normal.bgra[..4], &normal.bgra[12..16]);
+        assert_eq!(&flipped.bgra[..4], &normal.bgra[12..16]);
+        assert!(!rt.output_mirror.load(Ordering::Relaxed));
+        assert!(rt.outbox.lock().is_empty());
+        rt.set_output_mirror(true);
+        rt.set_preview_mirror(false);
+        rt.publish(frame, &mut scratch);
+        assert_eq!(rt.take_preview().unwrap().bgra, normal.bgra);
+        assert!(rt.output_mirror.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn preview_mirror_and_rotation_bypass_eco_throttle_and_reject_old_geometry() {
         let settings = phonecam_ui::views::state::Settings {
             vcam_enabled: false,
@@ -8233,7 +8291,7 @@ mod tests {
         let frame = phonecam_media::DecodedFrame::new(4, 2, vec![128; 12], 123);
         let mut scratch = PublishScratch::default();
         rt.publish(frame.clone(), &mut scratch);
-        rt.state.lock().settings.output_mirror = !settings.output_mirror;
+        rt.state.lock().settings.preview_mirror = !settings.preview_mirror;
         rt.bump_state_version();
         assert!(rt.take_preview().is_none());
         scratch.eco_deadline_us = Some(1_000_000);
@@ -8332,7 +8390,7 @@ mod tests {
         assert_eq!(scratch.tracker.zoom, 1.25);
         assert_eq!(scratch.tracker.smoothing, 0.12);
 
-        // Frame with dimensions 16x16 (I420 size: 16*16 + 16*16/2 = 384 bytes)
+        // At the minimum crop dimensions the image is already a full frame.
         let frame = phonecam_media::DecodedFrame::new(16, 16, vec![128; 384], 1_000);
         runtime.publish(frame.clone(), &mut scratch);
 
@@ -8341,14 +8399,36 @@ mod tests {
         assert_eq!((published.width, published.height), (16, 16));
         assert_eq!(published.bgra.len(), 16 * 16 * 4);
 
-        // Verify scratch buffer was allocated to fit frame
-        assert!(scratch.auto_framing_scratch.capacity() >= 16 * 16 * 4);
+        assert_eq!(scratch.auto_framing_scratch.capacity(), 0);
+        drop(guard);
+        // Exercise a real crop above the minimum dimensions as well.
+        let frame = phonecam_media::DecodedFrame::new(64, 48, vec![128; 64 * 48 * 3 / 2], 34_333);
+        scratch.tracker.zoom = 1.5;
+        scratch.tracker.target_zoom = 1.5;
+        runtime.publish(frame.clone(), &mut scratch);
+        assert!(scratch.auto_framing_scratch.capacity() >= 64 * 48 * 4);
         let cap_before = scratch.auto_framing_scratch.capacity();
 
         // Publish a second frame: must reuse scratch without reallocation
-        drop(guard);
         runtime.publish(frame, &mut scratch);
         assert_eq!(scratch.auto_framing_scratch.capacity(), cap_before);
+    }
+
+    #[test]
+    fn disabling_last_effect_releases_vignette_even_on_fast_path() {
+        let rt = Runtime::new(&phonecam_ui::views::state::Settings {
+            vcam_enabled: false,
+            preview_enabled: true,
+            vignette_enabled: true,
+            ..Default::default()
+        });
+        let mut scratch = PublishScratch::default();
+        let frame = phonecam_media::DecodedFrame::new(16, 16, vec![128; 384], 1_000);
+        rt.publish(frame.clone(), &mut scratch);
+        assert!(scratch.vignette.is_some());
+        rt.set_vignette(false);
+        rt.publish(frame, &mut scratch);
+        assert!(scratch.vignette.is_none());
     }
 
     #[test]

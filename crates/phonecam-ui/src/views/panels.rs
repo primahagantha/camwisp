@@ -3319,17 +3319,25 @@ pub fn capture_panel_with_ui(
                 .gap(px(10.0))
                 .mb(px(Space::LG))
                 .child(
-                    Button::new(if state.settings.output_mirror {
-                        "Mirrored"
-                    } else {
-                        "Mirror"
-                    })
-                    .id("quick-mirror")
-                    .selected(state.settings.output_mirror)
-                    .focus_with(focus.as_deref_mut(), "quick-mirror")
-                    .on_click(move |_window, _cx| push_effect(SideEffect::SetMirror(next_mirror))),
+                    Button::new("Mirror preview")
+                        .id("quick-preview-mirror")
+                        .selected(state.settings.preview_mirror)
+                        .focus_with(focus.as_deref_mut(), "quick-preview-mirror")
+                        .on_click({
+                            let next = !state.settings.preview_mirror;
+                            move |_, _| push_effect(SideEffect::SetPreviewMirror(next))
+                        }),
                 )
-                .children([0u32, 90, 180, 270].into_iter().map(|deg| {
+                .child(
+                    Button::new("Mirror output")
+                        .id("quick-mirror")
+                        .selected(state.settings.output_mirror)
+                        .focus_with(focus.as_deref_mut(), "quick-mirror")
+                        .on_click(move |_window, _cx| {
+                            push_effect(SideEffect::SetMirror(next_mirror))
+                        }),
+                )
+                .children(super::studio::ANGLES.into_iter().map(|deg| {
                     let active = state.settings.output_rotation == deg;
                     pill_button(
                         format!("quick-rot-{deg}"),
@@ -3341,6 +3349,7 @@ pub fn capture_panel_with_ui(
                     )
                 }))
                 .into_any_element(),
+            prose(super::studio::MIRROR_HELP),
             Toggle::new("Auto-rotate with phone", state.settings.auto_rotate)
                 .id("quick-auto-rotate")
                 .focus_with(focus.as_deref_mut(), "quick-auto-rotate")
