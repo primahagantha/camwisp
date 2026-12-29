@@ -36,6 +36,7 @@ Step 3: Allow Firewall Ports (Wi-Fi Mode) & Connect
   - Wi-Fi: Ensure PC and phone are on the same LAN. If Windows Defender Firewall
     prompts for `camwisp.exe`, allow Private networks (TCP 48721 & UDP 48720).
     Scan the desktop QR code with CamWisp and approve the matching code on your PC.
+  - CLI status: `camwisp.exe --status --json` or `phonecam-vcam-register.exe --status --json`.
 
 AUDIO ROUTING:
 --------------

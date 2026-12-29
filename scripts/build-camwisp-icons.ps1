@@ -70,9 +70,7 @@ try {
     foreach ($img in $images) { $writer.Write($img.Data) }
 } finally { $writer.Dispose() }
 
-foreach ($aliasPath in "assets/icon.ico", "dist/unpacked/icon.ico") {
-    Copy-Item -LiteralPath "$root/assets/camwisp.ico" -Destination "$root/$aliasPath" -Force
-}
+Copy-Item -LiteralPath "$root/assets/camwisp.ico" -Destination "$root/assets/icon.ico" -Force
 
 # NSIS Modern UI artwork at its native dimensions.
 $mark = [Drawing.Image]::FromFile("$root/assets/camwisp.png")

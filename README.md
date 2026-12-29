@@ -150,7 +150,7 @@ Face accessories and the pointer need the corresponding local landmark models. V
 
 ### Desktop & Open-Source Virtual Cameras (Windows)
 ```powershell
-# 1. Compile Win11 MF + Win10 DirectShow Virtual Camera DLLs & registrar into dist/unpacked/
+# 1. Compile Win11 MF + Win10 DirectShow Virtual Camera DLLs & registrar into gitignored dist/unpacked/
 .\scripts\build-vcam.ps1
 
 # 2. Fetch/stage official Google ADB tools (adb.exe, AdbWinApi.dll, AdbWinUsbApi.dll)
@@ -220,16 +220,31 @@ Never. All H.264 decoding, 3D LUT color grading, auto-framing, portrait blur, an
 
 ## Documentation & Troubleshooting
 
-- **Docs**: [Architecture](docs/architecture.md) · [Platform Support](docs/platform-support.md) · [Pro & Labs Features](docs/pro-features.md) · [Benchmarks](docs/benchmarks.md) · [Motion Ad Script](docs/motion-ad-script.md) · [v1.6.1 Plan](docs/v1.6.1-plan.md) · [Distribution & Signing](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md)
+- **Docs**: [Architecture](docs/architecture.md) · [Platform Support](docs/platform-support.md) · [Pro & Labs Features](docs/pro-features.md) · [Benchmarks](docs/benchmarks.md) · [Motion Ad Script](docs/motion-ad-script.md) · [v1.6.1 Plan](docs/v1.6.1-plan.md) · [Distribution & Signing](docs/DISTRIBUTION.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [LLMs Index](llms.txt) · [Changelog](CHANGELOG.md)
+- **CLI & Agent Diagnostics**: Run `camwisp.exe --help`, `camwisp.exe --version --json`, or `camwisp.exe --status --json` (read-only; exits `0`, `1`, or `2`). Check virtual camera registration with `phonecam-vcam-register.exe --status --json` (exits `0` when enumerable, `1` when missing).
 - **Wi-Fi discovery fails**: Ensure PC and phone share the same subnet (guest Wi-Fi / client isolation blocks UDP `48720` and TCP `48721`), allow `camwisp.exe` on Private networks in Windows Firewall, or scan the QR code directly.
 - **USB not detected**: Enable **Developer options -> USB debugging** on Android and accept the RSA authorization prompt on the phone screen.
 - **Camera missing in Zoom/OBS/Discord**: Run `phonecam-vcam-register.exe --status` from an Administrator terminal (or run `phonecam-vcam-register.exe --register` to auto-register the Windows 11 MF or Windows 10 DirectShow backend).
-- **Port conflict (`48721`)**: Override the listening port via `$env:PHONECAM_PORT = "48791"`.
+- **Port conflict (`48721`)**: Override the listening port via `$env:CAMWISP_PORT = "48791"` (legacy `$env:PHONECAM_PORT` also works).
+
+---
+
+## Naming & Compatibility
+
+CamWisp was formerly named PhoneCam. User-facing names use **CamWisp**, while selected internal identifiers remain `phonecam-*` to preserve existing upgrades, pairings, and virtual camera registrations.
+
+| Surface | Canonical | Legacy / Compatibility |
+| --- | --- | --- |
+| Desktop binary & camera | `camwisp.exe`, `CamWisp Camera` | — |
+| Environment variables | `CAMWISP_*` (e.g. `CAMWISP_PORT`) | `PHONECAM_*` (still supported) |
+| Registrar executable | `phonecam-vcam-register.exe` | Kept for existing uninstallers/shortcuts |
+| Rust crates & Android ID | `phonecam-*`, `com.phonecam.camera` | Preserved for API and APK signing lineage |
+| Windows paths & registry | `%APPDATA%\CamWisp` (fresh installs) | `%APPDATA%\PhoneCam` (upgrades), `C:\ProgramData\PhoneCam\framebuffer-v2.bin`, `HKLM\Software\PhoneCam` |
 
 ---
 
 ## Contributing & License
 
-Contributions, bug reports, and platform PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md), and [CHANGELOG.md](CHANGELOG.md). Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+Contributions, bug reports, and platform PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md), and [CHANGELOG.md](CHANGELOG.md). Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option (see [LICENSE](LICENSE)).

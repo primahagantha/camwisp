@@ -1087,7 +1087,6 @@ def main() -> None:
         return
 
     assets_dir = REPO_ROOT / "assets"
-    dist_unpacked = REPO_ROOT / "dist" / "unpacked"
     android_res = REPO_ROOT / "apps" / "android" / "app" / "src" / "main" / "res"
 
     # 1. Desktop SVG
@@ -1104,10 +1103,9 @@ def main() -> None:
     print("Wrote assets/playstore-icon-512.png (512x512)")
 
     # Keep Windows assets owned by build-camwisp-icons.ps1.
-    for destination in (assets_dir, dist_unpacked):
-        (destination / "icon.ico").write_bytes((assets_dir / "camwisp.ico").read_bytes())
+    (assets_dir / "icon.ico").write_bytes((assets_dir / "camwisp.ico").read_bytes())
 
-    print("Wrote assets/icon.ico & dist/unpacked/icon.ico")
+    print("Wrote assets/icon.ico")
 
     # 5. Android Adaptive + Monochrome VectorDrawables
     drawable_dir = android_res / "drawable"

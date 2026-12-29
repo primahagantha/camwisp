@@ -8,7 +8,9 @@ CamWisp is the development name. The target repository is `primahagantha/camwisp
 | --- | --- |
 | Desktop | Install `camwisp.exe` and show CamWisp Camera. Verify that the old shortcut is replaced and that existing applications can select the device. |
 | Installed data | Preserve the PhoneCam directory, paired device records, Android application ID, signing identity and camera CLSIDs. Never uninstall the Android app to resolve a signing mismatch. |
-| Updates | Preserve release asset names for old clients. Verify hashes, installer upgrade, portable launch and APK update against the last public build. |
+| Updates | Keep `CamWisp-Setup-<version>.exe` for existing v1.6.5–v1.8.1 in-app updaters while moving new APKs to `CamWisp-v<version>-android-<arch>.apk` without duplicating the universal APK. Verify hashes, installer upgrade, portable launch and APK update against the last public build. |
+| Environment variables | Prefer `CAMWISP_*` names (`CAMWISP_PORT`, `CAMWISP_DATA_DIR`, `CAMWISP_ADB_PATH`, `CAMWISP_ORT_PATH`, etc.). Legacy `PHONECAM_*` names continue to work as fallbacks. |
+| Rust crates & packaging | Keep `phonecam-*` crate names, `com.phonecam.camera`, and `phonecam-vcam-register.exe` until a planned major release to avoid breaking external builds, APK signing lineage, and existing uninstallers. |
 | Public identity | Keep the existing Pages path until the repository moves. Do not publish links to camwisp.app without domain ownership and HTTPS verification. |
 
 ## GitHub About at cutover
