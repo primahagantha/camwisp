@@ -245,6 +245,12 @@ fn main() -> anyhow::Result<()> {
                             displayed - last_count
                         );
                         last_count = displayed;
+                        if last_report >= 8 {
+                            // Report session residency only. No pixels or detected poses.
+                            let s = runtime.vision().latest_results();
+                            println!("vision backend {:?} face_model {} matte_model {} hand_model {}",
+                                s.backend, s.has_face_model, s.has_segmentation_model, s.keypoint_gestures);
+                        }
                     }
                     if elapsed >= 1800 {
                         ok = last_report == 30;
@@ -415,9 +421,11 @@ fn exercise(
     } else {
         ArOverlayMode::Off
     };
-    let tracking = (9..=11).contains(&minute);
-    let gestures = (17..=20).contains(&minute);
-    let blur = (7..=8).contains(&minute) || minute == 21;
+    // Reactivate after two idle periods to exercise lazy session reloads.
+    let restart = matches!(minute, 24 | 26);
+    let tracking = (9..=11).contains(&minute) || restart;
+    let gestures = (17..=20).contains(&minute) || restart;
+    let blur = (7..=8).contains(&minute) || minute == 21 || restart;
     let mut settings = phonecam_ui::views::Settings {
         preview_enabled: true,
         vcam_enabled: false,

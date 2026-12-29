@@ -2588,6 +2588,12 @@ impl LocalVisionEngine {
             return;
         }
         self.config.compute_mode = mode;
+        self.release_sessions();
+    }
+
+    // Keep the shared ORT environment, compute preference and personal gesture bank.
+    // The next frame loads only the models it actually needs.
+    fn release_sessions(&mut self) {
         self.yunet = None;
         self.segmenter = None;
         self.palm_det = None;
@@ -3281,6 +3287,14 @@ impl AsyncVisionPipeline {
     /// Persistence runs only after committing or clearing a bank on the worker,
     /// outside the mailbox, snapshot and bank locks.
     pub fn spawn_with_profile_writer(config: VisionConfig, writer: Option<ProfileWriter>) -> Self {
+        Self::spawn_with_idle_timeout(config, writer, Duration::from_secs(10))
+    }
+
+    fn spawn_with_idle_timeout(
+        config: VisionConfig,
+        writer: Option<ProfileWriter>,
+        idle_timeout: Duration,
+    ) -> Self {
         let initial_compute_mode = config.compute_mode;
         let shared = Arc::new(SharedState {
             producer_slot: Mutex::new(MailboxSlot::new()),
@@ -3318,7 +3332,7 @@ impl AsyncVisionPipeline {
         let worker = std::thread::Builder::new()
             .name("phonecam-vision".to_string())
             .spawn(move || {
-                vision_worker_loop(thread_shared, config, writer);
+                vision_worker_loop(thread_shared, config, writer, idle_timeout);
             })
             .ok();
 
@@ -3594,6 +3608,7 @@ fn vision_worker_loop(
     shared: Arc<SharedState>,
     config: VisionConfig,
     writer: Option<ProfileWriter>,
+    idle_timeout: Duration,
 ) {
     let persist = |bank: &GesturePrototypeBank, generation: u64| {
         if let Some(write) = writer {
@@ -3652,7 +3667,8 @@ fn vision_worker_loop(
     let mut last_transform = None;
     let mut calibration_state: Option<(HandGesture, u8, u8)> = None;
 
-    loop {
+    let mut last_inference: Option<Instant> = None;
+    'worker: loop {
         // Wait for a pending frame, reset, or config update.
         {
             let Ok(mut mb) = shared.mailbox.lock() else {
@@ -3670,9 +3686,52 @@ fn vision_worker_loop(
                 && !mb.cancel_practice
                 && mb.calibrate_request.is_none()
             {
-                match shared.wake.wait(mb) {
-                    Ok(guard) => mb = guard,
-                    Err(_) => return,
+                if let Some(last) = last_inference {
+                    let remaining = idle_timeout.saturating_sub(last.elapsed());
+                    if remaining.is_zero() {
+                        // Session destruction can synchronize with the GPU. Never
+                        // hold the mailbox while doing it. A concurrent submission
+                        // stays pending and will wake the next iteration.
+                        drop(mb);
+                        last_inference = None;
+                        engine.release_sessions();
+                        engine.reset();
+                        studio = Default::default();
+                        brackets = Default::default();
+                        last_bracket_generation = None;
+                        shared
+                            .backend
+                            .store(engine.backend_status().to_u8(), Ordering::Release);
+                        shared.has_face_model.store(false, Ordering::Release);
+                        shared
+                            .has_segmentation_model
+                            .store(false, Ordering::Release);
+                        if let Ok(mut snap) = shared.snapshot.lock() {
+                            *snap = VisionSnapshot {
+                                frame_seq: snap.frame_seq,
+                                generation: snap.generation,
+                                transform_generation: snap.transform_generation,
+                                active_compute_mode,
+                                prototype_counts: snap.prototype_counts,
+                                prototype_total: snap.prototype_total,
+                                prototype_generation: snap.prototype_generation,
+                                profile_write: snap.profile_write,
+                                calibration_samples: snap.calibration_samples,
+                                calibrating_gesture: snap.calibrating_gesture,
+                                ..Default::default()
+                            };
+                        }
+                        continue 'worker;
+                    }
+                    let Ok((guard, _)) = shared.wake.wait_timeout(mb, remaining) else {
+                        return;
+                    };
+                    mb = guard;
+                } else {
+                    let Ok(guard) = shared.wake.wait(mb) else {
+                        return;
+                    };
+                    mb = guard;
                 }
             }
             if mb.shutdown {
@@ -3699,7 +3758,6 @@ fn vision_worker_loop(
             }
             if let Some(mode) = mb.compute_mode_override.take() {
                 active_compute_mode = mode;
-                engine.set_compute_mode(mode);
             }
             if let Some(fps) = mb.max_fps_override.take() {
                 min_interval = Duration::from_micros(1_000_000 / fps.clamp(1, 60) as u64);
@@ -3774,6 +3832,9 @@ fn vision_worker_loop(
             }
         };
 
+        // As with idle eviction, a backend change may release GPU resources.
+        // The capture thread must be able to replace the pending frame meanwhile.
+        engine.set_compute_mode(active_compute_mode);
         if cleared {
             persist(engine.prototype_bank(), prototype_generation);
         }
@@ -3968,6 +4029,7 @@ fn vision_worker_loop(
 
         frame_seq = frame_seq.wrapping_add(1);
 
+        last_inference = Some(Instant::now());
         // Lazy loads above may have changed backend/model availability this
         // frame; republish so snapshot + lock-free flags stay truthful.
         let engine_backend = engine.backend_status();
@@ -4514,6 +4576,45 @@ mod tests {
         ));
         assert!(out[10] >= 253);
         assert!(out[MATTE_WIDTH - 10] <= 2);
+    }
+
+    #[test]
+    fn idle_worker_discards_stale_results_and_resumes_without_losing_preferences() {
+        let pipe = AsyncVisionPipeline::spawn_with_idle_timeout(
+            VisionConfig {
+                compute_mode: VisionComputeMode::PureRustOnly,
+                max_fps: 60,
+                ..Default::default()
+            },
+            None,
+            Duration::from_millis(150),
+        );
+        let pixels = make_synthetic_face_bgra(320, 180);
+        let wait = |condition: &dyn Fn(&VisionSnapshot) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(4);
+            loop {
+                let snap = pipe.latest_results();
+                if condition(&snap) {
+                    return snap;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "vision worker did not transition"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        pipe.set_prototype_bank(GesturePrototypeBank::default());
+        wait(&|s| s.prototype_generation > 0);
+        for n in 1..=2 {
+            assert!(pipe.submit_frame_bgra(&pixels, 320, 180, 0, true, true, true));
+            let live = wait(&|s| s.frame_seq == n && s.submitted.is_some());
+            let idle = wait(&|s| s.submitted.is_none());
+            assert_eq!(idle.active_compute_mode, VisionComputeMode::PureRustOnly);
+            assert_eq!(idle.frame_seq, live.frame_seq);
+            assert_eq!(idle.prototype_generation, live.prototype_generation);
+            assert!(idle.face.is_none() && idle.gesture.is_none() && idle.matte.is_none());
+        }
     }
 
     #[test]
