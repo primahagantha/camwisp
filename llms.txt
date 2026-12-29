@@ -1,0 +1,88 @@
+# CamWisp
+
+> CamWisp (formerly PhoneCam) is a free, open-source, zero-telemetry Android-to-PC webcam system built as a single native Rust + GPUI desktop binary paired with Kotlin Camera2 + MediaCodec on Android and user-mode C++17 virtual cameras for Windows 10 (DirectShow) and Windows 11 (Media Foundation).
+
+## Key Facts & Architectural Invariants
+
+- License: Dual-licensed `MIT OR Apache-2.0` (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`).
+- Privacy & offline-first: All video decoding (`openh264`), audio, color LUTs, portrait blur, and optional ONNX vision run locally with zero cloud or telemetry dependencies.
+- Single native process: `camwisp.exe` spawns no background daemon or loopback HTTP/IPC server (legacy port `48723` is retired). Automation uses documented CLI flags and exit codes rather than a local HTTP server.
+- Transport: Unified TLS 1.3 TCP port `48721` for both USB (`adb reverse tcp:48721 tcp:48721`) and Wi-Fi, with UDP discovery on port `48720`.
+- Compatibility: Legacy `PhoneCam` profile directories (`%APPDATA%\PhoneCam`), framebus path (`C:\ProgramData\PhoneCam\framebuffer-v2.bin`), HKLM install keys (`Software\PhoneCam`), Android package ID (`com.phonecam.camera`), and Rust crate names (`phonecam-*`) are intentionally preserved for upgrades.
+
+## Platform Support
+
+- Windows 11 x64 (22H2+): Media Foundation virtual camera (`PhoneCamVirtualCamera.dll`).
+- Windows 10 x64 (1809+): DirectShow COM virtual camera (`PhoneCamDirectShowCam.dll`).
+- Android 10+ (TLS 1.3 required): `arm64-v8a`, `armeabi-v7a`, `x86_64`, and universal APKs.
+- Linux x64: Experimental (`v4l2loopback`, `.tar.gz` and `.deb`).
+- Desktop ARM64 (Windows ARM64, Linux ARM64): Planned / experimental CI check only; not yet in stable releases.
+- macOS / iOS: Not supported.
+
+## Release Assets & Channels
+
+- Stable releases are marked `Latest`; experimental or partially tested builds use SemVer pre-release tags (`-alpha.N`, `-beta.N`, `-rc.N`) with `prerelease: true` and `make_latest: false`.
+- Asset naming (starting with the next release after `v1.8.1`):
+  - Windows installer: `CamWisp-Setup-<version>.exe` (kept unprefixed for existing v1.6.5–v1.8.1 in-app updaters)
+  - Windows portable: `CamWisp-v<version>-windows-x64.zip`
+  - Linux tarball / Debian package: `CamWisp-v<version>-linux-x64.tar.gz`, `CamWisp-v<version>-linux-x64.deb`
+  - Android APKs (single universal, no duplicate): `CamWisp-v<version>-android-universal.apk`, `CamWisp-v<version>-android-arm64-v8a.apk`, `CamWisp-v<version>-android-armeabi-v7a.apk`, `CamWisp-v<version>-android-x86_64.apk`
+  - Supply chain: `SHA256SUMS.txt`, `CamWisp-v<version>-sbom.spdx.json`, and GitHub build provenance attestations (`gh attestation verify`).
+- Windows binaries are currently unsigned unless SignPath/Authenticode secrets are configured; SHA-256 and provenance verify build origin/integrity.
+
+## CLI Contract (Headless / Agent-Friendly)
+
+Both executables run read-only diagnostics without starting a GUI session or opening network listeners when queried with status flags.
+
+### `camwisp.exe` / `camwisp`
+
+- `--help`, `-h`: Print usage and exit codes. Exit `0`.
+- `--version`, `-V`: Print product and version (`--json` emits `schema_version`, `product`, `version`, `protocol_port`, `discovery_port`). Exit `0`.
+- `--status`: Print local status (configured ports, data dir, settings presence, ADB presence, virtual camera DLL presence, framebus file presence). Add `--json` for machine-readable output (`schema_version: 1`). Exit `0` when status collected cleanly; `1` on runtime error; `2` on invalid CLI arguments.
+- `--console`: Launch GUI attached to a parent or debug console.
+- No arguments: Launch single-instance desktop GUI.
+
+### `phonecam-vcam-register.exe` (Windows)
+
+- `--status` | `status` | `--check` | `-s` (optional `--json`): Query virtual camera registration and enumerability (`schema_version: 1`, `camera_name`, `backend`, `preferred_backend`, `installed`, `media_foundation_available`, `media_foundation_registered`, `mf_com_registered`, `mf_software_camera_supported`, `directshow_available`, `directshow_registered`, `directshow_com_registered`, `elevated`, `exit_code`). Exit `0` when registered and enumerable, `1` when missing or unavailable, `2` on invalid CLI arguments.
+- `--register [--directshow]` | `register [--directshow]` | `-r`: Register CamWisp Camera (auto-selects Media Foundation on Win11, DirectShow on Win10; requires Administrator for HKLM writes). Exit `0` on success, `1` on failure.
+- `--unregister` | `unregister` | `-u`: Unregister both virtual camera backends. Exit `0` on success, `1` on failure.
+- `--help` | `help` | `-h`: Print usage. Exit `0`.
+
+## Environment Variables
+
+Canonical `CAMWISP_*` names are preferred; legacy `PHONECAM_*` names remain supported as fallbacks:
+
+- `CAMWISP_PORT` / `PHONECAM_PORT`: Override TCP listen port (default `48721`).
+- `CAMWISP_DATA_DIR` / `PHONECAM_DATA_DIR`: Override profile/settings directory.
+- `CAMWISP_ADB_PATH` / `PHONECAM_ADB_PATH`: Explicit path to `adb` executable.
+- `CAMWISP_ALLOW_CWD_ADB` / `PHONECAM_ALLOW_CWD_ADB`: Set `1` to opt into CWD ADB lookup (dev only).
+- `CAMWISP_ALLOW_CWD_VCAM` / `PHONECAM_ALLOW_CWD_VCAM`: Set `1` to opt into CWD registrar lookup (dev only).
+- `CAMWISP_AUTO_START` / `PHONECAM_AUTO_START`: Set `1` or `true` to auto-start streaming on connect.
+- `CAMWISP_V4L2_DEVICE` / `PHONECAM_V4L2_DEVICE`: Override Linux `v4l2loopback` device node.
+- `CAMWISP_ORT_PATH` / `PHONECAM_ORT_PATH` / `ORT_DYLIB_PATH`: Explicit ONNX Runtime shared library path.
+- `CAMWISP_ORT_SHA256` / `PHONECAM_ORT_SHA256`: Expected SHA-256 pin for ONNX Runtime library.
+- `CAMWISP_ALLOW_CWD_ORT` / `PHONECAM_ALLOW_CWD_ORT`: Set `1` to opt into CWD ONNX/model lookup (dev only).
+- `CAMWISP_MODEL_DIR` / `PHONECAM_MODEL_DIR`: Explicit directory containing `.onnx` vision models.
+
+## Build & Verify From Source
+
+- Workspace check & test: `cargo check --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
+- Windows virtual cameras: `.\scripts\build-vcam.ps1` (outputs to gitignored `dist/unpacked/`)
+- Fetch official ADB: `.\scripts\fetch-adb.ps1` (outputs to gitignored `dist/unpacked/`)
+- Android APKs: `cd apps\android && .\gradlew.bat test lint assembleRelease`
+- Offline Python validation: `python3 scripts/test_release_guard.py && python3 scripts/test_prepare_site.py && python3 scripts/test_private_evidence_guard.py`
+
+## Documentation & Links
+
+- [README](README.md): Overview, setup, FAQ, and troubleshooting.
+- [AGENTS.md](AGENTS.md): Canonical architecture invariants and contributor rules for coding agents.
+- [CONTRIBUTING.md](CONTRIBUTING.md): Contributor guide and PR workflow.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): Community conduct standards.
+- [SECURITY.md](SECURITY.md): Security policy and vulnerability reporting.
+- [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md): Signing (SignPath / Android keystore), package managers, SBOM, provenance, and pre-release policy.
+- [docs/camwisp-migration.md](docs/camwisp-migration.md): PhoneCam-to-CamWisp naming compatibility table.
+- [docs/platform-support.md](docs/platform-support.md): OS and backend support matrix.
+- [Website llms.txt](https://primahagantha.github.io/camwisp/llms.txt): Public user-facing summary.
+- [Compatibility JSON](https://primahagantha.github.io/camwisp/compatibility.json): Machine-readable compatibility metadata.
+- [Releases](https://github.com/primahagantha/camwisp/releases): Published binaries, checksums, and release notes.

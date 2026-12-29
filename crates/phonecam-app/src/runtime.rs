@@ -1882,8 +1882,7 @@ impl Runtime {
                 );
             }
         }
-        let port = std::env::var("PHONECAM_PORT")
-            .ok()
+        let port = crate::cli::env_var_alias("CAMWISP_PORT", "PHONECAM_PORT")
             .and_then(|value| value.parse::<u16>().ok())
             .unwrap_or(SERVICE_PORT);
         self.start_on(port)
@@ -2099,7 +2098,7 @@ impl Runtime {
 
         // Stream auto-resume on reconnect (upstream commit 220c3af) or auto-start
         // when `settings.auto_start_stream` is enabled on connect:
-        let auto_start_env = std::env::var("PHONECAM_AUTO_START")
+        let auto_start_env = crate::cli::env_var_alias("CAMWISP_AUTO_START", "PHONECAM_AUTO_START")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         let (auto_connect_usb, auto_start_stream) = {

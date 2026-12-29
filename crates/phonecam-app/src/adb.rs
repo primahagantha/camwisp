@@ -104,13 +104,11 @@ impl Adb {
         exe_dir: Option<&std::path::Path>,
         current_dir: Option<&std::path::Path>,
     ) -> Result<Self, String> {
-        // 1. Explicit environment variable override takes precedence.
-        if let Ok(env_path) = std::env::var("PHONECAM_ADB_PATH") {
-            if !env_path.is_empty() {
-                let candidate = PathBuf::from(env_path);
-                if candidate.is_file() {
-                    return Ok(Self { path: candidate });
-                }
+        // 1. Explicit environment variable override takes precedence (`CAMWISP_*` preferred).
+        if let Some(env_path) = crate::cli::env_var_alias("CAMWISP_ADB_PATH", "PHONECAM_ADB_PATH") {
+            let candidate = PathBuf::from(env_path);
+            if candidate.is_file() {
+                return Ok(Self { path: candidate });
             }
         }
 
@@ -129,7 +127,9 @@ impl Adb {
             }
         }
 
-        if std::env::var_os("PHONECAM_ALLOW_CWD_ADB").is_some_and(|v| v == "1") {
+        if crate::cli::env_var_os_alias("CAMWISP_ALLOW_CWD_ADB", "PHONECAM_ALLOW_CWD_ADB")
+            .is_some_and(|v| v == "1")
+        {
             if let Some(cwd) = current_dir {
                 bundled_candidates.push(cwd.join(ADB_EXE));
                 bundled_candidates.push(cwd.join("dist").join("unpacked").join(ADB_EXE));

@@ -166,13 +166,46 @@ def generate_markdown(version, commits):
         md.append("- Windows webcam controls vary by source. Press Esc or F11 to leave full screen. Linux support remains experimental.")
         md.append("")
     raw_ver = version.lstrip('v')
-    md.append("[Windows and Android screenshots](https://github.com/primahagantha/camwisp#readme)\n")
+    channel = os.getenv("RELEASE_CHANNEL", "").strip().lower()
+    is_prerelease = os.getenv("IS_PRERELEASE", "").strip().lower() == "true" or "-" in raw_ver
+    if not channel:
+        channel = "pre-release" if is_prerelease else "stable"
+
+    if is_prerelease:
+        md.append(f"> **Pre-release ({channel})** — This build is intended for early testing and is not marked `Latest`. Experimental features (Linux, Studio 16, hand gestures, background replacement) may change or misbehave. Please report issues without private media or pairing secrets.\n")
+    else:
+        md.append(f"> **Channel: Stable (`{channel}`)** — Linux support, hand gestures, face tracking, and background replacement remain experimental.\n")
+
+    asset_base = f"https://raw.githubusercontent.com/primahagantha/camwisp/{version}/assets"
+    md.append("### Visual Preview")
+    md.append("| Desktop (Windows) | Android Companion | Audio (Ctrl+5) |")
+    md.append("| :---: | :---: | :---: |")
+    md.append(
+        f'| <img src="{asset_base}/camwisp-desktop.png" width="320" alt="CamWisp Windows desktop controls" /> '
+        f'| <img src="{asset_base}/camwisp-android.png" width="160" alt="CamWisp Android pairing screen" /> '
+        f'| <img src="{asset_base}/camwisp-audio-preview.png" width="260" alt="CamWisp Audio tab" /> |'
+    )
+    md.append("")
+    md.append("<sub>Product UI previews from the public repository assets. Replace with release-specific synthetic captures or GIFs when updating major features; never attach private test recordings.</sub>\n")
+
     # Highlights / Summary table
     md.append("### Release Assets & Artifacts")
-    md.append(f"- **Windows 10/11 x64 Installer**: `CamWisp-Setup-{raw_ver}.exe` (NSIS installer including desktop app, open-source Win11 Media Foundation & Win10 DirectShow virtual camera binaries, bundled ADB, firewall rules, and Android APK)")
+    md.append(f"- **Windows 10/11 x64 Installer**: `CamWisp-Setup-{raw_ver}.exe` (NSIS installer including desktop app, open-source Win11 Media Foundation & Win10 DirectShow virtual camera binaries, optional ADB, firewall rules, and Android APK)")
     md.append(f"- **Windows 64-bit Portable**: `CamWisp-v{raw_ver}-windows-x64.zip` (Standalone bundle with `run-portable.bat` and virtual camera registration scripts)")
-    md.append(f"- **Linux 64-bit Binary (Experimental)**: `CamWisp-v{raw_ver}-linux-x64.tar.gz` (Experimental native binary with `v4l2loopback` NV12 writer)")
-    md.append("- **Android APKs**: Universal package (`CamWisp.apk`) + Multi-ABI splits (`arm64-v8a`, `armeabi-v7a`, `x86_64`)")
+    md.append(f"- **Linux 64-bit Tarball (Experimental)**: `CamWisp-v{raw_ver}-linux-x64.tar.gz` (Experimental native binary with `v4l2loopback` NV12 writer)")
+    md.append(f"- **Linux 64-bit Debian Package (Experimental)**: `CamWisp-v{raw_ver}-linux-x64.deb` (`sudo apt install ./CamWisp-v{raw_ver}-linux-x64.deb`)")
+    md.append(f"- **Android APKs**: `CamWisp-v{raw_ver}-android-universal.apk` (single canonical universal build) or per-ABI splits: `CamWisp-v{raw_ver}-android-arm64-v8a.apk`, `CamWisp-v{raw_ver}-android-armeabi-v7a.apk`, `CamWisp-v{raw_ver}-android-x86_64.apk`")
+    md.append(f"- **Supply Chain**: `CamWisp-v{raw_ver}-sbom.spdx.json` (SPDX SBOM) and `SHA256SUMS.txt`")
+    md.append("")
+    md.append("### Verification & Supply Chain")
+    md.append("```sh")
+    md.append("# Verify checksums (Linux / macOS / Git Bash)")
+    md.append("sha256sum -c SHA256SUMS.txt")
+    md.append("")
+    md.append("# Verify GitHub build provenance attestation")
+    md.append(f"gh attestation verify CamWisp-v{raw_ver}-windows-x64.zip --repo primahagantha/camwisp")
+    md.append("```")
+    md.append("> Windows binaries are unsigned unless Authenticode / SignPath Foundation signing secrets are configured. Checksums and provenance attestations verify integrity and CI origin, not a commercial publisher certificate.")
     md.append("")
 
     # Categories

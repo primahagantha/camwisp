@@ -49,7 +49,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(override_dir) = TEST_DATA_DIR_OVERRIDE.read().clone() {
         return override_dir;
     }
-    if let Some(env_dir) = std::env::var_os("PHONECAM_DATA_DIR").filter(|s| !s.is_empty()) {
+    if let Some(env_dir) = crate::cli::env_var_os_alias("CAMWISP_DATA_DIR", "PHONECAM_DATA_DIR") {
         return PathBuf::from(env_dir);
     }
     profile_directory(&dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))

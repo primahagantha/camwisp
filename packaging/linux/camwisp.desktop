@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CamWisp
+GenericName=Android Webcam
+Comment=Use your Android phone as a low-latency local webcam over USB or Wi-Fi
+Exec=camwisp
+Icon=camwisp
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=webcam;camera;android;streaming;obs;v4l2;
+StartupNotify=true

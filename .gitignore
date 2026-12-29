@@ -14,15 +14,8 @@ Cargo.lock.orig
 *.keystore
 !debug.keystore
 
-# Generated APKs, prebuilt binaries, and install artifacts
-/dist/installer/*.exe
-/dist/unpacked/*.dll
-/dist/unpacked/*.exe
-/dist/unpacked/*.apk
-/dist/unpacked/models/
-/dist/PhoneCam.apk
-/dist/*.zip
-/dist/*.tar.gz
+# Generated build staging, APKs, prebuilt binaries, and install artifacts
+/dist/
 /*.apk
 *.apk
 *.aab
@@ -30,11 +23,6 @@ phone_installed.apk
 
 # Android JNI libraries are built from phonecam-android-core via cargo-ndk; never checked in
 /apps/android/app/src/main/jniLibs/**/*.so
-
-# Keep non-binary packaging assets and helper scripts in dist/unpacked
-!dist/unpacked/icon.ico
-!dist/unpacked/*.bat
-!dist/unpacked/*.txt
 
 # Local agent / promo scratch directories
 .agents/

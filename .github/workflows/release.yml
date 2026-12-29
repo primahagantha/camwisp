@@ -40,6 +40,7 @@ jobs:
       release_enabled: ${{ steps.gate.outputs.release_enabled }}
       tag_name: ${{ steps.gate.outputs.tag_name }}
       is_prerelease: ${{ steps.gate.outputs.is_prerelease }}
+      channel: ${{ steps.gate.outputs.channel }}
       require_android_signing: ${{ steps.gate.outputs.require_android_signing }}
     steps:
       - name: Checkout repository
@@ -57,18 +58,19 @@ jobs:
       - name: Evaluate Release Gate (release-gate.json)
         id: gate
         shell: bash
+        env:
+          FORCE: ${{ inputs.force_release }}
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
-          FORCE="${{ github.event.inputs.force_release }}"
-          ALLOW_UNSIGNED="${{ github.event.inputs.allow_unsigned }}"
-          EVENT_NAME="${{ github.event_name }}"
-
           if [ "$FORCE" = "true" ]; then
             echo "Dry run requested via workflow_dispatch."
             TAG=$(jq -r .version release-gate.json)
+            CHANNEL=$(jq -r '.channel // "stable"' release-gate.json)
             if [[ ! "$TAG" =~ ^v ]]; then
               TAG="v$TAG"
             fi
-            if [[ "$TAG" =~ - ]]; then
+            if [[ "$TAG" =~ - ]] || [ "$CHANNEL" != "stable" ]; then
               PRERELEASE="true"
             else
               PRERELEASE="false"
@@ -81,6 +83,7 @@ jobs:
             echo "release_enabled=true" >> "$GITHUB_OUTPUT"
             echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
             echo "is_prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+            echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
             echo "require_android_signing=$REQUIRE_SIGNING" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -90,6 +93,7 @@ jobs:
             echo "release_enabled=false" >> "$GITHUB_OUTPUT"
             echo "tag_name=v1.6.5" >> "$GITHUB_OUTPUT"
             echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
             echo "require_android_signing=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -97,6 +101,7 @@ jobs:
           ENABLED=$(jq -r '.release_enabled // false' release-gate.json)
           VERSION=$(jq -r '.version // "1.6.5"' release-gate.json)
           IS_PRERELEASE=$(jq -r '.allow_prerelease // false' release-gate.json)
+          CHANNEL=$(jq -r '.channel // "stable"' release-gate.json)
 
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             VERSION="$GITHUB_REF_NAME"
@@ -106,7 +111,7 @@ jobs:
             VERSION="v$VERSION"
           fi
 
-          if [[ "$VERSION" =~ - ]] || [ "$IS_PRERELEASE" = "true" ]; then
+          if [[ "$VERSION" =~ - ]] || [ "$IS_PRERELEASE" = "true" ] || [ "$CHANNEL" != "stable" ]; then
             PRERELEASE="true"
           else
             PRERELEASE="false"
@@ -120,10 +125,11 @@ jobs:
             REQUIRE_SIGNING="true"
           fi
 
-          echo "Evaluated release gate: release_enabled=$ENABLED, target_version=$VERSION, is_prerelease=$PRERELEASE, require_android_signing=$REQUIRE_SIGNING"
+          echo "Evaluated release gate: release_enabled=$ENABLED, target_version=$VERSION, channel=$CHANNEL, is_prerelease=$PRERELEASE, require_android_signing=$REQUIRE_SIGNING"
           echo "release_enabled=$ENABLED" >> "$GITHUB_OUTPUT"
           echo "tag_name=$VERSION" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "require_android_signing=$REQUIRE_SIGNING" >> "$GITHUB_OUTPUT"
 
           if [ "$ENABLED" != "true" ]; then
@@ -249,44 +255,45 @@ jobs:
 
       - name: Organize release APKs
         shell: bash
+        env:
+          TAG: ${{ needs.check-gate.outputs.tag_name }}
         run: |
+          set -euo pipefail
           mkdir -p dist/android
           APK_DIR="apps/android/app/build/outputs/apk/release"
-          
-          # Universal APK (required)
+          VERSION="${TAG#v}"
+          UNIVERSAL_OUT="dist/android/CamWisp-v${VERSION}-android-universal.apk"
+
+          # Single canonical universal APK (no duplicate unversioned copy)
           if [ -f "$APK_DIR/app-universal-release.apk" ]; then
-            cp "$APK_DIR/app-universal-release.apk" dist/android/PhoneCam-universal.apk
-            cp "$APK_DIR/app-universal-release.apk" dist/android/PhoneCam.apk
+            cp "$APK_DIR/app-universal-release.apk" "$UNIVERSAL_OUT"
           elif [ -f "$APK_DIR/app-release.apk" ]; then
-            cp "$APK_DIR/app-release.apk" dist/android/PhoneCam-universal.apk
-            cp "$APK_DIR/app-release.apk" dist/android/PhoneCam.apk
+            cp "$APK_DIR/app-release.apk" "$UNIVERSAL_OUT"
           else
             echo "::error::Universal release APK not found (expected '$APK_DIR/app-universal-release.apk' or '$APK_DIR/app-release.apk')."
             exit 1
           fi
 
-          # Per-ABI APKs
-          if [ -f "$APK_DIR/app-arm64-v8a-release.apk" ]; then
-            cp "$APK_DIR/app-arm64-v8a-release.apk" dist/android/PhoneCam-arm64-v8a.apk
-          fi
-          if [ -f "$APK_DIR/app-armeabi-v7a-release.apk" ]; then
-            cp "$APK_DIR/app-armeabi-v7a-release.apk" dist/android/PhoneCam-armeabi-v7a.apk
-          fi
-          if [ -f "$APK_DIR/app-x86_64-release.apk" ]; then
-            cp "$APK_DIR/app-x86_64-release.apk" dist/android/PhoneCam-x86_64.apk
-          fi
+          # Per-ABI APKs with explicit version + platform + arch naming
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            src="$APK_DIR/app-${abi}-release.apk"
+            dst="dist/android/CamWisp-v${VERSION}-android-${abi}.apk"
+            if [ -f "$src" ]; then
+              cp "$src" "$dst"
+            fi
+          done
 
           # Fail closed: every APK to be uploaded must exist and be non-empty
-          for apk in dist/android/PhoneCam.apk dist/android/PhoneCam-universal.apk dist/android/PhoneCam-arm64-v8a.apk dist/android/PhoneCam-armeabi-v7a.apk dist/android/PhoneCam-x86_64.apk; do
-            if [ -e "$apk" ] && [ ! -s "$apk" ]; then
+          if [ ! -s "$UNIVERSAL_OUT" ]; then
+            echo "::error::Required universal release APK '$UNIVERSAL_OUT' is missing or empty."
+            exit 1
+          fi
+          for apk in dist/android/CamWisp-v*.apk; do
+            if [ ! -s "$apk" ]; then
               echo "::error::Organized release APK '$apk' is empty."
               exit 1
             fi
           done
-          if [ ! -s dist/android/PhoneCam.apk ] || [ ! -s dist/android/PhoneCam-universal.apk ]; then
-            echo "::error::Required universal release APKs (PhoneCam.apk / PhoneCam-universal.apk) are missing or empty in dist/android/."
-            exit 1
-          fi
 
           echo "Organized release APKs:"
           ls -la dist/android/
@@ -341,9 +348,14 @@ jobs:
 
       - name: Build PhoneCam Windows binary
         shell: pwsh
+        env:
+          TAG: ${{ needs.check-gate.outputs.tag_name }}
+          REQUIRE_ANDROID_SIGNING: ${{ needs.check-gate.outputs.require_android_signing }}
         run: |
-          if ("${{ needs.check-gate.outputs.require_android_signing }}" -eq "true") {
-            $env:PHONECAM_APK_SHA256 = (Get-FileHash dist/android/PhoneCam.apk -Algorithm SHA256).Hash
+          $version = $env:TAG.TrimStart('v')
+          $universalApk = "dist/android/CamWisp-v$version-android-universal.apk"
+          if ($env:REQUIRE_ANDROID_SIGNING -eq "true") {
+            $env:PHONECAM_APK_SHA256 = (Get-FileHash $universalApk -Algorithm SHA256).Hash
           }
           cargo build --locked --release -p phonecam-app
 
@@ -398,19 +410,23 @@ jobs:
 
       - name: Prepare unpacked distribution folder
         shell: pwsh
+        env:
+          TAG: ${{ needs.check-gate.outputs.tag_name }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist/unpacked
+          $version = $env:TAG.TrimStart('v')
+          $universalApk = "dist/android/CamWisp-v$version-android-universal.apk"
+          New-Item -ItemType Directory -Force -Path dist/unpacked | Out-Null
           Copy-Item assets/camwisp.ico -Destination dist/unpacked/camwisp.ico -Force
           Copy-Item target/release/camwisp.exe -Destination dist/unpacked/camwisp.exe -Force
-          if (-not (Test-Path "dist/android/PhoneCam.apk" -PathType Leaf)) {
-            throw "Required Android APK 'dist/android/PhoneCam.apk' is missing; refusing to bundle an empty placeholder APK."
+          if (-not (Test-Path $universalApk -PathType Leaf)) {
+            throw "Required Android APK '$universalApk' is missing; refusing to bundle an empty placeholder APK."
           }
-          Copy-Item "dist/android/PhoneCam.apk" -Destination "dist/unpacked/PhoneCam.apk" -Force
+          Copy-Item $universalApk -Destination "dist/unpacked/PhoneCam.apk" -Force
           $bundledApk = Get-Item "dist/unpacked/PhoneCam.apk"
           if ($bundledApk.Length -le 0) {
             throw "Bundled Android APK 'dist/unpacked/PhoneCam.apk' is empty."
           }
-          Write-Host "    Verified bundled Android APK: PhoneCam.apk ($($bundledApk.Length) bytes)"
+          Write-Host "    Verified bundled Android APK: $universalApk ($($bundledApk.Length) bytes)"
 
       - name: Check optional Windows code signing configuration (SignPath.io / Authenticode)
         id: win-signing
@@ -494,6 +510,8 @@ jobs:
       - name: Compile NSIS Installer
         id: build-installer
         shell: pwsh
+        env:
+          TAG: ${{ needs.check-gate.outputs.tag_name }}
         run: |
           New-Item -ItemType Directory -Force -Path dist/installer
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
@@ -511,8 +529,7 @@ jobs:
           }
           
           # Ensure PhoneCam-Setup-<version>.exe matches target release tag
-          $tag = "${{ needs.check-gate.outputs.tag_name }}"
-          $version = $tag.TrimStart('v')
+          $version = $env:TAG.TrimStart('v')
           $installer = Get-ChildItem -Path dist/installer/PhoneCam-Setup-*.exe | Select-Object -First 1
           if ($installer -and $version) {
             $targetName = "PhoneCam-Setup-$version.exe"
@@ -565,14 +582,17 @@ jobs:
 
       - name: Create portable zip archive
         shell: pwsh
+        env:
+          TAG: ${{ needs.check-gate.outputs.tag_name }}
         run: |
-          $tag = "${{ needs.check-gate.outputs.tag_name }}"
+          $tag = $env:TAG
           $portableDir = "dist/portable_staging"
           if (Test-Path $portableDir) {
             Remove-Item -Path $portableDir -Recurse -Force
           }
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Get-ChildItem -Path dist/unpacked | Copy-Item -Destination $portableDir -Recurse -Force
+          Get-ChildItem -Path packaging/windows -File | Copy-Item -Destination $portableDir -Force
           Rename-Item -LiteralPath (Join-Path $portableDir "PhoneCam.apk") -NewName "CamWisp.apk" -ErrorAction Stop
           if (Test-Path (Join-Path $portableDir "models")) {
             Write-Host "Portable zip includes local AI vision models:"
@@ -582,8 +602,10 @@ jobs:
 
       - name: Verify desktop, registrar, camera DLLs, icon and vision payloads
         shell: pwsh
+        env:
+          INSTALLER_PATH: ${{ steps.build-installer.outputs.installer_path }}
         run: |
-          python scripts/verify_windows_payload.py "${{ steps.build-installer.outputs.installer_path }}" (Get-Item dist/PhoneCam-*-windows-x64.zip).FullName
+          python scripts/verify_windows_payload.py "$env:INSTALLER_PATH" (Get-Item dist/PhoneCam-*-windows-x64.zip).FullName
 
       - name: Upload Windows Installer artifact
         uses: actions/upload-artifact@v4
@@ -636,17 +658,21 @@ jobs:
       - name: Build PhoneCam Linux binary
         run: cargo build --locked --release -p phonecam-app
 
-      - name: Package Linux tar.gz
+      - name: Package Linux tar.gz and .deb (experimental)
         shell: bash
+        env:
+          TAG: ${{ needs.check-gate.outputs.tag_name }}
         run: |
-          TAG="${{ needs.check-gate.outputs.tag_name }}"
+          set -euo pipefail
           mkdir -p dist/staging-linux
           cp target/release/camwisp dist/staging-linux/
           [ -f README.md ] && cp README.md dist/staging-linux/ || true
           [ -f LICENSE ] && cp LICENSE* dist/staging-linux/ || true
           tar -czvf "dist/PhoneCam-${TAG}-linux-x64.tar.gz" -C dist/staging-linux .
+          chmod +x scripts/build-deb.sh
+          scripts/build-deb.sh "$TAG" target/release/camwisp "dist/CamWisp-${TAG}-linux-x64.deb" amd64
           echo "Packaged Linux release:"
-          ls -la dist/*.tar.gz
+          ls -la dist/*.tar.gz dist/*.deb
 
       - name: Upload Linux Tarball artifact
         uses: actions/upload-artifact@v4
@@ -655,9 +681,18 @@ jobs:
           path: dist/PhoneCam-*-linux-x64.tar.gz
           if-no-files-found: error
 
+      - name: Upload Linux Debian package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-deb
+          path: dist/CamWisp-*-linux-x64.deb
+          if-no-files-found: error
+
   publish-release:
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     name: Publish GitHub Release
     needs: [check-gate, verify, build-windows, build-linux, build-android]
     if: needs.verify.result == 'success' && inputs.force_release != true && inputs.allow_unsigned != true && needs.check-gate.outputs.release_enabled == 'true'
@@ -686,6 +721,12 @@ jobs:
           name: linux-tarball
           path: release-assets
 
+      - name: Download Linux Debian package
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-deb
+          path: release-assets
+
       - name: Download Android APKs
         uses: actions/download-artifact@v4
         with:
@@ -694,35 +735,70 @@ jobs:
 
       - name: Inspect release assets
         shell: bash
+        env:
+          TAG: ${{ needs.check-gate.outputs.tag_name }}
         run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
           echo "Aggregated release assets:"
           ls -lh release-assets
-          for apk in release-assets/PhoneCam*.apk; do
+          UNIVERSAL="release-assets/CamWisp-v${VERSION}-android-universal.apk"
+          if [ ! -s "$UNIVERSAL" ]; then
+            echo "::error::Required universal release APK '$UNIVERSAL' is missing or empty."
+            exit 1
+          fi
+          for apk in release-assets/CamWisp-v*.apk; do
             if [ ! -s "$apk" ]; then
               echo "::error::Release APK asset '$apk' is missing or empty."
               exit 1
             fi
           done
-          if [ ! -s release-assets/PhoneCam.apk ] && [ ! -s release-assets/PhoneCam-universal.apk ]; then
-            echo "::error::Required universal release APK (PhoneCam.apk / PhoneCam-universal.apk) is missing or empty in release-assets/."
-            exit 1
-          fi
 
       - name: Apply CamWisp names to public downloads
         working-directory: release-assets
         run: |
-          for package in PhoneCam*.apk PhoneCam-*.exe PhoneCam-*.zip PhoneCam-*.tar.gz; do
+          set -euo pipefail
+          for package in PhoneCam-*.exe PhoneCam-*.zip PhoneCam-*.tar.gz; do
             test -s "$package"
             mv -- "$package" "CamWisp${package#PhoneCam}"
           done
+
+      - name: Generate SPDX SBOM
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: release-assets/CamWisp-${{ needs.check-gate.outputs.tag_name }}-sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
 
       - name: Generate SHA256 checksums for release assets
         shell: bash
         working-directory: release-assets
         run: |
-          sha256sum CamWisp-Setup-*.exe CamWisp-*-windows-x64.zip CamWisp-*-linux-x64.tar.gz CamWisp*.apk > SHA256SUMS.txt
+          set -euo pipefail
+          sha256sum \
+            CamWisp-Setup-*.exe \
+            CamWisp-*-windows-x64.zip \
+            CamWisp-*-linux-x64.tar.gz \
+            CamWisp-*-linux-x64.deb \
+            CamWisp-v*-android-*.apk \
+            CamWisp-*-sbom.spdx.json \
+            > SHA256SUMS.txt
           echo "--- SHA256SUMS.txt ---"
           cat SHA256SUMS.txt
+
+      - name: Attest build provenance for release assets
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-assets/CamWisp-Setup-*.exe
+            release-assets/CamWisp-*-windows-x64.zip
+            release-assets/CamWisp-*-linux-x64.tar.gz
+            release-assets/CamWisp-*-linux-x64.deb
+            release-assets/CamWisp-v*-android-*.apk
+            release-assets/CamWisp-*-sbom.spdx.json
+            release-assets/SHA256SUMS.txt
 
       - name: Generate and validate package manifests
         run: python3 scripts/release_guard.py --manifests
@@ -732,8 +808,11 @@ jobs:
           path: release-manifests/
       - name: Generate Release Notes with Contributor Avatars & Changelog
         shell: bash
+        env:
+          TARGET_TAG: ${{ needs.check-gate.outputs.tag_name }}
+          RELEASE_CHANNEL: ${{ needs.check-gate.outputs.channel }}
+          IS_PRERELEASE: ${{ needs.check-gate.outputs.is_prerelease }}
         run: |
-          TARGET_TAG="${{ needs.check-gate.outputs.tag_name }}"
           python3 scripts/generate-release-notes.py "$TARGET_TAG" release-notes.md
           echo "--- Generated Release Notes ---"
           cat release-notes.md
@@ -745,7 +824,9 @@ jobs:
             release-assets/CamWisp-Setup-*.exe
             release-assets/CamWisp-*-windows-x64.zip
             release-assets/CamWisp-*-linux-x64.tar.gz
-            release-assets/CamWisp*.apk
+            release-assets/CamWisp-*-linux-x64.deb
+            release-assets/CamWisp-v*-android-*.apk
+            release-assets/CamWisp-*-sbom.spdx.json
             release-assets/SHA256SUMS.txt
           name: ${{ needs.check-gate.outputs.is_prerelease == 'true' && format('CamWisp Pre-Release {0}', needs.check-gate.outputs.tag_name) || (needs.check-gate.outputs.tag_name == 'v1.6.5' && 'CamWisp v1.6.5 — Live Score' || format('CamWisp Release {0}', needs.check-gate.outputs.tag_name)) }}
           target_commitish: ${{ github.sha }}
@@ -754,3 +835,4 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: ${{ needs.check-gate.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.check-gate.outputs.is_prerelease == 'true' && 'false' || 'true' }}

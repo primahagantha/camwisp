@@ -19,3 +19,4 @@ Use the release notes for version-specific claims. Linux support is experimental
 - Start with Auto or 720p30 if software encoding falls behind. Frame rate and switching time depend on the source, connection and computer. Studio 16 gesture controls remain experimental.
 - [Latency test](https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md) explains how to compare USB and Wi-Fi locally. No optical latency or hardware codec claim.
 - [Open CamWisp](https://primahagantha.github.io/camwisp/open.html) links to Android or GitHub. Pair only inside CamWisp.
+- [Repository llms.txt](https://github.com/primahagantha/camwisp/blob/master/llms.txt) documents the CLI contract (`--status --json`, `--version --json`, exit codes), `CAMWISP_*` / `PHONECAM_*` env vars, supply-chain checks, and release naming.

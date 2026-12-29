@@ -11,12 +11,23 @@ def render(site, release):
         raise ValueError("Expected a published stable release")
     version = tag[1:]
     sizes = {a["name"]: a["size"] for a in release["assets"]}
-    brand = "CamWisp" if "CamWisp.apk" in sizes else "PhoneCam"
+    brand = "CamWisp" if (
+        f"CamWisp-v{version}-android-universal.apk" in sizes or "CamWisp.apk" in sizes
+    ) else "PhoneCam"
+    versioned_apks = f"{brand}-v{version}-android-universal.apk" in sizes
+    apk_map = {
+        f"{brand}.apk": f"{brand}-v{version}-android-universal.apk",
+        f"{brand}-arm64-v8a.apk": f"{brand}-v{version}-android-arm64-v8a.apk",
+        f"{brand}-armeabi-v7a.apk": f"{brand}-v{version}-android-armeabi-v7a.apk",
+        f"{brand}-x86_64.apk": f"{brand}-v{version}-android-x86_64.apk",
+    }
     pages = {}
     seen = set()
 
     def download(match):
         name = match[2].replace(old, version)
+        if versioned_apks and name in apk_map:
+            name = apk_map[name]
         if sizes.get(name, 0) <= 0:
             raise ValueError(f"Missing release asset: {name}")
         seen.add(name)

@@ -437,18 +437,25 @@ pub fn verify_ort_sha256(path: &Path, expected_hex: &str) -> bool {
     diff == 0
 }
 
+fn env_var_alias(primary: &str, legacy: &str) -> Option<String> {
+    std::env::var(primary)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var(legacy).ok().filter(|v| !v.trim().is_empty()))
+}
+
 fn validate_ort_candidate(path: PathBuf) -> Option<PathBuf> {
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or_else(|| ort_dylib_filename());
 
-    if let Ok(env_hash) = std::env::var("PHONECAM_ORT_SHA256") {
+    if let Some(env_hash) = env_var_alias("CAMWISP_ORT_SHA256", "PHONECAM_ORT_SHA256") {
         let trimmed = env_hash.trim();
         if !trimmed.is_empty() && !verify_ort_sha256(&path, trimmed) {
             tracing::warn!(
                 path = %path.display(),
-                "rejecting ONNX Runtime candidate: PHONECAM_ORT_SHA256 mismatch"
+                "rejecting ONNX Runtime candidate: CAMWISP_ORT_SHA256/PHONECAM_ORT_SHA256 mismatch"
             );
             return None;
         }
@@ -487,7 +494,7 @@ pub fn discover_ort_dylib(explicit: Option<&Path>) -> Option<PathBuf> {
         }
     }
 
-    for env_key in ["PHONECAM_ORT_PATH", "ORT_DYLIB_PATH"] {
+    for env_key in ["CAMWISP_ORT_PATH", "PHONECAM_ORT_PATH", "ORT_DYLIB_PATH"] {
         if let Ok(val) = std::env::var(env_key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
@@ -561,7 +568,7 @@ pub fn discover_ort_dylib(explicit: Option<&Path>) -> Option<PathBuf> {
     }
 
     // Opt-in dev workspace staging directories (disabled by default to prevent CWD DLL hijack).
-    if std::env::var("PHONECAM_ALLOW_CWD_ORT")
+    if env_var_alias("CAMWISP_ALLOW_CWD_ORT", "PHONECAM_ALLOW_CWD_ORT")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
     {
@@ -585,7 +592,7 @@ pub fn discover_model_file(explicit_dir: Option<&Path>, filenames: &[&str]) -> O
     if let Some(dir) = explicit_dir {
         dirs.push(dir.to_path_buf());
     }
-    if let Ok(env_dir) = std::env::var("PHONECAM_MODEL_DIR") {
+    if let Some(env_dir) = env_var_alias("CAMWISP_MODEL_DIR", "PHONECAM_MODEL_DIR") {
         let trimmed = env_dir.trim();
         if !trimmed.is_empty() {
             dirs.push(PathBuf::from(trimmed));
@@ -596,7 +603,7 @@ pub fn discover_model_file(explicit_dir: Option<&Path>, filenames: &[&str]) -> O
             dirs.push(exe_dir.join("models"));
         }
     }
-    if std::env::var("PHONECAM_ALLOW_CWD_ORT")
+    if env_var_alias("CAMWISP_ALLOW_CWD_ORT", "PHONECAM_ALLOW_CWD_ORT")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
     {

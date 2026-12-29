@@ -233,11 +233,11 @@ impl Registrar {
     /// Finds `phonecam-vcam-register.exe` beside the exe, or in the tree.
     ///
     /// CWD lookup is disabled by default to avoid untrusted binary planting;
-    /// set `PHONECAM_ALLOW_CWD_VCAM=1` to opt in for local development.
+    /// set `CAMWISP_ALLOW_CWD_VCAM=1` (or legacy `PHONECAM_ALLOW_CWD_VCAM=1`) to opt in for local development.
     pub fn locate(exe_dir: Option<&Path>) -> Option<Self> {
-        let allow_cwd = std::env::var("PHONECAM_ALLOW_CWD_VCAM")
-            .ok()
-            .is_some_and(|v| v.trim() == "1");
+        let allow_cwd =
+            crate::cli::env_var_alias("CAMWISP_ALLOW_CWD_VCAM", "PHONECAM_ALLOW_CWD_VCAM")
+                .is_some_and(|v| v.trim() == "1");
         let cwd = if allow_cwd {
             std::env::current_dir().ok()
         } else {

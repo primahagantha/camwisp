@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
-from release_guard import guard, validate, manifests
+from release_guard import guard, validate, validate_channel, manifests
 import json
 import shutil
 import tempfile
@@ -19,10 +19,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(metadata["repository"], "https://github.com/primahagantha/camwisp")
         self.assertEqual(metadata["windowsExecutable"], "camwisp.exe")
         self.assertEqual(metadata["cameraName"], "CamWisp Camera")
-        launcher = read("dist/unpacked/run-portable.bat")
+        launcher = read("packaging/windows/run-portable.bat")
         self.assertIn('start "" "%~dp0camwisp.exe"', launcher)
         self.assertNotIn("phonecam.exe", launcher.lower())
-        self.assertIn(metadata["cameraName"], read("dist/unpacked/README-QUICKSTART.txt"))
+        self.assertIn(metadata["cameraName"], read("packaging/windows/README-QUICKSTART.txt"))
         self.assertIn('[[bin]]\nname = "camwisp"', read("crates/phonecam-app/Cargo.toml"))
         self.assertIn('name="app_name">CamWisp</string>', read("apps/android/app/src/main/res/values/strings.xml"))
         for path in ("native/virtual-camera/phonecam_vcam_register.cpp",
@@ -54,7 +54,7 @@ class ReleaseTests(unittest.TestCase):
         from verify_windows_payload import FILES
         installer = Path("scripts/installer.nsi").read_text(encoding="utf-8")
         workflow = Path(".github/workflows/release.yml").read_text(encoding="utf-8")
-        guide = Path("dist/unpacked/README-QUICKSTART.txt").read_text(encoding="utf-8")
+        guide = Path("packaging/windows/README-QUICKSTART.txt").read_text(encoding="utf-8")
         self.assertIn("File /oname=CamWisp.apk ", installer)
         self.assertEqual([f for f in FILES if f.endswith(".apk")], ["CamWisp.apk"])
         self.assertIn('Rename-Item -LiteralPath (Join-Path $portableDir "PhoneCam.apk") -NewName "CamWisp.apk"', workflow)
@@ -64,7 +64,7 @@ class ReleaseTests(unittest.TestCase):
     def test_windows_brand_assets(self):
         from verify_windows_payload import verify_icon
         icon = Path("assets/camwisp.ico").read_bytes()
-        for path in ("assets/icon.ico", "dist/unpacked/icon.ico"):
+        for path in ("assets/icon.ico",):
             self.assertEqual(Path(path).read_bytes(), icon)
         installer = Path("scripts/installer.nsi").read_text(encoding="utf-8")
         for line in installer.splitlines():
@@ -122,10 +122,29 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate(*bad)
 
+    def test_channel_policy(self):
+        validate_channel("1.8.1", "stable", False)
+        validate_channel("1.9.0-rc.1", "rc", True)
+        validate_channel("1.9.0-beta.1", "beta", True)
+        with self.assertRaises(ValueError):
+            validate_channel("1.9.0", "beta", True)
+        with self.assertRaises(ValueError):
+            validate_channel("1.9.0-rc.1", "rc", False)
+        with self.assertRaises(ValueError):
+            validate_channel("1.9.0-rc.1", "stable", False)
+        with self.assertRaises(ValueError):
+            validate_channel("1.9.0", "nightly", True)
+
     def test_manifests(self):
         version = guard()
-        names = [f"CamWisp-Setup-{version}.exe", f"CamWisp-v{version}-windows-x64.zip",
-                 "CamWisp.apk", "CamWisp-arm64-v8a.apk", "CamWisp-armeabi-v7a.apk", "CamWisp-x86_64.apk"]
+        names = [
+            f"CamWisp-Setup-{version}.exe",
+            f"CamWisp-v{version}-windows-x64.zip",
+            f"CamWisp-v{version}-android-universal.apk",
+            f"CamWisp-v{version}-android-arm64-v8a.apk",
+            f"CamWisp-v{version}-android-armeabi-v7a.apk",
+            f"CamWisp-v{version}-android-x86_64.apk",
+        ]
         with tempfile.TemporaryDirectory() as directory:
             shutil.copytree("packaging", Path(directory) / "packaging")
             with chdir(directory), patch.dict(os.environ, GITHUB_REPOSITORY="org/demo"):
@@ -145,8 +164,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("contents: write", before)
         for condition in ("needs.verify.result == 'success'", "inputs.force_release != true",
                           "inputs.allow_unsigned != true", "outputs.release_enabled == 'true'",
-                          "target_commitish:"):
+                          "target_commitish:", "attest-build-provenance@", "sbom-action@",
+                          "make_latest:", "CamWisp-v*-android-*.apk", "CamWisp-*-linux-x64.deb"):
             self.assertIn(condition, after)
+        self.assertNotIn("PhoneCam-universal.apk", text)
 
 
 if __name__ == "__main__":
