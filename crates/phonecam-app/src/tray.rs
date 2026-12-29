@@ -1107,6 +1107,30 @@ mod imp {
             }
         }
 
+        pub fn notify_battery(&self, message: &str) {
+            use windows::Win32::UI::Shell::{
+                NIF_INFO, NIF_REALTIME, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING,
+            };
+            let mut data = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: TRAY_ID,
+                uFlags: NIF_INFO | NIF_REALTIME,
+                dwInfoFlags: NIIF_WARNING | NIIF_RESPECT_QUIET_TIME,
+                ..Default::default()
+            };
+            // Only fixed application text and a validated percentage reach the OS.
+            for (slot, unit) in data.szInfoTitle.iter_mut().zip("CamWisp".encode_utf16()) {
+                *slot = unit;
+            }
+            for (slot, unit) in data.szInfo.iter_mut().take(255).zip(message.encode_utf16()) {
+                *slot = unit;
+            }
+            // SAFETY: data identifies this live tray icon. Both UTF-16 arrays
+            // retain a trailing zero, and Shell_NotifyIconW copies the data.
+            let _ = unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+        }
+
         /// Updates the hover tooltip.
         pub fn set_tooltip(&self, tooltip: &str) {
             let mut data = NOTIFYICONDATAW::default();
@@ -1171,6 +1195,7 @@ mod imp {
             None
         }
         pub fn set_tooltip(&self, _tooltip: &str) {}
+        pub fn notify_battery(&self, _message: &str) {}
         pub fn drain(&self) -> Vec<TrayCommand> {
             Vec::new()
         }

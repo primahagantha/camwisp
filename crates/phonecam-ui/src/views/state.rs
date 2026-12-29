@@ -575,6 +575,7 @@ pub enum MicPhase {
 #[derive(Debug, Clone, Default)]
 pub struct BatteryAlerts {
     last_band: Option<i32>,
+    notify: bool,
     active: Option<(String, i64)>,
 }
 
@@ -599,6 +600,7 @@ impl BatteryAlerts {
         };
         if self.last_band.is_none_or(|last| band < last) {
             self.last_band = Some(band);
+            self.notify = true;
             let advice = if band <= 5 {
                 "Plug in now to keep streaming."
             } else {
@@ -609,6 +611,18 @@ impl BatteryAlerts {
                 now.saturating_add(8000),
             ));
         }
+    }
+
+    /// Deliver once even when the window is hidden. Keep the in-app message
+    /// available independently of Windows notification preferences.
+    pub fn take_notification(&mut self, now: i64) -> Option<String> {
+        if !std::mem::take(&mut self.notify) {
+            return None;
+        }
+        self.active
+            .as_ref()
+            .filter(|(_, until)| now < *until)
+            .map(|(text, _)| text.clone())
     }
 
     pub fn message(&self) -> Option<&str> {
@@ -1498,6 +1512,25 @@ mod tests {
         assert!(state.battery_alerts.message().is_some());
         state.update_phone_battery(&CoreState::default(), 8003);
         assert!(state.battery_alerts.message().is_none());
+    }
+
+    #[test]
+    fn battery_notification_is_once_only_and_never_replays_stale_alerts() {
+        let mut alerts = BatteryAlerts::default();
+        for level in [20, 15, 10, 5] {
+            alerts.update(level, false, 100);
+            let notification = alerts.take_notification(101).unwrap();
+            assert_eq!(alerts.message(), Some(notification.as_str()));
+            alerts.update(level, false, 200);
+            assert!(alerts.take_notification(201).is_none());
+        }
+        alerts.update(5, true, 300);
+        alerts.update(4, false, 400);
+        assert!(alerts.take_notification(8400).is_none());
+        alerts.update(20, true, 8500);
+        alerts.update(15, false, 8600);
+        alerts.update(15, true, 8700);
+        assert!(alerts.take_notification(8800).is_none());
     }
 
     #[test]

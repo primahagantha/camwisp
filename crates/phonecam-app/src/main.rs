@@ -399,7 +399,17 @@ fn start_ui_pump(
             }
 
             let snapshot = if state_changed {
-                Some(runtime.state.lock().clone())
+                let (snapshot, alert) = {
+                    let mut state = runtime.state.lock();
+                    let alert = state.battery_alerts.take_notification(now_ms());
+                    (state.clone(), alert)
+                };
+                if let Some(message) = alert {
+                    if let Some(tray) = runtime.tray.lock().as_ref() {
+                        tray.notify_battery(&message);
+                    }
+                }
+                Some(snapshot)
             } else {
                 None
             };
