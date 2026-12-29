@@ -452,7 +452,10 @@ fn start_ui_pump(
 ) {
     let wake = UiWake::new();
     let watching = spawn_ui_wake_watcher(runtime.clone(), wake.clone());
+    let measure = std::env::var_os("CAMWISP_PREVIEW_STATS").is_some();
     cx.spawn(async move |cx| {
+        let mut interval = std::time::Instant::now();
+        let mut submissions = 0u64;
         let mut last_state_version = 0u64;
         let mut connection = ConnectionAlerts::default();
         let (mut last_title, mut last_tooltip) = {
@@ -565,6 +568,21 @@ fn start_ui_pump(
                             app.set_preview_in(frame.bgra, frame.width, frame.height, Some(window))
                         {
                             rt.return_buffer(recycled);
+                        }
+                        if measure {
+                            submissions += 1;
+                            let elapsed = interval.elapsed();
+                            if elapsed.as_secs() >= 2 {
+                                tracing::info!(
+                                    "preview submissions={} interval_ms={} size={}x{}",
+                                    submissions,
+                                    elapsed.as_millis(),
+                                    frame.width,
+                                    frame.height
+                                );
+                                interval = std::time::Instant::now();
+                                submissions = 0;
+                            }
                         }
                     } else {
                         rt.return_buffer(frame.bgra);

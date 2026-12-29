@@ -724,10 +724,14 @@ fn build_session_with_best_ep(
                 .with_inter_threads(1)?
                 .with_memory_pattern(false)?
                 .with_parallel_execution(false)?
-                .with_execution_providers([ep::DirectML::default()
-                    .with_device_id(0)
-                    .build()
-                    .error_on_failure()])?)
+                .with_execution_providers([
+                    ep::DirectML::default()
+                        .with_device_id(0)
+                        .build()
+                        .error_on_failure(),
+                    // Do not cache CPU fallback allocations alongside the GPU model.
+                    ep::CPU::default().with_arena_allocator(false).build(),
+                ])?)
         });
 
         match dml_attempt {

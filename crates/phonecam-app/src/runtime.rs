@@ -507,9 +507,7 @@ pub struct PublishScratch {
     pub matte_unrotated: Vec<u8>,
     /// Pre-allocated downscaled preview staging buffer used when `preview_eco_mode` is enabled.
     pub preview_eco_buf: Vec<u8>,
-    // Pace Eco on capture timestamps, independent of TCP and decode jitter.
-    eco_deadline_us: Option<u64>,
-    eco_previous_us: u64,
+    eco_clock: PictureClock,
     last_preview_transform: Option<(u32, bool)>,
     /// Cached resized virtual-background BGRA buffer synced to `Runtime::bg_image_gen`.
     pub cached_bg_bgra: Vec<u8>,
@@ -566,27 +564,7 @@ impl PublishScratch {
     }
 
     fn eco_due(&mut self, pts: u64, reset: bool) -> bool {
-        const PERIOD: u64 = 1_000_000 / 30;
-        const TOLERANCE: u64 = 4_000;
-        let previous = std::mem::replace(&mut self.eco_previous_us, pts);
-        let Some(deadline) = self
-            .eco_deadline_us
-            .filter(|_| !reset && pts > previous && pts - previous < 3 * PERIOD)
-        else {
-            self.eco_deadline_us = Some(pts.saturating_add(PERIOD));
-            return true;
-        };
-        if pts.saturating_add(TOLERANCE) < deadline {
-            return false;
-        }
-        // Keep phase after a small amount of jitter. Never build up a debt
-        // after a stall, reconnect or genuine low-FPS frame.
-        self.eco_deadline_us = Some(
-            deadline
-                .max(pts.saturating_sub(TOLERANCE))
-                .saturating_add(PERIOD),
-        );
-        true
+        self.eco_clock.due(pts, 30, reset)
     }
 
     // A held face is valid for composition only. Meter on two distinct observations.
@@ -805,8 +783,7 @@ impl Default for PublishScratch {
             was_auto_framing: false,
             matte_unrotated: Vec::new(),
             preview_eco_buf: Vec::new(),
-            eco_deadline_us: None,
-            eco_previous_us: 0,
+            eco_clock: PictureClock::default(),
             last_preview_transform: None,
             cached_bg_bgra: Vec::new(),
             cached_bg_dims: (0, 0),
@@ -940,6 +917,7 @@ pub struct Runtime {
     zoom_bits: AtomicU32,
     switch_deadline_ms: AtomicI64,
     /// Independent preview and virtual camera transforms.
+    manual_fps: AtomicU32,
     preview_mirror: AtomicBool,
     output_mirror: AtomicBool,
     // One snapshot per webcam frame. Bits 0/1 select preview/output, bits 2/3 the quarter turn.
@@ -1234,6 +1212,11 @@ impl Runtime {
             active_usb_serial: Mutex::new(None),
             zoom_bits: AtomicU32::new(1.0f32.to_bits()),
             switch_deadline_ms: AtomicI64::new(0),
+            manual_fps: AtomicU32::new(if settings.quality_mode == QualityMode::Manual {
+                settings.fps
+            } else {
+                0
+            }),
             preview_mirror: AtomicBool::new(settings.preview_mirror),
             output_mirror: AtomicBool::new(settings.output_mirror),
             webcam_transform: AtomicU32::new(0),
@@ -1341,6 +1324,14 @@ impl Runtime {
     }
 
     fn sync_cached_settings_from_state(&self, state: &AppState) {
+        self.manual_fps.store(
+            if state.settings.quality_mode == QualityMode::Manual {
+                state.settings.fps
+            } else {
+                0
+            },
+            Ordering::Relaxed,
+        );
         self.preview_mirror
             .store(state.settings.preview_mirror, Ordering::Relaxed);
         self.output_mirror
@@ -2514,6 +2505,10 @@ impl Runtime {
         // a newer keyframe is already queued behind stale GOP frames.
         let mut pending_packets: VecDeque<IngestPacket> = VecDeque::with_capacity(4);
         let mut deferred = 0u8;
+        let mut clock = PictureClock::default();
+        let mut last_view = None;
+        let started = std::time::Instant::now();
+        let mut recovery = PictureRecovery::default();
 
         loop {
             if !self.running.load(Ordering::Relaxed) {
@@ -2526,6 +2521,12 @@ impl Runtime {
                 break;
             }
 
+            if recovery.due(
+                started.elapsed().as_millis() as u64,
+                self.session.stream_wanted.load(Ordering::Relaxed),
+            ) {
+                self.queue_command(DesktopToPhone::RequestKeyframe);
+            }
             while let Ok(next) = packet_rx.try_recv() {
                 pending_packets.push_back(next);
             }
@@ -2635,6 +2636,21 @@ impl Runtime {
                     return;
                 }
                 deferred = 0;
+                // Decode every reference picture. Limit work before both output paths.
+                let view = (
+                    planes.width,
+                    planes.height,
+                    self.output_rotation.load(Ordering::Relaxed),
+                    self.preview_mirror.load(Ordering::Relaxed),
+                    self.output_mirror.load(Ordering::Relaxed),
+                );
+                if !clock.due(
+                    p_pts,
+                    self.manual_fps.load(Ordering::Relaxed),
+                    last_view.replace(view) != Some(view),
+                ) {
+                    return;
+                }
                 let publish_started = now_us();
                 scratch.commit = None;
                 self.publish_planes(planes, p_pts, &mut scratch);
@@ -2667,6 +2683,7 @@ impl Runtime {
             match decoded_result {
                 Ok(()) => {
                     consecutive_decode_errors = 0;
+                    recovery.progress_ms = started.elapsed().as_millis() as u64;
                     decoded += 1;
                     self.last_frame_at_ms.store(now_ms(), Ordering::Relaxed);
                     if self.camera_retry_active.swap(false, Ordering::Relaxed) {
@@ -2688,7 +2705,9 @@ impl Runtime {
                             .store(true, Ordering::Relaxed);
                         saw_keyframe = false;
                         decoder.reset();
-                        self.queue_command(DesktopToPhone::RequestKeyframe);
+                        if recovery.request(started.elapsed().as_millis() as u64) {
+                            self.queue_command(DesktopToPhone::RequestKeyframe);
+                        }
                         consecutive_decode_errors = 0;
                     }
                 }
@@ -4288,7 +4307,7 @@ impl Runtime {
         // a full-resolution transpose, but never defer the first new orientation.
         let mirror = preview_mirror;
         if !eco_preview {
-            scratch.eco_deadline_us = None;
+            scratch.eco_clock = PictureClock::default();
         } else if !early_eco && !scratch.eco_due(pts_us, changed) {
             return;
         }
@@ -7391,6 +7410,55 @@ fn persist_registry(registry: &[DeviceRecord]) {
         tracing::warn!("could not save devices.json: {error}");
     }
 }
+// Monotonic time, independent of sender timestamps and TCP read timeouts.
+#[derive(Default)]
+struct PictureRecovery {
+    progress_ms: u64,
+    retry_ms: u64,
+}
+impl PictureRecovery {
+    fn due(&mut self, now: u64, wanted: bool) -> bool {
+        if !wanted {
+            self.progress_ms = now;
+            self.retry_ms = 0;
+            return false;
+        }
+        now.saturating_sub(self.progress_ms) >= 900 && self.request(now)
+    }
+    fn request(&mut self, now: u64) -> bool {
+        if now < self.retry_ms {
+            return false;
+        }
+        self.retry_ms = now.saturating_add(2000);
+        true
+    }
+}
+
+// Scale timestamps by fps to keep fractional periods exact across long streams.
+#[derive(Default)]
+struct PictureClock {
+    fps: u32,
+    previous: u64,
+    next: u64,
+}
+impl PictureClock {
+    fn due(&mut self, pts: u64, fps: u32, reset: bool) -> bool {
+        const PERIOD: u64 = 1_000_000;
+        let time = pts.saturating_mul(u64::from(fps));
+        let previous = std::mem::replace(&mut self.previous, time);
+        let changed = std::mem::replace(&mut self.fps, fps) != fps;
+        if reset || changed || time <= previous || time >= self.next.saturating_add(PERIOD) {
+            self.next = time.saturating_add(PERIOD);
+            return true;
+        }
+        if time.saturating_add((4000 * u64::from(fps)).min(PERIOD / 5)) < self.next {
+            return false;
+        }
+        self.next = self.next.saturating_add(PERIOD);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8167,6 +8235,57 @@ mod tests {
     }
 
     #[test]
+    fn recovery_waits_for_stalls_and_bounds_retries() {
+        let mut r = PictureRecovery::default();
+        assert!(!r.due(5000, false));
+        assert!(!r.due(5899, true));
+        assert!(r.due(5900, true));
+        assert!(!r.request(5901));
+        assert!(!r.due(7899, true));
+        assert!(r.due(7900, true));
+        r.progress_ms = 9800;
+        assert!(!r.due(9900, true));
+        assert!(r.due(10700, true));
+    }
+
+    #[test]
+    fn fixed_rate_preserves_phase_and_resets_for_view_changes() {
+        for (source, limit) in [
+            (30u64, 24u32),
+            (60, 30),
+            (24, 30),
+            (30, 30),
+            (60, 24),
+            (60, 0),
+        ] {
+            let mut clock = PictureClock::default();
+            let count = (0..source * 600)
+                .filter(|i| {
+                    clock.due(
+                        i * 1_000_000 / source + [0, 1800, 400, 1300][*i as usize % 4],
+                        limit,
+                        false,
+                    )
+                })
+                .count();
+            assert_eq!(
+                count as u64,
+                600 * if limit == 0 {
+                    source
+                } else {
+                    source.min(limit.into())
+                }
+            );
+        }
+        let mut clock = PictureClock::default();
+        assert!(clock.due(0, 24, false));
+        assert!(!clock.due(1000, 24, false));
+        assert!(clock.due(2000, 24, true));
+        assert!(clock.due(3000, 30, false));
+        assert!(clock.due(1, 30, false));
+    }
+
+    #[test]
     fn eco_pacing_stress_uses_source_clock_and_never_bursts_after_gaps() {
         for fps in [15u64, 24, 30, 60] {
             let mut scratch = PublishScratch::default();
@@ -8294,15 +8413,13 @@ mod tests {
         rt.state.lock().settings.preview_mirror = !settings.preview_mirror;
         rt.bump_state_version();
         assert!(rt.take_preview().is_none());
-        scratch.eco_deadline_us = Some(1_000_000);
-        scratch.eco_previous_us = 122;
+        assert!(scratch.eco_due(122, true));
         rt.publish(frame.clone(), &mut scratch);
         assert_eq!(rt.take_preview().unwrap().pts_us, 123);
         rt.state.lock().settings.output_rotation = 90;
         rt.bump_state_version();
         rt.return_buffer(Vec::with_capacity(128));
-        scratch.eco_deadline_us = Some(1_000_000);
-        scratch.eco_previous_us = 122;
+        assert!(scratch.eco_due(122, true));
         rt.publish(frame, &mut scratch);
         let image = rt.take_preview().unwrap();
         assert_eq!((image.width, image.height), (2, 4));
