@@ -10,10 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.8.1] — Unreleased
 
 - Skip outdated preview transforms and accelerate quarter turns on supported CPUs.
-- Prefer Android surface AVC hardware. Auto can select 720p30 when only software encoding is available. [Preview timings](docs/performance-1.8.1.md).
+- Prefer Android surface AVC hardware. Auto can select 720p30 when only software encoding is available. [Measurement procedure](docs/performance-1.8.1.md).
 - Show a mirror-safe standby symbol before live video. Ignore invalid gesture evidence.
 - Add an optional public Android camera QR alongside private offline pairing.
 - Use CamWisp folders on fresh installs. Preserve existing profiles, driver contracts and upgrade registration.
+- Wake desktop controls on input. Keep sensor aspect ratio when selecting a lighter Auto preset. Ignore stale Camera2 callbacks during lens changes.
+- Known limits remain for software AVC at 1080p, sustained frame rate during lens changes, sub-500 ms switching and swipe rejection in Studio 16. Use Auto or try 720p30. Disable gestures if an unexpected command would disrupt your call.
 
 ## [1.8.0] — Performance
 

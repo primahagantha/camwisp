@@ -154,6 +154,17 @@ def generate_markdown(version, commits):
         md.append("- USB and Wi-Fi delivered real camera frames on one Android 15 phone with an isolated test APK. The signed upgrade and end-to-end calling apps still need validation.")
         md.append("- Gesture control, person focus, AR and backgrounds remain experimental. In one front-camera run, hand candidates did not trigger a command and the privacy cover engaged during background effects. Reliable optical focus, edge quality, preview flicker and accuracy across devices are unverified.")
         md.append("- The experimental landmark checkpoint stays outside the release. See [test methods and results](https://github.com/primahagantha/camwisp/blob/v1.8.0/docs/performance-1.8.md).\n")
+    if version.lstrip("v") == "1.8.1":
+        md.append("### Camera controls and compatibility")
+        md.append("Desktop controls wake on input. Android discards stale lens selections and prefers a supported output with the same aspect ratio when Auto needs a lighter software encoder preset.")
+        md.append("")
+        md.append("### Known limits")
+        md.append("- Start with **Auto** or **720p30**. Manual 1080p can lag on software AVC. Requested frame rates depend on the camera, encoder and PC.")
+        md.append("- Changing physical lenses can pause video. The sub-500 ms switching target is not guaranteed. Choose your lens before a call if a pause would be disruptive.")
+        md.append("- Studio 16 is experimental. A swipe can still trigger a held-palm command. Turn gestures off when unintended actions would interrupt a call.")
+        md.append("- USB tethering can provide a second network path. A network connection alone does not establish that video is travelling over Wi-Fi.")
+        md.append("- Windows webcam controls vary by source. Press Esc or F11 to leave full screen. Linux support remains experimental.")
+        md.append("")
     raw_ver = version.lstrip('v')
     md.append("[Windows and Android screenshots](https://github.com/primahagantha/camwisp#readme)\n")
     # Highlights / Summary table

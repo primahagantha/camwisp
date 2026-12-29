@@ -21,7 +21,7 @@ Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android c
 
 ### 1.8.1 preview · local testing
 
-If your picture trails your movements, try **Auto** or start at 720p30. Manual resolution remains available. [Compare USB and Wi-Fi locally](docs/performance-1.8.1.md).
+If your picture trails your movements, try **Auto** or start at 720p30. Manual resolution remains available. Software encoding at 1080p can add delay. A 30 fps setting does not guarantee continuous delivery during lens changes. Physical camera switches may take longer than 500 ms. Studio 16 can mistake a swipe for a held palm. [Compare USB and Wi-Fi locally](docs/performance-1.8.1.md).
 
 The pairing screen now offers **Use phone camera** to open CamWisp or find it on GitHub. Return to **Back to pairing** and scan inside CamWisp to connect. The public QR carries no pairing data. The private QR works offline.
 
