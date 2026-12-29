@@ -547,6 +547,7 @@ class StreamSession(
             val openTimeout: Boolean = false,
             val settled: Boolean = false,
         ) : SessionCommand()
+        data class CommitSelection(val generation: Long, val ticket: Long) : SessionCommand()
         data class LocalVideo(val resolution: String, val fps: Int?) : SessionCommand()
     }
 
@@ -562,6 +563,8 @@ class StreamSession(
 
     private var statsJob: Job? = null
     private var restartJob: Job? = null
+    private val selections = LiveSelections()
+    private var selectionJob: Job? = null
     private var streamingJob: Job? = null
 
     /**
@@ -1350,10 +1353,16 @@ class StreamSession(
                         runCatching { handleDesktopMessage(cmd.message) }
                             .onFailure { Log.w("command ${cmd.message.javaClass.simpleName} failed: ${it.javaClass.simpleName}") }
                     }
-                    is SessionCommand.LocalCamera -> selectCamera(cmd.lens)
+                    is SessionCommand.LocalCamera -> requestCamera(cmd.lens)
+                    is SessionCommand.CommitSelection -> {
+                        if (cmd.generation != controlGeneration) continue
+                        val change = selections.take(cmd.ticket) ?: continue
+                        runCatching { commitSelection(change) }
+                            .onFailure { Log.w("live selection failed: ${it.javaClass.simpleName}") }
+                    }
                     is SessionCommand.Handoff -> finishHandoff(cmd)
                     is SessionCommand.LocalVideo -> {
-                        runCatching { applyVideoSelection(cmd.resolution, cmd.fps, requestedBitrate = null) }
+                        runCatching { requestVideo(cmd.resolution, cmd.fps, null) }
                             .onFailure { Log.w("local video change failed: ${it.javaClass.simpleName}") }
                     }
                 }
@@ -1408,6 +1417,7 @@ class StreamSession(
      */
     private fun stopControlReader() {
         controlGeneration++
+        selections.clear()
         controlReaderJob?.cancel()
         controlReaderJob = null
     }
@@ -1500,7 +1510,7 @@ class StreamSession(
                 _state.value = _state.value.copy(serverName = message.serverName)
             }
 
-            is DesktopMessage.SetCamera -> selectCamera(message.camera)
+            is DesktopMessage.SetCamera -> requestCamera(message.camera)
             is DesktopMessage.SetVideo -> applyVideoRequest(message)
             is DesktopMessage.SetImage -> applyImageRequest(message)
             is DesktopMessage.SetTorch -> applyTorch(message.enabled)
@@ -1587,7 +1597,52 @@ class StreamSession(
             ?: cameras.firstOrNull { it.facing == facingOrId }
     }
 
-    private fun selectCamera(facingOrId: String) {
+    // Keep Camera2 producing frames while the user is still choosing. A
+    // cancelled timer may already have posted its command, hence the ticket.
+    private fun scheduleSelection(ticket: Long) {
+        selectionJob?.cancel()
+        val generation = controlGeneration
+        selectionJob = scope.launch {
+            delay(310)
+            commandChannel.trySend(SessionCommand.CommitSelection(generation, ticket))
+        }
+    }
+
+    private fun requestCamera(lens: String) {
+        if (!_state.value.isStreaming || cameraFor(lens) == null) {
+            selectCamera(lens)
+            return
+        }
+        scheduleSelection(selections.offer(lens = lens))
+    }
+
+    private fun requestVideo(resolution: String, fps: Int?, bitrate: Int?) {
+        val state = _state.value
+        if (!state.isStreaming || selections.canApplyLive(state, resolution, fps)) {
+            applyVideoSelection(resolution, fps, bitrate)
+            return
+        }
+        scheduleSelection(selections.offer(video = VideoSelection(resolution, fps, bitrate)))
+    }
+
+    private fun commitSelection(change: LiveSelection) {
+        val video = change.video
+        val lens = change.lens?.let { cameraFor(it) }
+        if (lens != null && lens.id != _state.value.selectedCameraId && video != null) {
+            // Open once with the final format, never configure the old lens first.
+            _state.value = _state.value.copy(
+                requestedResolution = video.resolution,
+                requestedFps = video.fps,
+                requestedBitrate = video.bitrate,
+            )
+            selectCamera(lens.id, reconfigure = true)
+            return
+        }
+        change.lens?.let { selectCamera(it) }
+        video?.let { applyVideoSelection(it.resolution, it.fps, it.bitrate) }
+    }
+
+    private fun selectCamera(facingOrId: String, reconfigure: Boolean = false) {
         val target = cameraFor(facingOrId)
         if (target == null) {
             Log.w("requested camera '$facingOrId' is not present on this phone")
@@ -1597,7 +1652,7 @@ class StreamSession(
 
         // Do not close a sensor still being configured. Fold requests into the
         // final selection for this handoff only, including a return to its target.
-        if (lensQueue.defer(lensTicket.get(), target.id)) return
+        if (!reconfigure && lensQueue.defer(lensTicket.get(), target.id)) return
 
         // Re-selecting the camera already in use must not restart the stream: a
         // tap on the selected icon would otherwise blink the picture on the PC.
@@ -1630,7 +1685,7 @@ class StreamSession(
 
         val active = encoder
         val surface = active?.surface
-        if (active != null && surface != null && surface.isValid &&
+        if (!reconfigure && active != null && surface != null && surface.isValid &&
             _state.value.isStreaming && videoChannel?.isRunning == true && video?.isOpen == true &&
             runCatching {
                 canReuseEncoder(active.configuredWidth, active.configuredHeight, active.configuredFps,
@@ -1743,11 +1798,7 @@ class StreamSession(
     private fun applyVideoRequest(message: DesktopMessage.SetVideo) {
         val requestedFps = message.fps.takeIf { it > 0 }
         val requestedBitrate = message.bitrate.takeIf { it > 0 }
-        applyVideoSelection(
-            resolution = message.resolution,
-            fps = requestedFps,
-            requestedBitrate = requestedBitrate,
-        )
+        requestVideo(message.resolution, requestedFps, requestedBitrate)
     }
 
     private val hardwareAvc by lazy { H264Encoder.queryHardwareAvcCodecs() }
@@ -2293,6 +2344,8 @@ class StreamSession(
         keepVideoChannel: Boolean = false,
         switchingLens: Boolean = false,
     ) {
+        selections.clear()
+        selectionJob?.cancel()
         lensTicket.incrementAndGet()
         lensWatchdog?.cancel()
         lensWatchdog = null
@@ -2645,3 +2698,35 @@ internal class EncoderLagMonitor {
 
 internal val EncodedFrame.isVideoSample: Boolean
     get() = length > 0 && !isCodecConfig
+
+
+internal data class VideoSelection(val resolution: String, val fps: Int?, val bitrate: Int?)
+internal data class LiveSelection(val lens: String? = null, val video: VideoSelection? = null)
+
+internal class LiveSelections {
+    private var ticket = 0L
+    private var pending = LiveSelection()
+
+    @Synchronized
+    fun offer(lens: String? = null, video: VideoSelection? = null): Long {
+        pending = LiveSelection(lens ?: pending.lens, video ?: pending.video)
+        return ++ticket
+    }
+
+    @Synchronized
+    fun canApplyLive(state: SessionState, resolution: String, fps: Int?): Boolean =
+        pending.video == null && pending.lens == null &&
+            state.requestedResolution == resolution && state.requestedFps == fps
+
+    @Synchronized
+    fun take(expected: Long): LiveSelection? {
+        if (ticket != expected) return null
+        return pending.also { clear() }
+    }
+
+    @Synchronized
+    fun clear() {
+        ticket++
+        pending = LiveSelection()
+    }
+}

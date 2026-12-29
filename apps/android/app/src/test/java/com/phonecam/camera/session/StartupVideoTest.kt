@@ -6,6 +6,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupVideoTest {
+    @Test fun supersededAndStoppedSelectionsCannotReopenCamera() {
+        val changes = LiveSelections()
+        val first = changes.offer(lens = "back")
+        val next = changes.offer(lens = "front")
+        assertTrue(changes.take(first) == null)
+        changes.clear()
+        assertTrue(changes.take(next) == null)
+    }
+
+    @Test fun rapidMixedChangesKeepOnlyFinalLensAndFormat() {
+        val changes = LiveSelections()
+        val state = SessionState()
+        assertTrue(changes.canApplyLive(state, "auto", null))
+        val finalVideo = VideoSelection("1280x720", 30, 4000000)
+        repeat(100) {
+            changes.offer(video = VideoSelection("640x480", 24, 2000000))
+            changes.offer(lens = "back")
+            changes.offer(video = finalVideo)
+        }
+        assertFalse(changes.canApplyLive(state, "auto", null))
+        val ticket = changes.offer(lens = "front")
+        assertTrue(changes.take(ticket) == LiveSelection("front", finalVideo))
+        assertTrue(changes.take(ticket) == null)
+        assertTrue(changes.canApplyLive(state, "auto", null))
+    }
+
     @Test fun codecHeadersAreNotEvidenceOfCameraProgress() {
         val frame = com.phonecam.camera.camera.EncodedFrame(
             java.nio.ByteBuffer.allocate(8), 0, 8, 42L, true, true,

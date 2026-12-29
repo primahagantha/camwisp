@@ -547,7 +547,7 @@ impl PublishScratch {
             self.last_scratch_use_us = Some(now);
             return;
         }
-        if now.saturating_sub(last) < 10_000_000 {
+        if now.saturating_sub(last) < 3_000_000 {
             return;
         }
         self.last_scratch_use_us = None;
@@ -7889,11 +7889,11 @@ mod tests {
             s.cached_bg_dims = (8, 8);
             s.cached_bg_gen = 7;
             s.manage_studio_buffers(start, true);
-            s.manage_studio_buffers(start + 9_000_000, false);
-            s.manage_studio_buffers(start + 9_000_001, true);
-            s.manage_studio_buffers(start + 19_000_000, false);
+            s.manage_studio_buffers(start + 2_000_000, false);
+            s.manage_studio_buffers(start + 2_000_001, true);
+            s.manage_studio_buffers(start + 5_000_000, false);
             assert_eq!(s.cached_bg_bgra.len(), 256);
-            s.manage_studio_buffers(start + 19_000_001, false);
+            s.manage_studio_buffers(start + 5_000_001, false);
             assert_eq!(s.auto_framing_scratch.capacity(), 0);
             assert_eq!(s.matte_unrotated.capacity(), 0);
             assert_eq!(s.cached_bg_bgra.capacity(), 0);

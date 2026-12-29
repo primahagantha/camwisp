@@ -2576,7 +2576,7 @@ impl LocalVisionEngine {
             hand_kp_scratch: Vec::with_capacity(2),
             prev_hand_kps: Vec::with_capacity(2),
             palm_refresh_countdown: 0,
-            rotated_scratch: vec![0u8; MAILBOX_MAX_BYTES],
+            rotated_scratch: Vec::new(),
             config: config.clone(),
             ort_env: None,
             ort_env_attempted: false,
@@ -2602,6 +2602,9 @@ impl LocalVisionEngine {
     // Keep the shared ORT environment, compute preference and personal gesture bank.
     // The next frame loads only the models it actually needs.
     fn release_sessions(&mut self) {
+        // The async worker receives upright frames. Only direct rotated
+        // callers need this extra image, allocated lazily on their first use.
+        self.rotated_scratch = Vec::new();
         self.yunet = None;
         self.segmenter = None;
         self.palm_det = None;
@@ -3295,7 +3298,7 @@ impl AsyncVisionPipeline {
     /// Persistence runs only after committing or clearing a bank on the worker,
     /// outside the mailbox, snapshot and bank locks.
     pub fn spawn_with_profile_writer(config: VisionConfig, writer: Option<ProfileWriter>) -> Self {
-        Self::spawn_with_idle_timeout(config, writer, Duration::from_secs(10))
+        Self::spawn_with_idle_timeout(config, writer, Duration::from_secs(3))
     }
 
     fn spawn_with_idle_timeout(
@@ -4584,6 +4587,21 @@ mod tests {
         ));
         assert!(out[10] >= 253);
         assert!(out[MATTE_WIDTH - 10] <= 2);
+    }
+
+    #[test]
+    fn idle_session_release_discards_rotation_storage_and_rearms_models() {
+        let mut engine = LocalVisionEngine::new(&VisionConfig::default());
+        assert_eq!(engine.rotated_scratch.capacity(), 0);
+        engine.rotated_scratch.resize(MAILBOX_MAX_BYTES, 0);
+        engine.yunet_attempted = true;
+        engine.hand_models_attempted = true;
+        engine.segmenter_attempted = true;
+        engine.release_sessions();
+        assert_eq!(engine.rotated_scratch.capacity(), 0);
+        assert!(
+            !engine.yunet_attempted && !engine.hand_models_attempted && !engine.segmenter_attempted
+        );
     }
 
     #[test]
