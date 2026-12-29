@@ -303,6 +303,9 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
                 .border_color(SHELL.border)
                 .child(
                     div()
+                        .id("source-android-description")
+                        .cursor_pointer()
+                        .on_click(|_, _, _| push_effect(SideEffect::UseAndroid))
                         .flex()
                         .flex_col()
                         .gap(px(5.))

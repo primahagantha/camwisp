@@ -8120,6 +8120,72 @@ mod tests {
     }
 
     #[test]
+    fn live_controls_keep_latest_values_with_slow_and_burst_drains() {
+        use DesktopToPhone::*;
+        for interval in [1, 4, 64] {
+            let rt = Runtime::new(&Default::default());
+            for i in 1..=64 {
+                let high = i % 2 == 0;
+                let commands = [
+                    SetCamera {
+                        camera: if high { "front" } else { "back" }.into(),
+                    },
+                    SetVideo {
+                        resolution: if high { "1280x720" } else { "640x480" }.into(),
+                        fps: FpsValue::fixed(if high { 30 } else { 24 }),
+                        bitrate: if high { 4_000_000 } else { 2_000_000 },
+                    },
+                    SetImage {
+                        mirror: high,
+                        rotation: i % 4 * 90,
+                        zoom: if high { 1.5 } else { 1.0 },
+                    },
+                    SetExposure {
+                        compensation: if high { 1 } else { 0 },
+                    },
+                    SetWhiteBalance {
+                        kelvin: high.then_some(5000),
+                    },
+                    SetFocus {
+                        distance: high.then_some(1.0),
+                    },
+                    SetTorch { enabled: high },
+                    SetScreen {
+                        mode: if high {
+                            ScreenMode::Black
+                        } else {
+                            ScreenMode::KeepOn
+                        },
+                    },
+                    SetAntiFlicker {
+                        mode: if high {
+                            AntiFlickerMode::Hz50
+                        } else {
+                            AntiFlickerMode::Auto
+                        },
+                    },
+                    SetQualityMode {
+                        mode: if high {
+                            QualityMode::Auto
+                        } else {
+                            QualityMode::Manual
+                        },
+                    },
+                    SetAudioStream { enabled: high },
+                ];
+                for cmd in &commands {
+                    rt.queue_command(cmd.clone());
+                }
+                let mut pending = rt.outbox.lock();
+                assert_eq!(pending.len(), commands.len());
+                if i % interval == 0 {
+                    assert!(pending.drain(..).eq(commands));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn live_controls_queue_commands_and_update_state() {
         let settings_path = crate::settings::settings_path();
         let saved_before = std::fs::read(&settings_path).ok();

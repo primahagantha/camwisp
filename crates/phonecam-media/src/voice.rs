@@ -320,6 +320,29 @@ impl Voice {
 mod tests {
     use super::*;
     #[test]
+    fn changing_presets_matches_a_fresh_processor_at_both_sample_rates() {
+        let mut processor = Voice::default();
+        for rate in [16000, 48000] {
+            let input: Vec<_> = (0..rate / 4)
+                .flat_map(|i| {
+                    let signal = if i < rate / 8 { 9000.0 } else { 100.0 };
+                    ((signal * (i as f32 * 0.08).sin()) as i16).to_le_bytes()
+                })
+                .collect();
+            for (name, config) in VoiceSettings::PRESETS.into_iter().cycle().take(15) {
+                let mut expected = input.clone();
+                Voice::default().process(&mut expected, rate, config, true);
+                let mut actual = input.clone();
+                for packet in actual.chunks_mut(640) {
+                    processor.process(packet, rate, config, false);
+                }
+                assert!(actual == expected, "stale state after switching to {name}");
+                assert_eq!(actual == input, name == "Bypass", "{name} at {rate}");
+            }
+        }
+    }
+
+    #[test]
     fn packet_boundaries_and_discontinuities() {
         for rate in [16000, 48000] {
             for (_, c) in VoiceSettings::PRESETS {
