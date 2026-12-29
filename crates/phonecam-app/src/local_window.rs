@@ -29,57 +29,7 @@ fn local_camera_watchdog_allows_startup_then_stops_stale_video() {
     assert!(stalled(Duration::from_secs(3), true));
 }
 
-/// A single readiness bit follows the latest-frame mailbox. A camera callback
-/// never queues images on GPUI, even while a modal or resize stalls rendering.
-#[derive(Default)]
-struct FrameReady(parking_lot::Mutex<(bool, Option<std::task::Waker>)>);
-
-impl FrameReady {
-    fn signal(&self) {
-        let wake = {
-            let mut pending = self.0.lock();
-            pending.0 = true;
-            pending.1.take()
-        };
-        if let Some(wake) = wake {
-            wake.wake();
-        }
-    }
-
-    fn poll(&self, cx: &std::task::Context<'_>) -> std::task::Poll<()> {
-        let mut pending = self.0.lock();
-        if std::mem::take(&mut pending.0) {
-            std::task::Poll::Ready(())
-        } else {
-            pending.1 = Some(cx.waker().clone());
-            std::task::Poll::Pending
-        }
-    }
-}
-
-#[test]
-fn webcam_readiness_coalesces_bursts_without_losing_early_frames() {
-    use std::sync::atomic::AtomicUsize;
-    struct Count(AtomicUsize);
-    impl std::task::Wake for Count {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-    let count = Arc::new(Count(AtomicUsize::new(0)));
-    let waker = std::task::Waker::from(count.clone());
-    let cx = std::task::Context::from_waker(&waker);
-    let ready = FrameReady::default();
-    ready.signal();
-    assert!(ready.poll(&cx).is_ready());
-    assert!(ready.poll(&cx).is_pending());
-    for _ in 0..10_000 {
-        ready.signal();
-    }
-    assert_eq!(count.0.load(Ordering::Relaxed), 1);
-    assert!(ready.poll(&cx).is_ready());
-    assert!(ready.poll(&cx).is_pending());
-}
+use local_camera::FrameReady;
 
 struct Session {
     ready: Arc<FrameReady>,
@@ -429,20 +379,7 @@ impl Controller {
         }
     }
     pub async fn wait_or_frame(&self, tick: impl std::future::Future) {
-        let mut tick = std::pin::pin!(tick);
-        std::future::poll_fn(|cx| {
-            if self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.ready.poll(cx).is_ready())
-                || tick.as_mut().poll(cx).is_ready()
-            {
-                std::task::Poll::Ready(())
-            } else {
-                std::task::Poll::Pending
-            }
-        })
-        .await;
+        FrameReady::wait_or_tick(self.session.as_ref().map(|s| s.ready.as_ref()), tick).await
     }
     pub fn tick(&mut self, window: &WindowHandle<AppView>, cx: &mut AsyncApp) {
         if self.scan.as_ref().is_some_and(|t| t.is_finished()) {

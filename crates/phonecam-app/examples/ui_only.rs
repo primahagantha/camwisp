@@ -359,9 +359,22 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
     let handle = AnyWindowHandle::from(window);
     cx.spawn(async move |cx| {
         let mut tested = 0;
-        for tab in [Tab::Publish, Tab::Studio] {
+        for (tab, enabled) in [
+            (Tab::Publish, false),
+            (Tab::Studio, false),
+            (Tab::Publish, true),
+            (Tab::Studio, true),
+        ] {
             window
                 .update(cx, |v, _, cx| {
+                    v.state.settings.auto_framing = enabled;
+                    v.state.settings.hand_gestures = enabled;
+                    v.state.settings.gesture_mode = phonecam_media::GestureMode::StudioTen;
+                    if enabled {
+                        let i = v.inputs.as_mut().unwrap();
+                        i.previous_transform = Some(Composition::default());
+                        i.transform.zoom = 2;
+                    }
                     v.set_tab(tab);
                     cx.notify();
                 })
@@ -389,6 +402,48 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                     tested += 1;
                 }
             };
+            if enabled {
+                use phonecam_media::GestureMode;
+                if tab == Tab::Publish {
+                    check("local-tracking", E::SetAutoFraming(false));
+                    check("local-gestures", E::SetHandGestures(false));
+                    check(
+                        "local-studio-mode",
+                        E::SetGestureMode(GestureMode::StudioSixteen),
+                    );
+                    check("undo-local", E::LocalTransform(Composition::default()));
+                    for (id, zoom, x, y) in [
+                        ("Zoom out", 1, 0, 0),
+                        ("Left", 2, -1, 0),
+                        ("Right", 2, 1, 0),
+                        ("Up", 2, 0, -1),
+                        ("Down", 2, 0, 1),
+                    ] {
+                        check(
+                            id,
+                            E::LocalTransform(Composition {
+                                zoom,
+                                x,
+                                y,
+                                ..Default::default()
+                            }),
+                        );
+                    }
+                } else {
+                    check("labs-group-framing", E::SetGroupFraming(true));
+                    check("labs-reset-auto-framing", E::ResetAutoFraming);
+                    check("gesture-rehearsal", E::SetGestureRehearsal(true));
+                    for (id, mode) in [
+                        ("gesture-mode-core3", GestureMode::CoreThree),
+                        ("gesture-mode-all6", GestureMode::AllSix),
+                        ("gesture-studio", GestureMode::StudioTen),
+                        ("gesture-sixteen", GestureMode::StudioSixteen),
+                    ] {
+                        check(id, E::SetGestureMode(mode));
+                    }
+                }
+                continue;
+            }
             if tab == Tab::Publish {
                 let t = Composition::default();
                 check("toggle-local-output", E::LocalOutput(true));
@@ -429,10 +484,34 @@ fn webcam_smoke(cx: &mut App, window: gpui::WindowHandle<AppView>) {
                 check("local-gestures", E::SetHandGestures(true));
                 check("local-wide", E::ResetAutoFraming);
                 check("Blur", E::SetBackgroundMode(BackgroundMode::Blur));
+                check(
+                    "Studio",
+                    E::SetBackgroundMode(BackgroundMode::Solid(0x163547)),
+                );
+                check(
+                    "Green",
+                    E::SetBackgroundMode(BackgroundMode::ChromaKey(0x00B140)),
+                );
                 check("webcam-studio-tab", E::SetTab(Tab::Studio));
                 check("fullscreen", E::ToggleFocusPreview);
                 check("stop-local", E::StopLocal);
             } else {
+                use phonecam_media::VisionComputeMode;
+                for (id, backend) in [
+                    ("compute-pure-rust", VisionComputeMode::PureRustOnly),
+                    ("compute-cpu", VisionComputeMode::CpuOnly),
+                    ("compute-dml", VisionComputeMode::AutoDirectMl),
+                ] {
+                    check(id, E::SetVisionComputeMode(backend));
+                }
+                check(
+                    "bg-mode-solid",
+                    E::SetBackgroundMode(BackgroundMode::Solid(0x1E293B)),
+                );
+                check(
+                    "bg-mode-chroma",
+                    E::SetBackgroundMode(BackgroundMode::ChromaKey(0x00B140)),
+                );
                 check("webcam-studio-tab", E::SetTab(Tab::Publish));
                 check("labs-load-cube-lut", E::LoadCustomLut);
                 check("lut-studio-vignette", E::SetVignette(true));

@@ -12,7 +12,7 @@
 
 Connect your phone in the DroidCam client first. Leave that client running. In CamWisp, refresh **Webcam list** and start a private preview of **DroidCam Video**. To switch back, stop the camera and choose another input.
 
-CamWisp normally uses Media Foundation. If Windows denies activation of **DroidCam Video**, CamWisp also tries a video-only DirectShow graph for the same device instance and pin. This path requires a compatible YUY2 format and the Windows Sample Grabber. The reader label shows **DirectShow** when active. Camera controls appear only if the selected driver exposes a range and a readable current value. Audio remains separate. No driver installation or elevated privileges are required by this fallback.
+CamWisp normally uses Media Foundation. If Windows denies activation of **DroidCam Video**, CamWisp also tries a video-only DirectShow graph for the same device instance and pin. This path requires a compatible YUY2 format and the Windows Sample Grabber. The reader label shows **DirectShow** when active. After a format change, CamWisp waits for the first sample before confirming the new mode. If no sample arrives, CamWisp tries to reopen the last working mode. If that fails, stop the preview and reconnect the source in its client. Camera controls appear only if the selected driver exposes a range and a readable current value. Audio remains separate. No driver installation or elevated privileges are required by this fallback.
 
 ## Recovery
 
@@ -24,7 +24,7 @@ CamWisp normally uses Media Foundation. If Windows denies activation of **DroidC
 
 Set CAMWISP_DATA_DIR to an ignored disposable directory under target. Run the webcam_smoke example with --synthetic after the Cargo argument separator. It exercises F11, Esc and focused full-screen buttons with private frames. Running without arguments lists available sources. Pass one exact, explicitly authorized camera name for a private live check. Never upload test output.
 
-Use the synthetic check with no capture permissions. For live checks, obtain separate permission for the source, duration and mode switching first. Replace the placeholder with the exact unique source name. The format test switches between 640 × 480 and 1280 × 720 at 30 fps. The soak test changes framing and Studio presets over 30 minutes. It keeps audio and virtual output off. Keep the test window open. Treat preview submissions and callback counts as separate from unique source frames or optical latency.
+Use the synthetic check with no capture permissions. For live checks, obtain separate permission for the source, duration and mode switching first. Replace the placeholder with the exact unique source name. The format test switches between 640 × 480 and 1280 × 720 at 30 fps. The soak test changes framing and Studio presets over 30 minutes. It uses the same frame notification and fallback timer as the desktop webcam view. It requests all gesture modes and cycles through Pure Rust, CPU and automatic DirectML preferences. A requested backend does not establish that its models or acceleration are available. It keeps audio and virtual output off. Keep the test window open. Treat preview submissions and callback counts as separate from unique source frames or optical latency.
 
 ```powershell
 $env:CAMWISP_DATA_DIR = Join-Path $PWD "target/webcam-private"

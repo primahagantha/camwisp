@@ -102,6 +102,19 @@ impl Session {
     }
 }
 
+// A successful graph negotiation alone cannot confirm a usable camera.
+fn first_sample_timeout(interval: i32) -> Duration {
+    // Allow two sample periods for slow modes and leave time for rollback
+    // before the desktop's three-second stale-frame watchdog.
+    Duration::from_millis((interval.max(0) as u64 / 5_000).clamp(1200, 2000))
+}
+
+#[test]
+fn format_trial_leaves_room_for_recovery() {
+    assert_eq!(first_sample_timeout(333_333), Duration::from_millis(1200));
+    assert_eq!(first_sample_timeout(10_000_000), Duration::from_secs(2));
+}
+
 pub(super) fn capture(
     device: &Device,
     stop: &AtomicBool,
@@ -116,8 +129,14 @@ pub(super) fn capture(
     let mut nv12 = Vec::new();
     let mut chroma = Vec::new();
     let mut last = Instant::now();
+    let mut trial = None;
     while !stop.load(Ordering::Acquire) {
-        let request = mailbox.pending.lock().pop_front();
+        // Keep the last working format until the candidate delivers pixels.
+        let request = if trial.is_none() {
+            mailbox.pending.lock().pop_front()
+        } else {
+            None
+        };
         if let Some(request) = request {
             let mut warning = None;
             if let Request::Adjust(index, value) = request {
@@ -129,7 +148,10 @@ pub(super) fn capture(
                     let previous = session.actual;
                     drop(session);
                     session = match Session::open(&link, Some(&mode)) {
-                        Ok(s) => s,
+                        Ok(s) => {
+                            trial = Some(previous);
+                            s
+                        }
                         Err(_) => {
                             warning = Some("Format rejected. Restored previous format.");
                             Session::open(&link, Some(&previous))?
@@ -138,13 +160,38 @@ pub(super) fn capture(
                     last = Instant::now();
                 }
             }
-            session.report(mailbox, requested, warning);
+            if trial.is_none() {
+                session.report(mailbox, requested, warning);
+            }
         }
         let (w, h) = (session.actual.w as u32, session.actual.h as u32);
         let n = pixels(w, h)?;
         packed.resize(n * 2, 0u8);
         // SAFETY: Unique caller, exact buffer size checked again by the native bridge.
-        match unsafe { cw_video_read(session.handle.as_ptr(), packed.as_mut_ptr(), packed.len()) } {
+        let sample =
+            unsafe { cw_video_read(session.handle.as_ptr(), packed.as_mut_ptr(), packed.len()) };
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(previous) = trial {
+            if sample == 1 {
+                trial = None;
+                session.report(mailbox, requested, None);
+            } else if sample < 0 || last.elapsed() >= first_sample_timeout(session.actual.interval)
+            {
+                drop(session);
+                session = Session::open(&link, Some(&previous))?;
+                trial = None;
+                last = Instant::now();
+                session.report(
+                    mailbox,
+                    requested,
+                    Some("No video in this format. Restored previous format."),
+                );
+                continue;
+            }
+        }
+        match sample {
             0 => {
                 ensure!(
                     last.elapsed() < Duration::from_secs(5),

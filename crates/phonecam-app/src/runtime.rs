@@ -4134,6 +4134,13 @@ impl Runtime {
 
         {
             let (frame_buf, frame_w, frame_h) = if eco_preview && pub_width.max(pub_height) > 960 {
+                // The UI returns consumed frames to the shared pool. Reuse them
+                // even when the mailbox is drained before every capture.
+                if scratch.preview_eco_buf.capacity() == 0 {
+                    if let Some(buf) = self.take_spare_buffer(0) {
+                        scratch.preview_eco_buf = buf;
+                    }
+                }
                 let (ew, eh) = downscale_bgra_max_edge(
                     &scratch.spare,
                     pub_width,
@@ -5010,6 +5017,9 @@ impl Runtime {
             .store(settings.show_zebra_clipping, Ordering::Relaxed);
         let mut state = self.state.lock();
         let old = state.settings.clone();
+        state.settings.show_thirds_grid = settings.show_thirds_grid;
+        state.settings.show_zebra_clipping = settings.show_zebra_clipping;
+        state.settings.vignette_enabled = settings.vignette_enabled;
         state.settings.vision_compute_mode = settings.vision_compute_mode;
         state.settings.vision_max_fps = settings.vision_max_fps;
         state.settings.group_framing = settings.group_framing;
@@ -7914,6 +7924,9 @@ mod tests {
     fn local_effects_sync_preserves_output_and_eco_cadence() {
         let master = Runtime::new(&phonecam_ui::views::Settings {
             preview_eco_mode: true,
+            show_thirds_grid: true,
+            show_zebra_clipping: true,
+            vignette_enabled: true,
             vcam_enabled: true,
             vision_max_fps: 15,
             ..Default::default()
@@ -7925,7 +7938,9 @@ mod tests {
         });
         rt.sync_local_effects(&master);
         assert!(!rt.vcam_enabled.load(Ordering::Acquire));
-        assert_eq!(rt.state.lock().settings.vision_max_fps, 15);
+        let synced = rt.state.lock().settings.clone();
+        assert_eq!(synced.vision_max_fps, 15);
+        assert!(synced.show_thirds_grid && synced.show_zebra_clipping && synced.vignette_enabled);
         let mut scratch = PublishScratch {
             local_source: true,
             ..Default::default()
@@ -7943,6 +7958,29 @@ mod tests {
         rt.publish_planes(frame.as_planes().unwrap(), 990_000, &mut scratch);
         let fresh = rt.frames.lock().take().unwrap();
         assert_eq!((fresh.width, fresh.height, fresh.mirror), (2, 4, true));
+        assert!(rt.writer.lock().is_none());
+    }
+
+    #[test]
+    fn eco_recycles_consumed_preview_when_mailbox_is_empty() {
+        let rt = Runtime::new(&phonecam_ui::views::Settings {
+            vcam_enabled: false,
+            preview_enabled: true,
+            preview_eco_mode: true,
+            ..Default::default()
+        });
+        let mut scratch = PublishScratch::default();
+        let frame =
+            |pts| phonecam_media::DecodedFrame::new(1280, 720, vec![128; 1280 * 720 * 3 / 2], pts);
+        rt.publish(frame(1), &mut scratch);
+        let first = rt.take_preview().unwrap();
+        assert_eq!((first.width, first.height), (960, 540));
+        let ptr = first.bgra.as_ptr();
+        rt.return_buffer(first.bgra);
+        rt.publish(frame(40_001), &mut scratch);
+        let second = rt.take_preview().unwrap();
+        assert_eq!(second.bgra.as_ptr(), ptr);
+        assert_eq!(scratch.last_size, Some((1280, 720)));
         assert!(rt.writer.lock().is_none());
     }
 

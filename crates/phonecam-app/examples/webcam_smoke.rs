@@ -84,7 +84,9 @@ fn main() -> anyhow::Result<()> {
         let start = Instant::now();
         let limit = Duration::from_secs(if soak { 1830 } else { 45 });
         let mailbox = Arc::new(local_camera::Mailbox::default());
+        let ready = Arc::new(local_camera::FrameReady::default());
         let worker = {
+            let ready = ready.clone();
             let stop = stop.clone();
             let rt = runtime.clone();
             let mailbox = mailbox.clone();
@@ -108,6 +110,7 @@ fn main() -> anyhow::Result<()> {
                             v_stride: 320,
                         };
                         assert!(!rt.publish_local(p, &mut scratch));
+                        ready.signal();
                         frames += 1;
                         std::thread::sleep(Duration::from_millis(33));
                     }
@@ -178,6 +181,9 @@ fn main() -> anyhow::Result<()> {
                         }
                     }
                     assert!(!rt.publish_local(planes, &mut scratch));
+                    if rt.frames.lock().is_some() {
+                        ready.signal();
+                    }
                     frames += 1;
                     if start.elapsed() > limit + Duration::from_secs(2) {
                         stop.store(true, Ordering::Release);
@@ -199,9 +205,8 @@ fn main() -> anyhow::Result<()> {
             let mut last_count = 0;
             let mut last_report = 0;
             while !worker.is_finished() && start.elapsed() < limit {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
+                let tick = cx.background_executor().timer(Duration::from_millis(30));
+                local_camera::FrameReady::wait_or_tick(Some(&ready), tick).await;
                 let frame = runtime.frames.lock().take();
                 if let Some(f) = frame {
                     if window
@@ -417,14 +422,20 @@ fn exercise(
         preview_enabled: true,
         vcam_enabled: false,
         preview_eco_mode: matches!(minute, 1 | 5 | 8 | 10 | 16 | 20 | 21 | 23 | 25 | 27 | 29),
+        vision_compute_mode: match minute {
+            9 | 17 => phonecam_media::VisionComputeMode::PureRustOnly,
+            10 | 18 => phonecam_media::VisionComputeMode::CpuOnly,
+            _ => phonecam_media::VisionComputeMode::AutoDirectMl,
+        },
         vision_max_fps: if minute % 2 == 1 { 15 } else { 30 },
         auto_framing: tracking || minute == 21,
         group_framing: minute == 10,
         hand_gestures: gestures || minute == 21,
-        gesture_mode: if minute >= 19 {
-            GestureMode::StudioSixteen
-        } else {
-            GestureMode::StudioTen
+        gesture_mode: match (minute, cycle) {
+            (17, 0..=2) => GestureMode::CoreThree,
+            (17, _) => GestureMode::AllSix,
+            (19.., _) => GestureMode::StudioSixteen,
+            _ => GestureMode::StudioTen,
         },
         ar_overlay_mode: ar,
         ar_opacity: if cycle % 2 == 1 { 65 } else { 100 },
