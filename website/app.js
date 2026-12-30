@@ -7,7 +7,7 @@ const mobileMenu = document.getElementById("mobile-nav-drawer");
 
 if (menuToggle && mobileMenu) {
   menuToggle.hidden = false;
-  const narrow = window.matchMedia("(max-width: 800px)");
+  const narrow = window.matchMedia("(max-width: 900px)");
 
   function showMenu(open) {
     mobileMenu.hidden = !open;
@@ -45,7 +45,7 @@ if (menuToggle && mobileMenu) {
 
 const contents = document.getElementById("guide-contents");
 if (contents) {
-  const narrow = window.matchMedia("(max-width: 800px)");
+  const narrow = window.matchMedia("(max-width: 900px)");
   const update = () => { contents.open = !narrow.matches; };
   update();
   narrow.addEventListener("change", update);
@@ -76,17 +76,30 @@ if (heroDownload) {
 const signalPreview = document.getElementById("signal-preview");
 if (signalPreview) {
   const steps = Array.from(document.querySelectorAll("[data-story]"));
+  const laterSteps = steps.slice(1);
   const pathItems = Array.from(signalPreview.querySelectorAll(".signal-path li"));
+  const shots = Array.from(signalPreview.querySelectorAll("[data-shot]"));
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const labels = ["Android input", "Camera controls", "CamWisp Camera"];
   const signalLabel = document.getElementById("signal-stage-label");
   let queued = false;
 
   function syncStory() {
     queued = false;
-    const readingLine = window.innerHeight * 0.64;
-    let active = 0;
-    for (const [index, step] of steps.entries()) {
-      if (step.getBoundingClientRect().top <= readingLine) active = index;
+    if (!signalPreview.getClientRects().length) return;
+    const readingLine = window.innerHeight * 0.5;
+    const transition = Math.min(150, window.innerHeight * 0.18);
+    let position = 0;
+    for (const step of laterSteps) {
+      const offset = readingLine - step.getBoundingClientRect().top;
+      position += Math.max(0, Math.min(1, 0.5 + offset / transition));
+    }
+    const active = Math.round(position);
+    const visual = reducedMotion.matches ? active : position;
+    for (const [index, shot] of shots.entries()) {
+      const distance = Math.max(-1, Math.min(1, index - visual));
+      shot.style.setProperty("--shot-opacity", 1 - Math.abs(distance));
+      shot.style.setProperty("--shot-offset", `${distance * 14}px`);
     }
     if (signalPreview.dataset.step === String(active)) return;
 
@@ -107,6 +120,7 @@ if (signalPreview) {
   window.addEventListener("scroll", queueStory, { passive: true });
   window.addEventListener("resize", queueStory);
   window.addEventListener("pageshow", queueStory);
+  reducedMotion.addEventListener("change", queueStory);
   steps.forEach((step) => step.addEventListener("focusin", queueStory));
   queueStory();
 }

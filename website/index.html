@@ -54,8 +54,8 @@
   </script>
   <link rel="icon" href="assets/camwisp.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="assets/camwisp.png" />
-  <link rel="stylesheet" href="styles.css?v=studio" />
-  <script src="app.js?v=studio" defer></script>
+  <link rel="stylesheet" href="styles.css?v=signal" />
+  <script src="app.js?v=signal" defer></script>
 </head>
 <body class="home">
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -107,8 +107,7 @@
     <section class="story light-section" id="features" aria-labelledby="features-title">
       <div class="container">
         <header class="section-heading">
-          <p class="eyebrow">How it works</p>
-          <h2 id="features-title">From pocket<br>to picture.</h2>
+          <h2 id="features-title">From phone to webcam.</h2>
           <p>Follow the feed from your phone to the camera your meeting or recording app sees.</p>
         </header>
         <div class="story-layout">
@@ -118,10 +117,10 @@
                 <span class="eyebrow"><span class="signal-dot"></span> Video signal</span>
                 <span class="mono" id="signal-stage-label">Android input</span>
               </div>
-              <div class="story-screen">
-                <a class="story-image" data-shot="0" href="assets/camwisp-android.png"><img loading="lazy" src="assets/camwisp-android.png" width="515" height="755" alt="CamWisp Android pairing over USB or Wi-Fi"></a>
-                <a class="story-image" data-shot="1" href="assets/camwisp-android-camera.png"><img loading="lazy" src="assets/camwisp-android-camera.png" width="515" height="755" alt="Phone lens selection, exposure and autofocus controls"></a>
-                <a class="story-image" data-shot="2" href="assets/camwisp-desktop.png"><img loading="lazy" src="assets/camwisp-desktop.png" width="1080" height="720" alt="CamWisp desktop with its camera preview and controls"></a>
+              <div class="story-screen" aria-hidden="true">
+                <div class="story-image" data-shot="0"><img loading="lazy" src="assets/camwisp-android.png" width="515" height="755" alt="CamWisp Android pairing over USB or Wi-Fi"></div>
+                <div class="story-image" data-shot="1"><img loading="lazy" src="assets/camwisp-android-camera.png" width="515" height="755" alt="Phone lens selection, exposure and autofocus controls"></div>
+                <div class="story-image" data-shot="2"><img loading="lazy" src="assets/camwisp-desktop.png" width="1080" height="720" alt="CamWisp desktop with its camera preview and controls"></div>
               </div>
               <ol class="signal-path" aria-label="Video path">
                 <li aria-current="step">Phone</li><li>Controls</li><li>Windows output</li>
@@ -133,20 +132,20 @@
               <p class="eyebrow"><span>01</span> Connect</p>
               <h3>Bring your own lens.</h3>
               <p>On the same Wi-Fi network, scan the desktop code inside CamWisp and approve pairing on your PC. For USB, use a data cable and authorize debugging on your own PC.</p>
-              <a class="text-link story-inline-link" href="assets/camwisp-android.png">See Android pairing ↗</a>
+              <a class="text-link story-inline-link" href="assets/camwisp-android.png"><img loading="lazy" src="assets/camwisp-android.png" width="515" height="755" alt="">See Android pairing ↗</a>
             </article>
             <article class="story-step" data-story="1">
               <p class="eyebrow"><span>02</span> Compose</p>
               <h3>Set the shot.</h3>
               <p>Choose a lens and adjust focus, exposure and white balance as your phone allows. In Studio, try framing, color presets, blur or a replacement background.</p>
-              <a class="text-link story-inline-link" href="assets/camwisp-android-camera.png">See Android camera controls ↗</a>
+              <a class="text-link story-inline-link" href="assets/camwisp-android-camera.png"><img loading="lazy" src="assets/camwisp-android-camera.png" width="515" height="755" alt="">See Android camera controls ↗</a>
               <a class="text-link" href="#lab">Open the Studio demo <span aria-hidden="true">↘</span></a>
             </article>
             <article class="story-step" data-story="2">
               <p class="eyebrow"><span>03</span> Go live</p>
               <h3>Choose CamWisp Camera.</h3>
               <p id="performance">Select CamWisp Camera in your calling or recording app. The Windows preview and virtual camera share a single video pipeline. Preview levels and select a microphone in Audio.</p>
-              <a class="text-link story-inline-link" href="assets/camwisp-desktop.png">See the desktop preview ↗</a>
+              <a class="text-link story-inline-link" href="assets/camwisp-desktop.png"><img loading="lazy" src="assets/camwisp-desktop.png" width="1080" height="720" alt="">See the desktop preview ↗</a>
               <a class="text-link" href="docs.html#audio-input">Read the audio guide <span aria-hidden="true">↗</span></a>
             </article>
           </div>

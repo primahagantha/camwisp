@@ -85,10 +85,15 @@ async function run(browser, file, width) {
   if (file==='index.html') {
     const preview = id('signal-preview');
     for (const chapter of [0, 1, 2, 0]) {
-      await page.locator(`[data-story="${chapter}"]`).evaluate(el => el.scrollIntoView({block:'center'}));
-      await page.waitForFunction(step => document.getElementById('signal-preview').dataset.step === String(step), chapter);
-      assert(await preview.locator(`[data-shot="${chapter}"] img`).isVisible());
-      assert.equal(await preview.locator('[aria-current=step]').count(), 1);
+      const article = page.locator(`[data-story="${chapter}"]`);
+      await article.evaluate(el => el.scrollIntoView({block:'center'}));
+      if (await preview.isVisible()) {
+        await page.waitForFunction(step => document.getElementById('signal-preview').dataset.step === String(step), chapter);
+        await page.waitForFunction(step => getComputedStyle(document.querySelector(`[data-shot="${step}"]`)).opacity === '1', chapter);
+        assert.equal(await preview.locator('[aria-current=step]').count(), 1);
+      } else {
+        assert(await article.locator('.story-inline-link img').isVisible());
+      }
     }
 
     const screen = id('studio-screen');
@@ -154,15 +159,31 @@ async function run(browser, file, width) {
 }
 
 async function checkShortViewport(browser) {
-  const page = await browser.newPage({viewport:{width:740,height:320}});
+  const page = await browser.newPage({viewport:{width:844,height:390}});
   await page.goto(pathToFileURL(resolve('website/index.html')).href);
   assert(!(await page.locator('#signal-preview').isVisible()));
   assert(await page.getByRole('link', {name:'See the desktop preview'}).isVisible());
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.setViewportSize({width:740,height:320});
   await page.goto(pathToFileURL(resolve('website/docs.html')).href);
   await page.locator('#mobile-menu-toggle').press('Enter');
   const lastLink = page.locator('#mobile-nav-drawer a').last();
   await lastLink.focus();
   assert(await lastLink.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await page.close();
+}
+
+async function checkContinuousStory(browser) {
+  const page = await browser.newPage({viewport:{width:1280,height:800},reducedMotion:'no-preference'});
+  await page.goto(pathToFileURL(resolve('website/index.html')).href);
+  await page.locator('[data-story="1"]').evaluate(el => {
+    window.scrollBy(0, el.getBoundingClientRect().top - innerHeight / 2);
+  });
+  await page.waitForFunction(() => {
+    const [first, second] = Array.from(document.querySelectorAll('[data-shot]'),
+      shot => Number(getComputedStyle(shot).opacity));
+    return first > 0.35 && first < 0.65 && second > 0.35 && second < 0.65;
+  });
   await page.close();
 }
 
@@ -172,9 +193,10 @@ async function checkShortViewport(browser) {
     args:['--allow-file-access-from-files']
   });
   try{
-    for(const width of [320,390,768,1440]) {
+    for(const width of [320,390,620,768,820,1024,1440,1920]) {
       for(const file of ['open.html','index.html','docs.html']) await run(browser,file,width);
     }
     await checkShortViewport(browser);
+    await checkContinuousStory(browser);
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
