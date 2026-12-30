@@ -109,11 +109,22 @@ fn extended_poses_are_silent_in_core_three_and_fire_once_in_all_six() {
 }
 
 #[test]
-fn near_pinch_interrupts_hold_and_requires_release_after_firing() {
+fn ambiguous_two_hand_pinch_interrupts_hold_without_rearming_after_firing() {
     let pinch = synthetic_keypoints(28, true);
     let mut near = pinch;
     near.lm_crop[4][0] += 34.0;
+    near.lm_world[4][2] += 0.04;
+    let second = synthetic_keypoints(0, false);
     for mode in [GestureMode::AllSix, GestureMode::StudioSixteen] {
+        let mut single = GestureDetector::with_mode(mode);
+        assert_eq!(
+            (0..20)
+                .filter(|_| single
+                    .detect_from_keypoints_dt(&[near], None, None, 100)
+                    .triggered)
+                .count(),
+            1
+        );
         let mut detector = GestureDetector::with_mode(mode);
         for _ in 0..10 {
             detector.detect_from_keypoints_dt(&[], None, None, 100);
@@ -125,7 +136,7 @@ fn near_pinch_interrupts_hold_and_requires_release_after_firing() {
                     .triggered
             );
         }
-        let event = detector.detect_from_keypoints_dt(&[near], None, None, 100);
+        let event = detector.detect_from_keypoints_dt(&[near, second], None, None, 100);
         assert!(!event.triggered);
         assert!(event.ambiguous);
         for _ in 0..4 {
@@ -141,7 +152,7 @@ fn near_pinch_interrupts_hold_and_requires_release_after_firing() {
         for _ in 0..20 {
             assert!(
                 !detector
-                    .detect_from_keypoints_dt(&[near], None, None, 100)
+                    .detect_from_keypoints_dt(&[near, second], None, None, 100)
                     .triggered
             );
         }
