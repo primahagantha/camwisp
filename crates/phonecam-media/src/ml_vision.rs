@@ -52,8 +52,8 @@ pub const MATTE_HEIGHT: usize = 144;
 pub const MATTE_BYTES: usize = MATTE_WIDTH * MATTE_HEIGHT;
 
 /// Explicit status label shown while Portrait Bokeh has no segmentation model:
-/// blur still runs, but only as the oval fallback — never as segmented Portrait.
-pub const FALLBACK_OVAL_BOKEH_LABEL: &str = "Fallback oval — segmentation unavailable";
+/// blur still runs, but only as the oval fallback, never as segmented Portrait.
+pub const FALLBACK_OVAL_BOKEH_LABEL: &str = "Oval blur fallback (person cutout unavailable)";
 
 /// Status label shown while a real segmentation matte is being produced.
 pub const SEGMENTATION_MATTE_ACTIVE_LABEL: &str = "Segmentation matte active";
