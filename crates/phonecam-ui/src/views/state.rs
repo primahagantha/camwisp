@@ -687,6 +687,8 @@ pub struct AppState {
     pub gesture_candidate: Option<String>,
     /// Last triggered gesture action description for toast/chip feedback.
     pub gesture_action: Option<String>,
+    /// True while `gesture_action` represents a live active overlay independent of `toast`.
+    pub gesture_action_live: bool,
     /// Whether auto-framing tracking is currently locked via Open Palm gesture.
     pub tracking_locked: bool,
     /// Personal gesture calibration counts `[OpenPalm, PeaceV, ShakaCall]`.
@@ -768,6 +770,7 @@ impl Default for AppState {
             gesture_candidate: None,
             gesture_score: None,
             gesture_action: None,
+            gesture_action_live: false,
             tracking_locked: false,
             prototype_counts: [0, 0, 0],
             keypoint_gestures: None,

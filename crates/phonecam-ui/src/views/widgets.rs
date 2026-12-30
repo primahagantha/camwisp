@@ -607,6 +607,92 @@ pub fn numeric_font_with_weight(family: &'static str, weight: gpui::FontWeight) 
     }
 }
 
+/// Splits an overlay HUD label at `" · "` or `": "` so the short cue carries
+/// semantic color while the detail stays crisp primary text over live video.
+/// Separators stay attached to the prefix so a bullet never wraps alone.
+fn split_overlay_label(label: &str) -> Option<(&str, &str)> {
+    if let Some(idx) = label.find(" · ") {
+        let rest_start = idx + " · ".len();
+        let prefix = &label[..idx];
+        let rest = &label[rest_start..];
+        if !prefix.is_empty() && !rest.is_empty() {
+            return Some((&label[..idx + " ·".len()], rest));
+        }
+    }
+    if let Some(idx) = label.find(": ") {
+        let tag = &label[..idx];
+        let rest = label[idx + 2..].trim_start();
+        if !tag.is_empty() && !rest.is_empty() {
+            return Some((&label[..idx + 1], rest));
+        }
+    }
+    None
+}
+
+/// A high-contrast status pill designed to float over arbitrary live video
+/// frames (pure white to pure black) without washing out.
+pub fn overlay_chip(label: impl Into<SharedString>, tone: Tone) -> AnyElement {
+    let text: SharedString = label.into();
+    let label_el: AnyElement = match split_overlay_label(text.as_ref()) {
+        Some((prefix, rest)) => div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(Space::SM))
+            .min_w(px(0.0))
+            .font(Fonts::sans())
+            .text_size(px(Type::XS))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(tone.overlay_fg())
+                    .child(prefix.to_string()),
+            )
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(Text::PRIMARY)
+                    .child(rest.to_string()),
+            )
+            .into_any_element(),
+        None => div()
+            .min_w(px(0.0))
+            .font(Fonts::sans())
+            .text_size(px(Type::XS))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(tone.overlay_fg())
+            .child(text)
+            .into_any_element(),
+    };
+
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink(1.0)
+        .min_w(px(0.0))
+        .max_w_full()
+        .items_center()
+        .gap(px(7.0))
+        .rounded(px(Radius::PILL))
+        .border_1()
+        .border_color(tone.overlay_border())
+        .bg(tone.overlay_fill())
+        .px(px(12.0))
+        .py(px(5.0))
+        .child(
+            div()
+                .flex_shrink_0()
+                .w(px(7.0))
+                .h(px(7.0))
+                .rounded(px(Radius::PILL))
+                .bg(tone.overlay_fg()),
+        )
+        .child(label_el)
+        .into_any_element()
+}
+
 /// A compact status badge/chip.
 pub fn chip(label: impl Into<SharedString>, tone: Tone) -> AnyElement {
     div()
@@ -1548,6 +1634,33 @@ mod interaction_tests {
 
         let inline_tgl = Toggle::new("Inline", true).inline();
         assert!(inline_tgl.inline);
+    }
+
+    #[test]
+    fn overlay_chip_splits_structured_labels_and_renders_every_tone() {
+        assert_eq!(
+            split_overlay_label("Palm: tracking lock needs Auto-Framing"),
+            Some(("Palm:", "tracking lock needs Auto-Framing"))
+        );
+        assert_eq!(
+            split_overlay_label("Gesture · V-Sign: 2.0x Zoom"),
+            Some(("Gesture ·", "V-Sign: 2.0x Zoom"))
+        );
+        assert_eq!(split_overlay_label("Tracking locked"), None);
+        assert_eq!(split_overlay_label(": missing prefix"), None);
+        assert_eq!(split_overlay_label("missing body: "), None);
+
+        for tone in [
+            Tone::Neutral,
+            Tone::Ok,
+            Tone::Warn,
+            Tone::Danger,
+            Tone::Accent,
+        ] {
+            let _plain = overlay_chip("Tracking locked", tone);
+            let _split = overlay_chip("Palm: tracking lock needs Auto-Framing", tone);
+            let _compound = overlay_chip("Gesture · V-Sign: 2.0x Zoom", tone);
+        }
     }
 
     #[test]

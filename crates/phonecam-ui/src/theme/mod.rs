@@ -177,12 +177,21 @@ pub struct Status;
 impl Status {
     pub const OK: Hsla = hsla_from_hex(0x37c07a);
     pub const WARN: Hsla = hsla_from_hex(0xe0a02a);
+    /// Luminous amber for status chips floating over unpredictable video feeds.
+    pub const WARN_TEXT: Hsla = hsla_from_hex(0xf7c552);
     /// Borders, dots and fills only.
     pub const DANGER: Hsla = hsla_from_hex(0xe05a4f);
     /// The lighter step for glyphs: `DANGER` drops below AA on a danger-tinted
     /// background, while this stays comfortably above 4.5:1.
     pub const DANGER_TEXT: Hsla = hsla_from_hex(0xf0786d);
+    /// Luminous coral for danger chips floating over unpredictable video feeds.
+    pub const DANGER_OVERLAY_TEXT: Hsla = hsla_from_hex(0xff9b93);
 }
+
+/// Opacity for deep obsidian scrims behind chips and HUD bars drawn over live video.
+/// Even over pure white (`#ffffff`), `0.94` keeps luminance under `0.015` so text
+/// holds strong WCAG contrast regardless of camera exposure or background.
+pub const OVERLAY_SCRIM_ALPHA: f32 = 0.94;
 
 /// Neutral text. slate-500 is deliberately absent: it fails AA on every surface.
 pub struct Text;
@@ -413,6 +422,40 @@ impl Tone {
             Self::Warn => Status::WARN,
             Self::Danger => Status::DANGER,
             Self::Accent => Accent::main(),
+        }
+    }
+
+    /// High-contrast foreground for text and indicator dots floating over live video.
+    pub fn overlay_fg(self) -> Hsla {
+        match self {
+            Self::Neutral => Text::HEADING,
+            Self::Ok => Status::OK,
+            Self::Warn => Status::WARN_TEXT,
+            Self::Danger => Status::DANGER_OVERLAY_TEXT,
+            Self::Accent => Accent::hover(),
+        }
+    }
+
+    /// High-opacity obsidian scrim tinted subtly with the semantic hue so live
+    /// video never bleeds through and washes out overlay text.
+    pub fn overlay_fill(self) -> Hsla {
+        match self {
+            Self::Neutral => SHELL.stage.alpha(OVERLAY_SCRIM_ALPHA),
+            Self::Ok => hsla_from_hex(0x05140d).alpha(OVERLAY_SCRIM_ALPHA),
+            Self::Warn => hsla_from_hex(0x161106).alpha(OVERLAY_SCRIM_ALPHA),
+            Self::Danger => hsla_from_hex(0x1a0909).alpha(OVERLAY_SCRIM_ALPHA),
+            Self::Accent => SHELL.stage.alpha(OVERLAY_SCRIM_ALPHA),
+        }
+    }
+
+    /// Crisp semantic full border separating video overlays from both dark and bright scenes.
+    pub fn overlay_border(self) -> Hsla {
+        match self {
+            Self::Neutral => SHELL.control_border.alpha(0.85),
+            Self::Ok => Status::OK.alpha(0.72),
+            Self::Warn => Status::WARN_TEXT.alpha(0.72),
+            Self::Danger => Status::DANGER_OVERLAY_TEXT.alpha(0.75),
+            Self::Accent => Accent::main().alpha(0.75),
         }
     }
 }
@@ -760,6 +803,82 @@ mod tests {
                 "Status::DANGER_TEXT fails text AA on a shell surface"
             );
         }
+    }
+
+    /// Composites `fg` (with alpha) over an explicit opaque backdrop `bg` and
+    /// computes the WCAG 2.1 contrast ratio against `text` (also composited
+    /// onto that effective backdrop).
+    fn contrast_over_backdrop(text: Hsla, overlay: Hsla, backdrop: Hsla) -> f32 {
+        let to_linear = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let lum = |rgb: (f32, f32, f32)| {
+            0.2126 * to_linear(rgb.0) + 0.7152 * to_linear(rgb.1) + 0.0722 * to_linear(rgb.2)
+        };
+        let blend = |top: Hsla, bottom: (f32, f32, f32)| {
+            let (tr, tg, tb) = hsl_to_rgb(top);
+            let a = top.a;
+            (
+                tr * a + bottom.0 * (1.0 - a),
+                tg * a + bottom.1 * (1.0 - a),
+                tb * a + bottom.2 * (1.0 - a),
+            )
+        };
+        let eff_bg = blend(overlay, hsl_to_rgb(backdrop));
+        let eff_fg = blend(text, eff_bg);
+        let (l1, l2) = (lum(eff_fg), lum(eff_bg));
+        let (hi, lo) = if l1 > l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Every stage overlay chip must stay WCAG AAA (>= 7:1) even when floating
+    /// over pure white video, mid-gray desk surfaces, or pure black shadows,
+    /// across all 360 accent hues.
+    #[test]
+    fn video_overlay_chips_pass_aaa_over_any_video_background() {
+        let backdrops = [
+            hsla_from_hex(0x000000),
+            hsla_from_hex(0x808080),
+            hsla_from_hex(0xb0b0b0),
+            hsla_from_hex(0xffffff),
+        ];
+        for tone in [
+            Tone::Neutral,
+            Tone::Ok,
+            Tone::Warn,
+            Tone::Danger,
+            Tone::Accent,
+        ] {
+            for backdrop in backdrops {
+                let primary_ratio =
+                    contrast_over_backdrop(Text::PRIMARY, tone.overlay_fill(), backdrop);
+                assert!(
+                    primary_ratio >= 12.0,
+                    "primary text on {tone:?} overlay got {primary_ratio:.2}:1"
+                );
+                let semantic_ratio =
+                    contrast_over_backdrop(tone.overlay_fg(), tone.overlay_fill(), backdrop);
+                assert!(
+                    semantic_ratio >= 7.0,
+                    "overlay_fg for {tone:?} got {semantic_ratio:.2}:1 over backdrop"
+                );
+            }
+        }
+        // Check Accent across the full hue wheel over pure white video.
+        for hue in 0..360 {
+            appearance(hue, "Inter");
+            let ratio = contrast_over_backdrop(
+                Tone::Accent.overlay_fg(),
+                Tone::Accent.overlay_fill(),
+                hsla_from_hex(0xffffff),
+            );
+            assert!(ratio >= 7.0, "accent overlay hue {hue} got {ratio:.2}:1");
+        }
+        appearance(174, "Inter");
     }
 
     #[test]

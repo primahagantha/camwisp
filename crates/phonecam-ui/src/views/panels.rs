@@ -20,8 +20,8 @@ use crate::views::state::{
     NoticeAction, UpdateStatus, UsbTetheringEndpoint,
 };
 use crate::views::widgets::{
-    chip, chip_truncated, key_value, numeric_font, numeric_font_with_weight, prose, section,
-    status_dot, tinted_box, well, Button, FocusContext, Panel, Slider, Toggle, TooltipText,
+    chip, key_value, numeric_font, numeric_font_with_weight, prose, section, status_dot,
+    tinted_box, well, Button, FocusContext, Panel, Slider, Toggle, TooltipText,
 };
 
 pub use super::panels_leaf::{audio_level_dbfs, audio_vu_meter, vu_segment_threshold_db};
@@ -145,7 +145,148 @@ pub(crate) const STUDIO_DARK_BG: u32 = 0x001E293B;
 /// Shared chroma key green hex constant so quick controls and Studio panel match.
 pub(crate) const CHROMA_KEY_GREEN_BG: u32 = 0x0000B140;
 
+/// Concise engine label that never truncates inside the Studio inspector rail.
+pub(crate) fn ml_engine_short_label(raw: &str) -> &str {
+    match raw.trim() {
+        "Local AI (ONNX DirectML)" => "ONNX DirectML",
+        "Local AI (ONNX CPU)" => "ONNX CPU",
+        "Fast CPU Fallback" => "Pure-Rust",
+        other => other,
+    }
+}
+
+/// Maps runtime bokeh/cutout status into `(tone, short_title, wrapping_detail)`
+/// so Studio never clips an explanation behind an ellipsis.
+pub(crate) fn bg_status_copy(text: &str) -> (Tone, String, Option<&'static str>) {
+    let trimmed = text.trim();
+    if trimmed == phonecam_media::FALLBACK_OVAL_BOKEH_LABEL
+        || trimmed.to_ascii_lowercase().contains("fallback")
+    {
+        (
+            Tone::Warn,
+            "Oval blur active".to_string(),
+            Some("Person cutout unavailable. Using soft oval blur until a face is detected."),
+        )
+    } else if trimmed == "Room visible" {
+        (
+            Tone::Warn,
+            "Room visible".to_string(),
+            Some("No cutout yet. Your room stays visible until a person is detected."),
+        )
+    } else if trimmed == "Video covered" {
+        (
+            Tone::Warn,
+            "Video covered".to_string(),
+            Some("Privacy cover is active because no visible face was found inside the cutout."),
+        )
+    } else if trimmed == phonecam_media::SEGMENTATION_MATTE_ACTIVE_LABEL {
+        (
+            Tone::Ok,
+            "Cutout active".to_string(),
+            Some("Person segmentation is running locally on preview and virtual camera."),
+        )
+    } else {
+        (
+            portrait_bokeh_badge_tone(trimmed),
+            trimmed.to_string(),
+            None,
+        )
+    }
+}
+
+/// Unified, non-truncated Studio status card for Virtual Background + AI engine.
+pub(crate) fn bg_status_card(state: &AppState) -> Option<AnyElement> {
+    let status = portrait_bokeh_status_text(state);
+    let ml = state
+        .ml_status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if status.is_none() && ml.is_none() {
+        return None;
+    }
+
+    let (tone, title, detail) = match status {
+        Some(text) => bg_status_copy(text),
+        None => (Tone::Neutral, "AI engine ready".to_string(), None),
+    };
+    let engine_chip = ml.map(|raw| {
+        let engine_tone = if raw.to_ascii_lowercase().contains("onnx") {
+            Tone::Ok
+        } else {
+            Tone::Neutral
+        };
+        chip(ml_engine_short_label(raw).to_string(), engine_tone)
+    });
+
+    let header = div()
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(Space::SM))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(7.0))
+                .min_w(px(0.0))
+                .child(status_dot(tone))
+                .child(
+                    div()
+                        .font(Fonts::sans())
+                        .text_size(px(Type::XS))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(if tone == Tone::Neutral {
+                            Text::HEADING
+                        } else {
+                            tone.overlay_fg()
+                        })
+                        .child(title),
+                ),
+        )
+        .children(engine_chip);
+
+    let (card_bg, card_border) = if status.is_some() {
+        (tone.fill(), tone.border())
+    } else {
+        (SHELL.recessed, SHELL.border)
+    };
+
+    Some(
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(Space::SM))
+            .rounded(px(Radius::MD))
+            .border_1()
+            .border_color(card_border)
+            .bg(card_bg)
+            .px(px(12.0))
+            .py(px(10.0))
+            .child(header)
+            .children(detail.map(|copy| {
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .font(Fonts::sans())
+                    .text_size(px(Type::XS))
+                    .line_height(px(Type::LINE_XS))
+                    .text_color(Text::BODY)
+                    .child(copy)
+            }))
+            .into_any_element(),
+    )
+}
+
 /// Status badge summarizing the local ML backend when reported by the runtime.
+#[cfg(test)]
 pub(crate) fn ml_status_badge(state: &AppState) -> Option<AnyElement> {
     state
         .ml_status
@@ -158,14 +299,16 @@ pub(crate) fn ml_status_badge(state: &AppState) -> Option<AnyElement> {
             } else {
                 Tone::Neutral
             };
-            chip_truncated(label.to_string(), tone, 200.0)
+            chip(ml_engine_short_label(label).to_string(), tone)
         })
 }
 
 /// Labs badge showing the Portrait Bokeh status when the runtime reported one.
 pub fn portrait_bokeh_badge(state: &AppState) -> Option<AnyElement> {
-    portrait_bokeh_status_text(state)
-        .map(|text| chip_truncated(text.to_string(), portrait_bokeh_badge_tone(text), 180.0))
+    portrait_bokeh_status_text(state).map(|text| {
+        let (tone, title, _) = bg_status_copy(text);
+        chip(title, tone)
+    })
 }
 
 /// Effects queued when a framing preset pill is clicked.
@@ -4747,7 +4890,7 @@ pub fn studio_panel(
         .filter(|s| !s.is_empty());
     let lut_active = current_lut != phonecam_media::LutPreset::None || custom_lut.is_some();
     let lut_hint: SharedString = match custom_lut {
-        Some(name) => format!("{name} · {lut_strength_pct}%").into(),
+        Some(_) => format!("Custom · {lut_strength_pct}%").into(),
         None if current_lut != phonecam_media::LutPreset::None => {
             format!("{} · {lut_strength_pct}%", current_lut.display_name()).into()
         }
@@ -4770,12 +4913,27 @@ pub fn studio_panel(
         );
     if let Some(name) = custom_lut {
         lut_actions = lut_actions
-            .child(chip_truncated(name.to_string(), Tone::Accent, 168.0))
             .child(
                 Button::ghost("Clear")
                     .id("labs-clear-cube-lut")
                     .focus_with(focus.as_deref_mut(), "labs-clear-cube-lut")
                     .on_click(|_window, _cx| push_effect(SideEffect::ClearCustomLut)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .rounded(px(Radius::SM))
+                    .border_1()
+                    .border_color(Tone::Accent.border())
+                    .bg(Tone::Accent.fill())
+                    .px(px(Space::LG))
+                    .py(px(Space::SM))
+                    .font(Fonts::mono())
+                    .text_size(px(Type::TWO_XS))
+                    .line_height(px(16.0))
+                    .text_color(Tone::Accent.fg())
+                    .child(name.to_string()),
             );
     }
 
@@ -4880,65 +5038,52 @@ pub fn studio_panel(
     } else {
         chip(format!("{active_labs_count} active"), Tone::Accent)
     };
-    let labs_ml_badge = ml_status_badge(state);
 
     let toggle_labs_cb = callbacks.on_toggle_labs.clone();
-    // Title and action on one line, badges on their own wrapping line: a long
-    // runtime status can no longer paint over the Expand/Collapse button.
+    // Title, active-count badge, and Expand/Collapse sit cleanly on one line;
+    // background & AI engine status lives once in the Virtual Background card.
     let labs_header = div()
         .w_full()
         .min_w(px(0.0))
         .flex()
-        .flex_col()
+        .flex_row()
+        .items_center()
+        .justify_between()
         .gap(px(Space::SM))
         .child(
             div()
-                .w_full()
-                .min_w(px(0.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .gap(px(Space::SM))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .font(Fonts::sans())
-                        .text_size(px(Type::TWO_SM))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(Text::HEADING)
-                        .child("Experimental (Labs)"),
-                )
-                .child(
-                    div().flex_shrink_0().child(
-                        Button::ghost(if ui.labs_expanded {
-                            "Collapse"
-                        } else {
-                            "Expand"
-                        })
-                        .id("labs-expand-toggle")
-                        .focus_with(focus.as_deref_mut(), "labs-expand-toggle")
-                        .on_click(move |window, cx| {
-                            if let Some(ref cb) = toggle_labs_cb {
-                                cb(window, cx);
-                            }
-                        }),
-                    ),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
+                .flex_1()
                 .min_w(px(0.0))
                 .flex()
                 .flex_row()
                 .flex_wrap()
                 .items_center()
                 .gap(px(Space::SM))
-                .child(labs_badge)
-                .children(labs_ml_badge)
-                .children(portrait_bokeh_badge(state)),
+                .child(
+                    div()
+                        .font(Fonts::sans())
+                        .text_size(px(Type::TWO_SM))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(Text::HEADING)
+                        .child("Experimental (Labs)"),
+                )
+                .child(labs_badge),
+        )
+        .child(
+            div().flex_shrink_0().child(
+                Button::ghost(if ui.labs_expanded {
+                    "Collapse"
+                } else {
+                    "Expand"
+                })
+                .id("labs-expand-toggle")
+                .focus_with(focus.as_deref_mut(), "labs-expand-toggle")
+                .on_click(move |window, cx| {
+                    if let Some(ref cb) = toggle_labs_cb {
+                        cb(window, cx);
+                    }
+                }),
+            ),
         );
 
     let mut labs_children: Vec<AnyElement> = vec![labs_header.into_any_element()];
@@ -5119,25 +5264,9 @@ pub fn studio_panel(
             Some("Blurs or replaces your background locally on both Preview and Virtual Camera.".into()),
         );
 
-        let bg_status_badges: Vec<AnyElement> =
-            [portrait_bokeh_badge(state), ml_status_badge(state)]
-                .into_iter()
-                .flatten()
-                .collect();
         let mut bg_well_items = Vec::with_capacity(2);
-        if !bg_status_badges.is_empty() {
-            bg_well_items.push(
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(Space::SM))
-                    .children(bg_status_badges)
-                    .into_any_element(),
-            );
+        if let Some(status_card) = bg_status_card(state) {
+            bg_well_items.push(status_card);
         }
         bg_well_items.push(blur_element.into_any_element());
         children.push(section("Virtual Background", vec![well(bg_well_items)]));
@@ -8981,12 +9110,32 @@ mod tests {
         state.ml_status = Some("   ".into());
         assert!(ml_status_badge(&state).is_none());
 
+        assert_eq!(
+            ml_engine_short_label("Local AI (ONNX DirectML)"),
+            "ONNX DirectML"
+        );
+        assert_eq!(ml_engine_short_label("Local AI (ONNX CPU)"), "ONNX CPU");
+        assert_eq!(ml_engine_short_label("Fast CPU Fallback"), "Pure-Rust");
+
+        let (tone, title, detail) = bg_status_copy(phonecam_media::FALLBACK_OVAL_BOKEH_LABEL);
+        assert_eq!(tone, Tone::Warn);
+        assert_eq!(title, "Oval blur active");
+        assert!(detail.is_some());
+        assert!(!phonecam_media::FALLBACK_OVAL_BOKEH_LABEL.contains('\u{2014}'));
+        assert!(!title.contains('\u{2014}'));
+
+        let (ok_tone, ok_title, _) =
+            bg_status_copy(phonecam_media::SEGMENTATION_MATTE_ACTIVE_LABEL);
+        assert_eq!(ok_tone, Tone::Ok);
+        assert_eq!(ok_title, "Cutout active");
+
         state.ml_status = Some("Local AI (ONNX DirectML)".into());
         state.portrait_bokeh_status = Some(phonecam_media::FALLBACK_OVAL_BOKEH_LABEL.into());
         state.settings.portrait_blur = true;
         state.settings.background_mode = phonecam_media::BackgroundMode::Solid(STUDIO_DARK_BG);
         assert!(ml_status_badge(&state).is_some());
         assert!(portrait_bokeh_badge(&state).is_some());
+        assert!(bg_status_card(&state).is_some());
 
         let ui = RailUiState {
             labs_expanded: false,

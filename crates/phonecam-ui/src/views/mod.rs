@@ -321,6 +321,29 @@ impl AppView {
         true
     }
 
+    /// Applies a master runtime state snapshot without overwriting live local
+    /// webcam vision, status, or calibration fields while a webcam is active.
+    pub fn apply_master_state(&mut self, mut snapshot: AppState) {
+        if self.inputs.as_ref().is_some_and(|i| i.selected.is_some()) {
+            snapshot.active_gesture = self.state.active_gesture;
+            snapshot.gesture_candidate = self.state.gesture_candidate.clone();
+            snapshot.gesture_hold_progress = self.state.gesture_hold_progress;
+            snapshot.gesture_score = self.state.gesture_score;
+            snapshot.gesture_action = self.state.gesture_action.clone();
+            snapshot.gesture_action_live = self.state.gesture_action_live;
+            snapshot.calibrating_gesture = self.state.calibrating_gesture;
+            snapshot.calibration_samples = self.state.calibration_samples;
+            snapshot.prototype_counts = self.state.prototype_counts;
+            snapshot.keypoint_gestures = self.state.keypoint_gestures;
+            snapshot.background_output = self.state.background_output;
+            snapshot.portrait_bokeh_status = self.state.portrait_bokeh_status.clone();
+            snapshot.zebra_report = self.state.zebra_report;
+            snapshot.tracking_locked = self.state.tracking_locked;
+            snapshot.ml_status = self.state.ml_status.clone();
+        }
+        self.set_state(snapshot);
+    }
+
     /// Replaces the state and re-derives anything that depends on it.
     pub fn set_state(&mut self, state: AppState) {
         // A fresh notice that needs action brings Setup forward, so the way out
@@ -906,6 +929,11 @@ impl Render for AppView {
                                 .map_or(gpui::ObjectFit::Contain, |i| i.transform.fit()),
                         )
                     }))
+                    .children(
+                        self.preview_image
+                            .is_some()
+                            .then(|| preview::stage_gesture_feedback(&self.state)),
+                    )
                     .child(
                         div()
                             .absolute()
@@ -1231,10 +1259,10 @@ impl Render for AppView {
             .message()
             .filter(|_| self.inputs.is_none());
         if let Some(toast) = self.state.toast.as_deref().or(battery) {
-            // Only the normal phone stage already renders the confirmation chip.
-            let shown_on_stage = !self.focus_preview
-                && self.inputs.is_none()
-                && matches!(content, StageContent::Picture)
+            // Avoid duplicating the gesture chip with the floating toast in normal or fullscreen phone view.
+            let shown_on_stage = self.inputs.is_none()
+                && ((self.focus_preview && self.preview_image.is_some())
+                    || (!self.focus_preview && matches!(content, StageContent::Picture)))
                 && self.state.gesture_action.as_deref() == Some(toast);
             if !shown_on_stage {
                 root = root.child(panels::toast(toast));
@@ -1345,6 +1373,50 @@ mod tests {
         assert!(view.focus_preview);
         view.toggle_focus_preview();
         assert!(!view.focus_preview);
+    }
+
+    #[test]
+    fn apply_master_state_preserves_live_webcam_fields_only_while_selected() {
+        let mut view = AppView::new();
+        view.inputs = Some(studio::Inputs {
+            selected: Some("USB Camera".into()),
+            ..Default::default()
+        });
+        view.state.portrait_bokeh_status = Some("Oval blur fallback".into());
+        view.state.ml_status = Some("Local AI (ONNX CPU)".into());
+        view.state.gesture_action = Some("V-Sign: 2.0x Zoom".into());
+        view.state.gesture_action_live = true;
+        view.state.tracking_locked = true;
+
+        let mut master = AppState::default();
+        master.status.connected = true;
+        master.portrait_bokeh_status = None;
+        master.ml_status = None;
+        master.gesture_action = None;
+        master.gesture_action_live = false;
+        master.tracking_locked = false;
+
+        view.apply_master_state(master.clone());
+        assert_eq!(
+            view.state.portrait_bokeh_status.as_deref(),
+            Some("Oval blur fallback")
+        );
+        assert_eq!(view.state.ml_status.as_deref(), Some("Local AI (ONNX CPU)"));
+        assert_eq!(
+            view.state.gesture_action.as_deref(),
+            Some("V-Sign: 2.0x Zoom")
+        );
+        assert!(view.state.gesture_action_live);
+        assert!(view.state.tracking_locked);
+        assert!(view.state.status.connected);
+
+        view.inputs.as_mut().unwrap().selected = None;
+        view.apply_master_state(master);
+        assert!(view.state.portrait_bokeh_status.is_none());
+        assert!(view.state.ml_status.is_none());
+        assert!(view.state.gesture_action.is_none());
+        assert!(!view.state.gesture_action_live);
+        assert!(!view.state.tracking_locked);
     }
 
     #[test]

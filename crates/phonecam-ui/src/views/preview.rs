@@ -19,10 +19,12 @@
 use gpui::prelude::*;
 use gpui::{div, px, AnyElement, IntoElement};
 
-use crate::theme::{Fonts, Radius, Space, Status, Text, Tone, Type, EMPTY_VALUE, SHELL};
+use crate::theme::{
+    Fonts, Radius, Space, Status, Text, Tone, Type, EMPTY_VALUE, OVERLAY_SCRIM_ALPHA, SHELL,
+};
 use crate::views::effects::{push_effect, SideEffect};
 use crate::views::state::AppState;
-use crate::views::widgets::{chip, numeric_font, Button, FocusContext};
+use crate::views::widgets::{chip, numeric_font, overlay_chip, Button, FocusContext};
 
 /// What the stage should draw.
 #[derive(Debug, Clone, PartialEq)]
@@ -814,12 +816,26 @@ pub(crate) fn clean_gesture_text(raw: &str) -> String {
         .to_string()
 }
 
+/// Returns true when a gesture message explains why a command did not execute
+/// (guidance, prerequisite missing, or practice rehearsal) rather than confirming
+/// a live camera/framing action.
+pub(crate) fn is_guidance_gesture_label(label: &str) -> bool {
+    label.contains("needs Auto-Framing")
+        || label.starts_with("Enable Auto-Framing")
+        || label.starts_with("Turn on face tracking")
+        || label.starts_with("Enable person focus")
+        || label.starts_with("Hold four fingers closer")
+        || label.starts_with("Use your webcam controls")
+        || label.starts_with("Focus stays with your webcam")
+        || label.starts_with("Practice:")
+}
+
 /// Resolves the live gesture feedback label shown on the stage, preventing
 /// stale `gesture_action` strings from shadowing newer live gestures once their
 /// transient toast has expired.
 pub(crate) fn resolved_gesture_chip_label(state: &AppState) -> Option<String> {
     if let Some(action) = &state.gesture_action {
-        if state.toast.as_ref() == Some(action) {
+        if state.gesture_action_live || state.toast.as_ref() == Some(action) {
             let cleaned = clean_gesture_text(action);
             if !cleaned.is_empty() {
                 // Open Palm tracking lock only has an effect while Auto-Framing
@@ -877,11 +893,11 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
     let mut items: Vec<AnyElement> = Vec::new();
 
     if state.settings.auto_framing && state.tracking_locked {
-        items.push(chip("Tracking locked", Tone::Warn));
+        items.push(overlay_chip("Tracking locked", Tone::Warn));
     }
 
     if state.gesture_rehearsal && state.settings.hand_gestures {
-        items.push(chip("Practice only", Tone::Warn));
+        items.push(overlay_chip("Practice only", Tone::Warn));
     }
     let progress = state.gesture_hold_progress;
     if progress.is_finite() && progress > 0.0 && progress < 1.0 {
@@ -913,8 +929,8 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
                     .max_w(px(260.0))
                     .rounded(px(Radius::MD))
                     .border_1()
-                    .border_color(crate::theme::Accent::main().alpha(0.65))
-                    .bg(SHELL.stage.alpha(0.90))
+                    .border_color(Tone::Accent.overlay_border())
+                    .bg(Tone::Accent.overlay_fill())
                     .px(px(10.0))
                     .py(px(6.0))
                     .child(
@@ -964,11 +980,13 @@ pub fn stage_gesture_feedback(state: &AppState) -> AnyElement {
     }
 
     if let Some(label) = resolved_gesture_chip_label(state) {
-        let confirmed = state.gesture_action.is_some() && state.gesture_action == state.toast;
+        let confirmed = state.gesture_action.is_some()
+            && (state.gesture_action_live || state.gesture_action == state.toast)
+            && !is_guidance_gesture_label(&label);
         items.push(if confirmed {
-            chip(format!("Gesture · {label}"), Tone::Ok)
+            overlay_chip(format!("Gesture · {label}"), Tone::Ok)
         } else {
-            chip(label, Tone::Warn)
+            overlay_chip(label, Tone::Warn)
         });
     }
 
@@ -1041,15 +1059,19 @@ fn zebra_over_tone(report: &phonecam_media::effects::ZebraReport) -> Tone {
 }
 
 fn grid_line(vertical: bool, at: f32) -> AnyElement {
-    let color = gpui::hsla(0.0, 0.0, 1.0, 0.35);
+    let dark = gpui::hsla(0.0, 0.0, 0.0, 0.38);
+    let light = gpui::hsla(0.0, 0.0, 1.0, 0.50);
     if vertical {
         div()
             .absolute()
             .left(gpui::relative(at))
             .top(px(0.0))
             .bottom(px(0.0))
-            .w(px(1.0))
-            .bg(color)
+            .w(px(2.0))
+            .flex()
+            .flex_row()
+            .child(div().w(px(1.0)).h_full().bg(dark))
+            .child(div().w(px(1.0)).h_full().bg(light))
             .into_any_element()
     } else {
         div()
@@ -1057,8 +1079,11 @@ fn grid_line(vertical: bool, at: f32) -> AnyElement {
             .top(gpui::relative(at))
             .left(px(0.0))
             .right(px(0.0))
-            .h(px(1.0))
-            .bg(color)
+            .h(px(2.0))
+            .flex()
+            .flex_col()
+            .child(div().h(px(1.0)).w_full().bg(dark))
+            .child(div().h(px(1.0)).w_full().bg(light))
             .into_any_element()
     }
 }
@@ -1090,10 +1115,10 @@ pub fn zebra_overlay(state: &AppState) -> AnyElement {
 
     let mut chips: Vec<AnyElement> = Vec::new();
     if let Some(label) = zebra_over_label(&report) {
-        chips.push(chip(label, zebra_over_tone(&report)));
+        chips.push(overlay_chip(label, zebra_over_tone(&report)));
     }
     if let Some(label) = zebra_under_label(&report) {
-        chips.push(chip(label, Tone::Warn));
+        chips.push(overlay_chip(label, Tone::Warn));
     }
     if chips.is_empty() {
         return div().into_any_element();
@@ -1228,7 +1253,7 @@ pub fn live_studio_hud(
         .rounded(px(Radius::LG))
         .border_1()
         .border_color(SHELL.control_border.alpha(0.9))
-        .bg(SHELL.stage.alpha(0.88))
+        .bg(SHELL.stage.alpha(OVERLAY_SCRIM_ALPHA))
         .px(px(10.0))
         .py(px(5.0));
 
@@ -2031,6 +2056,25 @@ mod tests {
             drain_effects().as_slice(),
             [SideEffect::ResetAutoFraming]
         ));
+    }
+
+    #[test]
+    fn guidance_and_practice_labels_are_not_marked_confirmed() {
+        for msg in [
+            "Palm: tracking lock needs Auto-Framing",
+            "Enable Auto-Framing to lock tracking",
+            "Enable Auto-Framing for Tracking Lock",
+            "Turn on face tracking first",
+            "Enable person focus in Auto mode first",
+            "Hold four fingers closer to one visible face",
+            "Use your webcam controls for focus",
+            "Focus stays with your webcam",
+            "Practice: Peace / V-Sign",
+        ] {
+            assert!(is_guidance_gesture_label(msg), "expected guidance: {msg}");
+        }
+        assert!(!is_guidance_gesture_label("V-Sign: 2.0x Zoom"));
+        assert!(!is_guidance_gesture_label("Open Palm: Tracking Locked"));
     }
 
     #[test]

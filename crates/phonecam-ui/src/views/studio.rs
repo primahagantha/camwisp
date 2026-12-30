@@ -60,6 +60,7 @@ pub struct Property {
 pub struct Driver {
     pub modes: Vec<String>,
     pub requested: Option<usize>,
+    pub active: Option<usize>,
     pub actual: String,
     pub properties: Vec<(usize, Property)>,
     pub warning: Option<&'static str>,
@@ -254,18 +255,6 @@ pub fn stage(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
         };
         if !input.stopping && view.preview_image.is_some() {
             canvas = canvas.child(super::preview::stage_gesture_feedback(&view.state));
-            if let Some(text) = &input.feedback {
-                canvas = canvas.child(
-                    div()
-                        .absolute()
-                        .bottom(px(18.))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded_lg()
-                        .bg(SHELL.panel)
-                        .child(text.clone()),
-                );
-            }
         }
         return canvas.into_any_element();
     }
@@ -454,21 +443,31 @@ pub fn toolbar(view: &AppView, focus: &mut FocusContext<'_>) -> AnyElement {
     if let Some(input) = &view.inputs {
         let mut source = div().flex_1().min_w_0();
         if let Some(name) = &input.selected {
+            let vcam_ok = view.state.vcam_registered();
             let status = if input.stopping {
                 "Stopping…"
-            } else if input.published {
+            } else if input.published && vcam_ok {
                 "Output on"
+            } else if !input.preview_only && input.message.is_some() {
+                "Output error"
+            } else if !input.preview_only && !vcam_ok {
+                "Driver missing"
             } else if view.preview_image.is_some() {
                 "Preview only"
             } else {
                 "Starting…"
+            };
+            let status_color = if !input.preview_only && (!vcam_ok || input.message.is_some()) {
+                crate::theme::Status::WARN_TEXT
+            } else {
+                Text::PRIMARY
             };
             source = source
                 .min_w(px(148.))
                 .ml(px(12.))
                 .flex()
                 .flex_col()
-                .child(div().text_color(Text::PRIMARY).child(status))
+                .child(div().text_color(status_color).child(status))
                 .child(div().truncate().text_color(Text::BODY).child(name.clone()));
         }
         bar = bar.child(source);
@@ -664,7 +663,7 @@ fn driver_panel(input: &Inputs, focus: &mut FocusContext<'_>) -> AnyElement {
             let id = format!("driver-format-{index}");
             panel = panel.child(
                 Button::new(label.clone())
-                    .selected(driver.requested == Some(index))
+                    .selected(driver.active == Some(index))
                     .id(id.clone())
                     .focus_with(Some(focus), &id)
                     .on_click(move |_, _| push_effect(SideEffect::Webcam(Request::Format(index)))),
@@ -711,10 +710,15 @@ pub fn output_panel(
     } = t;
     let preview_only = input.preview_only;
     let settings = &view.state.settings;
+    let vcam_registered = view.state.vcam_registered();
     let live = view
         .inputs
         .as_ref()
-        .is_some_and(|s| s.published && !s.stopping);
+        .is_some_and(|s| s.published && !s.stopping && vcam_registered);
+    let writing_unregistered = view
+        .inputs
+        .as_ref()
+        .is_some_and(|s| !s.preview_only && s.published && !s.stopping && !vcam_registered);
     div()
         .id("local-output-panel")
         .overflow_y_scroll()
@@ -732,11 +736,23 @@ pub fn output_panel(
                 .text_size(px(19.))
                 .child("Video output"),
         )
-        .child(div().text_color(Accent::main()).child(if live {
-            "CamWisp Camera"
-        } else {
-            "Preview"
-        }))
+        .child(
+            div()
+                .text_color(if live {
+                    Accent::main()
+                } else if !preview_only && (!vcam_registered || input.message.is_some()) {
+                    crate::theme::Status::WARN_TEXT
+                } else {
+                    Accent::main()
+                })
+                .child(if live {
+                    "CamWisp Camera"
+                } else if writing_unregistered || (!preview_only && !vcam_registered) {
+                    "Virtual camera not registered"
+                } else {
+                    "Preview"
+                }),
+        )
         .child(
             div()
                 .line_height(px(22.))
@@ -745,10 +761,29 @@ pub fn output_panel(
                     "Choose CamWisp Camera in your video app. Manage your microphone in Audio."
                 } else if preview_only {
                     "Only you can see the preview. Turn output on to send video to CamWisp Camera."
+                } else if !vcam_registered {
+                    "Frames are ready, but CamWisp Camera is not registered in Windows yet."
                 } else {
                     "Waiting for video. If output stays unavailable, close other copies of CamWisp."
                 }),
         )
+        .when(!live && !preview_only, |el| {
+            el.children(input.message.as_ref().map(|msg| {
+                div()
+                    .line_height(px(18.))
+                    .text_size(px(crate::theme::Type::XS))
+                    .text_color(crate::theme::Status::WARN_TEXT)
+                    .child(msg.clone())
+            }))
+        })
+        .when(!vcam_registered, |el| {
+            el.child(button(
+                Button::primary("Register Virtual Camera"),
+                "local-repair-vcam",
+                SideEffect::RestartVcam,
+                focus,
+            ))
+        })
         .child(
             div()
                 .mt(px(8.))
@@ -991,8 +1026,17 @@ pub fn output_panel(
             .children(
                 view.inputs
                     .as_ref()
-                    .and_then(|i| i.feedback.clone())
-                    .map(|t| div().text_color(Accent::main()).child(t)),
+                    .and_then(|i| i.feedback.as_deref())
+                    .map(super::preview::clean_gesture_text)
+                    .filter(|t| !t.is_empty())
+                    .map(|t| {
+                        let color = if super::preview::is_guidance_gesture_label(&t) {
+                            crate::theme::Tone::Warn.overlay_fg()
+                        } else {
+                            crate::theme::Tone::Ok.overlay_fg()
+                        };
+                        div().text_color(color).child(t)
+                    }),
             )
         })
         .child(button(
@@ -1055,30 +1099,7 @@ pub fn output_panel(
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .children(
-                    super::panels::portrait_bokeh_status_text(&view.state).map(|text| {
-                        div()
-                            .text_size(px(12.))
-                            .text_color(match super::panels::portrait_bokeh_badge_tone(text) {
-                                crate::theme::Tone::Warn => crate::theme::Status::WARN,
-                                _ => Accent::main(),
-                            })
-                            .child(text.to_string())
-                    }),
-                )
-                .children(
-                    view.state
-                        .ml_status
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(|text| {
-                            div()
-                                .text_size(px(12.))
-                                .text_color(Text::MUTED)
-                                .child(text.to_string())
-                        }),
-                )
+                .children(super::panels::bg_status_card(&view.state))
                 .child(
                     div()
                         .text_size(px(12.))
