@@ -807,7 +807,7 @@ const MARGIN_THRESHOLD_ALL_SIX: f32 = 0.10;
 const MARGIN_THRESHOLD_CORE_THREE: f32 = 0.14;
 
 /// 21-keypoint hand landmark observation produced by MediaPipe HandPose estimation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct HandKeypoints {
     /// 21 keypoints `(x, y, z)` in `224x224` upright hand-crop coordinates.
     pub lm_crop: [[f32; 3]; 21],
@@ -1723,6 +1723,14 @@ impl GestureDetector {
             if !(0.75..=1.).contains(&hand.confidence)
                 || !(0.0..=1.).contains(&cx)
                 || !(0.0..=1.).contains(&cy)
+                || !hand
+                    .lm_img_norm
+                    .iter()
+                    .all(|p| p[0].is_finite() && p[1].is_finite())
+                || !hand
+                    .lm_world
+                    .iter()
+                    .all(|p| p[0].is_finite() && p[1].is_finite() && p[2].is_finite())
             {
                 any_ambiguous = true;
                 continue;
@@ -1731,6 +1739,7 @@ impl GestureDetector {
                 continue;
             }
             let Some(feats) = extract_keypoint_features(hand) else {
+                any_ambiguous = true;
                 continue;
             };
             let probs = compute_keypoint_mlp_probs(&feats);

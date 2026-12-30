@@ -1619,8 +1619,9 @@ fn apply_portrait_blur_impl(
     }
 
     // 2. Dual-Kawase pyramid:
-    //    - Level 1 (1/4-res): 2 Kawase passes -> clean soft bokeh in `blur_ds4_a`
-    //    - Level 2 (1/8-res): downsample + 2 Kawase passes -> creamy deep bokeh blended
+    //    - Level 1 (1/4-res): 4 Kawase passes (1, 2, 2, 1) -> smooth soft bokeh in `blur_ds4_a`
+    //      (even pass count preserves `blur_ds4_a` buffer pointer without swapping).
+    //    - Level 2 (1/8-res): downsample + 4..8 Kawase passes -> creamy deep bokeh blended
     //      continuously into `blur_ds4_a` proportional to `eff_amount`.
     kawase_pass_rgb(
         &scratch.blur_ds4_a,
@@ -1636,8 +1637,22 @@ fn apply_portrait_blur_impl(
         ds4_h,
         2,
     );
+    kawase_pass_rgb(
+        &scratch.blur_ds4_a,
+        &mut scratch.blur_ds4_b,
+        ds4_w,
+        ds4_h,
+        2,
+    );
+    kawase_pass_rgb(
+        &scratch.blur_ds4_b,
+        &mut scratch.blur_ds4_a,
+        ds4_w,
+        ds4_h,
+        1,
+    );
 
-    if ds4_w >= 2 && ds4_h >= 2 && eff_amount > 0.25 {
+    if ds4_w >= 2 && ds4_h >= 2 && eff_amount > 0.10 {
         let ds8_w = (ds4_w / 2).max(1);
         let ds8_h = (ds4_h / 2).max(1);
         let ds8_bytes = ds8_w * ds8_h * 3;
@@ -1679,9 +1694,55 @@ fn apply_portrait_blur_impl(
             ds8_h,
             2,
         );
+        kawase_pass_rgb(
+            &scratch.blur_ds8_a,
+            &mut scratch.blur_ds8_b,
+            ds8_w,
+            ds8_h,
+            3,
+        );
+        kawase_pass_rgb(
+            &scratch.blur_ds8_b,
+            &mut scratch.blur_ds8_a,
+            ds8_w,
+            ds8_h,
+            3,
+        );
+        if eff_amount > 0.60 {
+            kawase_pass_rgb(
+                &scratch.blur_ds8_a,
+                &mut scratch.blur_ds8_b,
+                ds8_w,
+                ds8_h,
+                4,
+            );
+            kawase_pass_rgb(
+                &scratch.blur_ds8_b,
+                &mut scratch.blur_ds8_a,
+                ds8_w,
+                ds8_h,
+                4,
+            );
+        }
+        if eff_amount > 0.85 {
+            kawase_pass_rgb(
+                &scratch.blur_ds8_a,
+                &mut scratch.blur_ds8_b,
+                ds8_w,
+                ds8_h,
+                5,
+            );
+            kawase_pass_rgb(
+                &scratch.blur_ds8_b,
+                &mut scratch.blur_ds8_a,
+                ds8_w,
+                ds8_h,
+                4,
+            );
+        }
 
-        // Continuous pyramid blend weight: ramps smoothly from 0 at amount=0.25 to 1.0 at amount=1.0.
-        let deep_w = (((eff_amount - 0.25) / 0.75).clamp(0.0, 1.0) * 256.0).round() as u32;
+        // Ramp into the deep pyramid rapidly so Studio (0.70) uses full creamy bokeh.
+        let deep_w = (((eff_amount - 0.10) / 0.55).clamp(0.0, 1.0) * 256.0).round() as u32;
         let inv_deep_w = 256 - deep_w;
 
         for dy in 0..ds4_h {
@@ -1759,7 +1820,10 @@ fn apply_portrait_blur_impl(
 
     let inv_semi_x = 1.0 / semi_x.max(1.0);
     let inv_semi_y = 1.0 / semi_y.max(1.0);
-    let eff_u32 = (eff_amount * 256.0).round() as u32;
+    // Avoid overlaying 30% razor-sharp background at Studio (0.70) while staying
+    // strictly monotonic up to 1.0 across the continuous slider range.
+    let mix_f = (0.85 * (eff_amount / 0.35).clamp(0.0, 1.0) + 0.15 * eff_amount).clamp(0.0, 1.0);
+    let eff_u32 = (mix_f * 256.0).round() as u32;
     let blurred = &scratch.blur_ds4_a;
     let blur_x0 = &scratch.blur_x0;
     let blur_x1 = &scratch.blur_x1;
@@ -1806,7 +1870,7 @@ fn apply_portrait_blur_impl(
                 // Smoothstep directly on d2: eliminates per-pixel sqrt() on the hot path.
                 let t = (d2 - INNER_D2) * INV_SPAN_D2;
                 let s = t * t * (3.0 - 2.0 * t);
-                (s * eff_amount * 256.0) as u32
+                (s * mix_f * 256.0) as u32
             };
 
             if blend_u32 == 0 {
@@ -1860,6 +1924,24 @@ fn matte_axis(pixel: usize, output: usize, source: usize) -> (isize, [u32; 3]) {
     let left = ((16 - frac) * (16 - frac) + 4) / 8;
     let right = (frac * frac + 4) / 8;
     ((t / 16) as isize, [left, 64 - left - right, right])
+}
+
+/// Remaps a resampled foreground matte alpha for replacement modes (`Solid`,
+/// `ChromaKey`, `Image`) to suppress wide low-confidence background bleed
+/// (e.g. light clothing against a light wall) while keeping soft hair edges intact.
+#[inline]
+fn replacement_matte_curve(alpha: u8) -> u8 {
+    const LOW: u32 = 88;
+    const HIGH: u32 = 220;
+    let a = u32::from(alpha);
+    if a <= LOW {
+        return 0;
+    }
+    if a >= HIGH {
+        return 255;
+    }
+    let t = ((a - LOW) * 255 + ((HIGH - LOW) >> 1)) / (HIGH - LOW);
+    ((t * t * (3 * 255 - 2 * t) + 32_512) / 65_025) as u8
 }
 
 /// Gaussian luma range weights in [1, 256] with sigma 14.
@@ -2032,6 +2114,53 @@ pub fn apply_portrait_bokeh_with_matte(
     );
 }
 
+/// Zero-allocation structural check for `SegFailurePolicy::PrivacySafe`: rejects
+/// degenerate (`< 2x2`), uniform/saturated, near-saturated without face support,
+/// uncertain-only, or checkerboard-corrupt mattes so invalid segmentation never
+/// exposes raw background pixels.
+pub fn is_plausible_privacy_matte(matte: &[u8], w: usize, h: usize, has_face: bool) -> bool {
+    if w < 2 || h < 2 {
+        return false;
+    }
+    let Some(len) = w.checked_mul(h) else {
+        return false;
+    };
+    if matte.len() < len {
+        return false;
+    }
+    let m = &matte[..len];
+    let min_region = (len / 200).max(1);
+    let mut fg = 0usize;
+    let mut bg = 0usize;
+    for &a in m {
+        fg += usize::from(a >= 192);
+        bg += usize::from(a <= 63);
+    }
+    if fg < min_region || bg < min_region {
+        return false;
+    }
+    // Nearly-solid foreground (< 5% background) or tiny distant blob (< 5% foreground)
+    // requires corroborating face evidence so a corrupt matte with a small patch cannot leak.
+    if !has_face && (bg.saturating_mul(20) < len || fg.saturating_mul(20) < len) {
+        return false;
+    }
+    let mut jumps = 0usize;
+    let total_adj = (w - 1) * h + w * (h - 1);
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..(w - 1) {
+            jumps += usize::from(m[row + x].abs_diff(m[row + x + 1]) >= 192);
+        }
+        if y + 1 < h {
+            let next = row + w;
+            for x in 0..w {
+                jumps += usize::from(m[row + x].abs_diff(m[next + x]) >= 192);
+            }
+        }
+    }
+    jumps.saturating_mul(4) < total_adj
+}
+
 /// Unified background pipeline supporting `Blur`, `Solid`, `ChromaKey`, and cached `Image`,
 /// with rotation/freshness-gated `MatteSmoother`, Chroma+Luma joint bilateral edges, and
 /// explicit `SegFailurePolicy` (`PrivacySafe` slate vs `Convenience`).
@@ -2052,19 +2181,56 @@ pub fn apply_background_effect_with_matte(
     is_new_matte: bool,
     scratch: &mut EffectsScratch,
 ) {
+    let _ = apply_background_effect_with_matte_status(
+        bgra,
+        width,
+        height,
+        matte,
+        matte_w,
+        matte_h,
+        mode,
+        blur_amount,
+        bg_image_bgra,
+        failure_policy,
+        fallback_face,
+        rotation_deg,
+        is_new_matte,
+        scratch,
+    );
+}
+
+/// Same as [`apply_background_effect_with_matte`], returning `true` only when a real
+/// segmentation cutout was applied (and `false` when slated or degraded to fallback).
+#[allow(clippy::too_many_arguments)]
+pub fn apply_background_effect_with_matte_status(
+    bgra: &mut [u8],
+    width: u32,
+    height: u32,
+    matte: &[u8],
+    matte_w: u32,
+    matte_h: u32,
+    mode: BackgroundMode,
+    blur_amount: f32,
+    bg_image_bgra: Option<&[u8]>,
+    failure_policy: SegFailurePolicy,
+    fallback_face: Option<crate::face_detect::FaceRect>,
+    rotation_deg: u32,
+    is_new_matte: bool,
+    scratch: &mut EffectsScratch,
+) -> bool {
     let w = width as usize;
     let h = height as usize;
     if w < 2 || h < 2 {
-        return;
+        return false;
     }
     let Some(total_pixels) = w.checked_mul(h) else {
-        return;
+        return false;
     };
     let Some(byte_len) = total_pixels.checked_mul(4) else {
-        return;
+        return false;
     };
     if bgra.len() < byte_len {
-        return;
+        return false;
     }
 
     let eff_amount = if mode == BackgroundMode::Blur {
@@ -2073,12 +2239,18 @@ pub fn apply_background_effect_with_matte(
         1.0
     };
     if mode == BackgroundMode::Blur && eff_amount <= 0.001 {
-        return;
+        return false;
     }
 
     let mw = matte_w as usize;
     let mh = matte_h as usize;
-    let valid_matte = mw > 0 && mh > 0 && mw.checked_mul(mh).is_some_and(|l| matte.len() >= l);
+    let valid_matte = mw > 0
+        && mh > 0
+        && mw.checked_mul(mh).is_some_and(|l| {
+            matte.len() >= l
+                && (failure_policy != SegFailurePolicy::PrivacySafe
+                    || is_plausible_privacy_matte(&matte[..l], mw, mh, fallback_face.is_some()))
+        });
 
     if !valid_matte {
         match (mode, failure_policy) {
@@ -2098,7 +2270,7 @@ pub fn apply_background_effect_with_matte(
                 // Never paste an oval cutout onto Solid/Image/ChromaKey; pass original cleanly.
             }
         }
-        return;
+        return false;
     }
     let matte_len = mw * mh;
 
@@ -2154,7 +2326,7 @@ pub fn apply_background_effect_with_matte(
         )
         .len();
     if smoothed_len < matte_len {
-        return;
+        return false;
     }
 
     // 2. 1/4-res BGRA downsample + Chroma-Luma 3x3 joint-bilateral matte upsampling (`matte_ds4`).
@@ -2302,9 +2474,14 @@ pub fn apply_background_effect_with_matte(
                     smoothed[cy as usize * mw + cx as usize]
                 };
                 // Smoothstep after resampling suppresses faint background bleed
-                // without turning hair edges into a binary silhouette.
-                let a = u32::from(alpha);
-                row[dx] = ((a * a * (3 * 255 - 2 * a) + 32512) / 65025) as u8;
+                // without turning hair edges into a binary silhouette. Replacement
+                // modes tighten the low-confidence floor to eliminate bright wall clouds.
+                row[dx] = if matches!(mode, BackgroundMode::Blur) {
+                    let a = u32::from(alpha);
+                    ((a * a * (3 * 255 - 2 * a) + 32512) / 65025) as u8
+                } else {
+                    replacement_matte_curve(alpha)
+                };
             }
         };
         process_rows(out_matte, ds4_w, byte_len, render);
@@ -2347,7 +2524,7 @@ pub fn apply_background_effect_with_matte(
                     px[3] = 0xFF;
                 }
             }
-            return;
+            return false;
         }
 
         let matte_ds4 = &scratch.matte_ds4[..ds4_pixels];
@@ -2427,15 +2604,21 @@ pub fn apply_background_effect_with_matte(
                     w11,
                     range_lut,
                 );
+                if fg_a <= 8 {
+                    bgra[idx] = bg_b as u8;
+                    bgra[idx + 1] = bg_g as u8;
+                    bgra[idx + 2] = bg_r as u8;
+                    continue;
+                }
                 let bg_a = 255 - fg_a;
                 let mut fb = bgra[idx] as u32;
                 let mut fg = bgra[idx + 1] as u32;
                 let mut fr = bgra[idx + 2] as u32;
-                // Subtle edge color decontamination / despill on transition pixels (0.10 < alpha < 0.90)
-                // to reduce background haloing on hair and shoulders.
-                if fg_a > 26 && fg_a < 230 {
+                // Edge color decontamination / despill on transition pixels (0.06 < alpha < 0.92)
+                // to reduce background color spill on hair and shoulders.
+                if fg_a > 16 && fg_a < 235 {
                     let y_fg = (fb * 29 + fg * 150 + fr * 77 + 128) >> 8;
-                    let despill = ((230 - fg_a) * 64) / 204; // 0..=64 (<= 25% chroma pull toward luma)
+                    let despill = ((235 - fg_a) * 96) / 219; // 0..=96 (<= 37.5% chroma pull toward luma)
                     let inv_d = 256 - despill;
                     fb = (fb * inv_d + y_fg * despill + 128) >> 8;
                     fg = (fg * inv_d + y_fg * despill + 128) >> 8;
@@ -2446,7 +2629,7 @@ pub fn apply_background_effect_with_matte(
                 bgra[idx + 2] = (((fr * fg_a + bg_r * bg_a + 127) * 257) >> 16) as u8;
             }
         });
-        return;
+        return true;
     }
 
     // 3. Build foreground-excluded premultiplied background `[B*bg_w, G*bg_w, R*bg_w, bg_w]`.
@@ -2469,13 +2652,15 @@ pub fn apply_background_effect_with_matte(
         scratch.bg_ds4_a[di + 3] = bg_w;
     }
 
-    // Level 1 (1/4-res): 2 premultiplied Kawase passes.
+    // Level 1 (1/4-res): 4 premultiplied Kawase passes (1, 2, 2, 1), preserving `bg_ds4_a` ptr.
     kawase_pass_bg_u16(&scratch.bg_ds4_a, &mut scratch.bg_ds4_b, ds4_w, ds4_h, 1);
     kawase_pass_bg_u16(&scratch.bg_ds4_b, &mut scratch.bg_ds4_a, ds4_w, ds4_h, 2);
+    kawase_pass_bg_u16(&scratch.bg_ds4_a, &mut scratch.bg_ds4_b, ds4_w, ds4_h, 2);
+    kawase_pass_bg_u16(&scratch.bg_ds4_b, &mut scratch.bg_ds4_a, ds4_w, ds4_h, 1);
 
-    // Level 2 (1/8-res): downsample + 2..3 premultiplied Kawase passes blended continuously
-    // with `eff_amount` for creamy optical bokeh.
-    if ds4_w >= 2 && ds4_h >= 2 && eff_amount > 0.20 {
+    // Level 2 (1/8-res): downsample + 4..8 premultiplied Kawase passes blended smoothly
+    // with `eff_amount` for creamy optical bokeh (zero extra allocations).
+    if ds4_w >= 2 && ds4_h >= 2 && eff_amount > 0.10 {
         let ds8_w = (ds4_w / 2).max(1);
         let ds8_h = (ds4_h / 2).max(1);
         let ds8_elems = ds8_w * ds8_h * 4;
@@ -2506,14 +2691,19 @@ pub fn apply_background_effect_with_matte(
 
         kawase_pass_bg_u16(&scratch.bg_ds8_a, &mut scratch.bg_ds8_b, ds8_w, ds8_h, 1);
         kawase_pass_bg_u16(&scratch.bg_ds8_b, &mut scratch.bg_ds8_a, ds8_w, ds8_h, 2);
-        let ds8_src: &[u16] = if eff_amount > 0.65 {
-            kawase_pass_bg_u16(&scratch.bg_ds8_a, &mut scratch.bg_ds8_b, ds8_w, ds8_h, 3);
-            &scratch.bg_ds8_b
-        } else {
-            &scratch.bg_ds8_a
-        };
+        kawase_pass_bg_u16(&scratch.bg_ds8_a, &mut scratch.bg_ds8_b, ds8_w, ds8_h, 3);
+        kawase_pass_bg_u16(&scratch.bg_ds8_b, &mut scratch.bg_ds8_a, ds8_w, ds8_h, 3);
+        if eff_amount > 0.60 {
+            kawase_pass_bg_u16(&scratch.bg_ds8_a, &mut scratch.bg_ds8_b, ds8_w, ds8_h, 4);
+            kawase_pass_bg_u16(&scratch.bg_ds8_b, &mut scratch.bg_ds8_a, ds8_w, ds8_h, 4);
+        }
+        if eff_amount > 0.85 {
+            kawase_pass_bg_u16(&scratch.bg_ds8_a, &mut scratch.bg_ds8_b, ds8_w, ds8_h, 5);
+            kawase_pass_bg_u16(&scratch.bg_ds8_b, &mut scratch.bg_ds8_a, ds8_w, ds8_h, 4);
+        }
+        let ds8_src: &[u16] = &scratch.bg_ds8_a;
 
-        let deep_w = (((eff_amount - 0.20) / 0.80).clamp(0.0, 1.0) * 256.0).round() as u32;
+        let deep_w = (((eff_amount - 0.10) / 0.55).clamp(0.0, 1.0) * 256.0).round() as u32;
         let inv_deep_w = 256 - deep_w;
 
         let ds8_w_step_q24 = ((ds8_w as u64) << 24) / (ds4_w as u64).max(1);
@@ -2619,7 +2809,9 @@ pub fn apply_background_effect_with_matte(
 
     // 5. Composite full-res BGRA with edge-aware joint-bilateral matte refinement on boundaries.
     //    Pure-foreground interiors (`a00..a11 == 255`) skip immediately for bit-exact sharpness.
-    let eff_u32 = (eff_amount * 256.0).round() as u32;
+    //    Full-mix ramps to 100% blurred background by 0.35 so Studio (0.70) and Dreamy (1.00)
+    //    never ghost razor-sharp background frames on top of the bokeh.
+    let eff_u32 = ((eff_amount / 0.35).clamp(0.0, 1.0) * 256.0).round() as u32;
     let blurred = &scratch.blur_ds4_a;
     let matte_ds4 = &scratch.matte_ds4;
     let luma_ds4 = &scratch.luma_ds4;
@@ -2730,6 +2922,7 @@ pub fn apply_background_effect_with_matte(
             bgra[idx + 2] = ((bgra[idx + 2] as u32 * inv + br * blend_u32 + 128) >> 8) as u8;
         }
     });
+    true
 }
 
 /* ------------------------------------------------------------------ */
@@ -4292,10 +4485,9 @@ pub fn apply_ar_styled(
         return;
     };
 
-    // Anchor center slightly above forehead for FramingBadge, at eye center otherwise.
     let (ax, ay, half_extent_x, half_extent_y) = match mode {
         ArOverlayMode::Off | ArOverlayMode::Pointer => return,
-        ArOverlayMode::Headphones => (mx, my, eye_dist * 1.48, eye_dist * 1.45),
+        ArOverlayMode::Headphones => (mx, my, eye_dist * 1.48, eye_dist * 1.60),
         ArOverlayMode::Monocle
         | ArOverlayMode::PixelShades
         | ArOverlayMode::RoundGlasses
@@ -4308,20 +4500,26 @@ pub fn apply_ar_styled(
             eye_dist * 0.4,
         ),
         ArOverlayMode::Headband => (
-            mx + ey.0 * eye_dist * 0.61,
-            my + ey.1 * eye_dist * 0.61,
+            mx + ey.0 * eye_dist * 0.76,
+            my + ey.1 * eye_dist * 0.76,
             eye_dist * 1.1,
             eye_dist * 0.32,
         ),
-        ArOverlayMode::Horns
-        | ArOverlayMode::Tiara
-        | ArOverlayMode::Ribbon
-        | ArOverlayMode::Crown
-        | ArOverlayMode::BearEars
-        | ArOverlayMode::Halo
-        | ArOverlayMode::CatEars => (
-            mx + ey.0 * eye_dist * 1.20,
-            my + ey.1 * eye_dist * 1.20,
+        ArOverlayMode::Horns | ArOverlayMode::Tiara | ArOverlayMode::Ribbon => (
+            mx + ey.0 * eye_dist * 1.36,
+            my + ey.1 * eye_dist * 1.36,
+            eye_dist * 1.20,
+            eye_dist * 0.56,
+        ),
+        ArOverlayMode::Crown | ArOverlayMode::BearEars | ArOverlayMode::CatEars => (
+            mx + ey.0 * eye_dist * 1.42,
+            my + ey.1 * eye_dist * 1.42,
+            eye_dist * 1.20,
+            eye_dist * 0.56,
+        ),
+        ArOverlayMode::Halo => (
+            mx + ey.0 * eye_dist * 1.58,
+            my + ey.1 * eye_dist * 1.58,
             eye_dist * 1.20,
             eye_dist * 0.56,
         ),
@@ -4332,8 +4530,8 @@ pub fn apply_ar_styled(
             eye_dist * 1.28,
         ),
         ArOverlayMode::FramingBadge => (
-            mx + ey.0 * eye_dist * 1.18,
-            my + ey.1 * eye_dist * 1.18,
+            mx + ey.0 * eye_dist * 1.32,
+            my + ey.1 * eye_dist * 1.32,
             eye_dist * 0.65,
             eye_dist * 0.24,
         ),
@@ -4392,9 +4590,15 @@ pub fn apply_ar_styled(
                     }
                 }
                 ArOverlayMode::Headphones => {
-                    let band = (u.hypot(v) - eye_dist * 1.13).abs() - frame_w;
+                    let rx = eye_dist * 1.13;
+                    let ry = eye_dist * 1.52;
+                    let nx = u / rx;
+                    let ny = v / ry;
+                    let len = nx.hypot(ny);
+                    let grad = (nx / rx).hypot(ny / ry).max(1e-6);
+                    let band = ((len - 1.0).abs() / grad) - frame_w;
                     let pad = sd_rounded_box(
-                        u.abs() - eye_dist * 1.13,
+                        u.abs() - rx,
                         v,
                         eye_dist * 0.2,
                         eye_dist * 0.4,
@@ -6156,5 +6360,275 @@ mod tests {
             "center_x drifted while tracking_locked: {locked_x} -> {}",
             tracker.current_center_x
         );
+    }
+
+    #[test]
+    fn replacement_edge_bleed_suppressed_on_bright_bg_to_dark_subject() {
+        let (w, h) = (128u32, 64u32);
+        let (mw, mh) = (32u32, 16u32);
+        let subject = [40u8, 42, 48, 255];
+        let bright_wall = [235u8, 232, 228, 255];
+        let custom_bg = [12u8, 28, 52, 255].repeat((w * h) as usize);
+
+        for (mode, expected_bg) in [
+            (BackgroundMode::Solid(0x001E293B), [0x3B, 0x29, 0x1E]),
+            (BackgroundMode::ChromaKey(0x0000B140), [0x40, 0xB1, 0x00]),
+            (BackgroundMode::Image, [12, 28, 52]),
+        ] {
+            let mut frame = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    let px = if x >= 68 { subject } else { bright_wall };
+                    let i = (y * w as usize + x) * 4;
+                    frame[i..i + 4].copy_from_slice(&px);
+                }
+            }
+            // Wide uncertain halo over the bright wall (`mx = 6..15` => `m = 45..86`),
+            // transition edge at `mx = 16` (`m = 120`), solid subject at `mx >= 18` (`m = 255`).
+            let mut matte = vec![0u8; (mw * mh) as usize];
+            for row in matte.chunks_exact_mut(mw as usize) {
+                for (mx, m) in row.iter_mut().enumerate() {
+                    *m = if mx >= 18 {
+                        255
+                    } else if mx == 17 {
+                        228
+                    } else if mx == 16 {
+                        120
+                    } else if mx >= 6 {
+                        (45 + (mx - 6) * 4) as u8
+                    } else {
+                        0
+                    };
+                }
+            }
+
+            apply_background_effect_with_matte(
+                &mut frame,
+                w,
+                h,
+                &matte,
+                mw,
+                mh,
+                mode,
+                1.0,
+                Some(&custom_bg),
+                SegFailurePolicy::Convenience,
+                None,
+                0,
+                true,
+                &mut EffectsScratch::new(),
+            );
+
+            // Bright wall halo pixels under low-confidence cloud (x = 24..52) must be cleanly replaced.
+            for x in (24..52).step_by(4) {
+                let i = (32 * w as usize + x) * 4;
+                assert_eq!(
+                    &frame[i..i + 3],
+                    &expected_bg,
+                    "mode={mode:?} bright wall bleed survived at x={x}: {:?}",
+                    &frame[i..i + 3]
+                );
+            }
+            // Subject interior (x >= 80) stays exact.
+            let subj_i = (32 * w as usize + 96) * 4;
+            assert_eq!(&frame[subj_i..subj_i + 4], &subject);
+        }
+    }
+
+    #[test]
+    fn portrait_bokeh_strong_blur_at_studio_and_dreamy_keeps_subject_sharp() {
+        let (w, h) = (160u32, 120u32);
+        let (mw, mh) = (40u32, 30u32);
+        let mut base = vec![0u8; (w * h * 4) as usize];
+        // Left half: sharp foreground. Right half: wide 16px high-contrast stripes so 1/4-res
+        // downsampling preserves strong edges that only a real bokeh pyramid softens.
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                if x < 56 {
+                    base[i..i + 4].copy_from_slice(&[90, 120, 180, 255]);
+                } else {
+                    let v = if ((x / 16) + (y / 16)) % 2 == 0 {
+                        230
+                    } else {
+                        25
+                    };
+                    base[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+                }
+            }
+        }
+        let mut matte = vec![0u8; (mw * mh) as usize];
+        for my in 0..mh as usize {
+            for mx in 0..mw as usize {
+                matte[my * mw as usize + mx] = if mx < 14 { 255 } else { 0 };
+            }
+        }
+
+        let grad_energy = |buf: &[u8]| -> f64 {
+            let mut sum = 0u64;
+            let mut count = 0u64;
+            for y in 12..(h as usize - 12) {
+                for x in 72..(w as usize - 12) {
+                    let i = (y * w as usize + x) * 4;
+                    let r = i + 4;
+                    let d = i + w as usize * 4;
+                    sum += buf[i + 1].abs_diff(buf[r + 1]) as u64
+                        + buf[i + 1].abs_diff(buf[d + 1]) as u64;
+                    count += 1;
+                }
+            }
+            sum as f64 / count.max(1) as f64
+        };
+
+        let raw_energy = grad_energy(&base);
+        let mut scratch = EffectsScratch::new();
+        let mut studio = base.clone();
+        apply_portrait_bokeh_with_matte(&mut studio, w, h, &matte, mw, mh, 0.70, &mut scratch);
+        let cap_after_studio = (
+            scratch.bg_ds4_a.capacity(),
+            scratch.bg_ds8_a.capacity(),
+            scratch.matte_ds4.capacity(),
+        );
+        let mut dreamy = base.clone();
+        apply_portrait_bokeh_with_matte(&mut dreamy, w, h, &matte, mw, mh, 1.00, &mut scratch);
+        assert_eq!(
+            (
+                scratch.bg_ds4_a.capacity(),
+                scratch.bg_ds8_a.capacity(),
+                scratch.matte_ds4.capacity(),
+            ),
+            cap_after_studio,
+            "switching Studio -> Dreamy must not reallocate scratch buffers"
+        );
+
+        let studio_energy = grad_energy(&studio);
+        let dreamy_energy = grad_energy(&dreamy);
+        assert!(
+            studio_energy < raw_energy * 0.40,
+            "Studio (0.70) blur should strongly reduce bg edge energy: raw={raw_energy:.2}, studio={studio_energy:.2}"
+        );
+        assert!(
+            dreamy_energy <= studio_energy,
+            "Dreamy (1.00) should blur at least as strongly as Studio (0.70): studio={studio_energy:.2}, dreamy={dreamy_energy:.2}"
+        );
+        // Foreground interior stays bit-for-bit untouched.
+        let fg_i = (60 * w as usize + 24) * 4;
+        assert_eq!(&studio[fg_i..fg_i + 4], &base[fg_i..fg_i + 4]);
+        assert_eq!(&dreamy[fg_i..fg_i + 4], &base[fg_i..fg_i + 4]);
+    }
+
+    #[test]
+    fn ar_headphones_arc_clears_head_and_crown_scales_above_forehead() {
+        let (w, h) = (320u32, 320u32);
+        let mut base = vec![200u8; w as usize * h as usize * 4];
+        for px in base.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let lm = Some([
+            (0.40, 0.55),
+            (0.60, 0.55),
+            (0.50, 0.65),
+            (0.43, 0.72),
+            (0.57, 0.72),
+        ]);
+        let eye_dist = 64.0f32;
+        let eye_mid_y = 176.0f32;
+
+        // Elliptical headphone band must reach well above 1.35 * eye_dist at center x.
+        let mut hp = base.clone();
+        apply_ar_overlay_with_landmarks(&mut hp, w, h, lm, 0, ArOverlayMode::Headphones);
+        let top_band_y = (0..eye_mid_y as usize)
+            .find(|&y| {
+                let i = (y * w as usize + 160) * 4;
+                hp[i..i + 3] != base[i..i + 3]
+            })
+            .expect("headphone band must draw above eye midline");
+        assert!(
+            eye_mid_y - top_band_y as f32 > eye_dist * 1.35,
+            "headphone arc should clear upper head (top_y={top_band_y}, mid_y={eye_mid_y})"
+        );
+
+        // Halo must sit clearly above forehead hairline (> 1.40 * eye_dist above eyes).
+        let mut halo = base.clone();
+        apply_ar_overlay_with_landmarks(&mut halo, w, h, lm, 0, ArOverlayMode::Halo);
+        let halo_top_y = (0..eye_mid_y as usize)
+            .find(|&y| {
+                let i = (y * w as usize + 160) * 4;
+                halo[i..i + 3] != base[i..i + 3]
+            })
+            .expect("halo must draw above eye midline");
+        assert!(
+            eye_mid_y - halo_top_y as f32 > eye_dist * 1.40,
+            "halo should float above crown hairline (halo_top_y={halo_top_y}, mid_y={eye_mid_y})"
+        );
+    }
+
+    #[test]
+    fn privacy_matte_requires_face_for_near_saturated_masks_and_reports_status() {
+        let (mw, mh) = (20usize, 20usize);
+        let len = mw * mh;
+        // 97% foreground, 3% contiguous background patch (< 5% bg).
+        let mut mostly_fg = vec![255u8; len];
+        for i in 0..12 {
+            mostly_fg[i] = 0;
+        }
+        assert!(!is_plausible_privacy_matte(&mostly_fg, mw, mh, false));
+        assert!(is_plausible_privacy_matte(&mostly_fg, mw, mh, true));
+
+        // 3% foreground patch, 97% background (< 5% fg).
+        let mut mostly_bg = vec![0u8; len];
+        for i in 0..12 {
+            mostly_bg[i] = 255;
+        }
+        assert!(!is_plausible_privacy_matte(&mostly_bg, mw, mh, false));
+        assert!(is_plausible_privacy_matte(&mostly_bg, mw, mh, true));
+
+        let (w, h) = (32u32, 32u32);
+        let mut frame = vec![250u8; w as usize * h as usize * 4];
+        for px in frame.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let mut scratch = EffectsScratch::default();
+        let applied_bad = apply_background_effect_with_matte_status(
+            &mut frame,
+            w,
+            h,
+            &mostly_fg,
+            mw as u32,
+            mh as u32,
+            BackgroundMode::Solid(0x001E293B),
+            1.0,
+            None,
+            SegFailurePolicy::PrivacySafe,
+            None,
+            0,
+            true,
+            &mut scratch,
+        );
+        assert!(!applied_bad);
+        assert_eq!(&frame[..4], &[0x1B, 0x18, 0x18, 0xFF]);
+
+        let face = crate::face_detect::FaceRect::new(0.35, 0.32, 0.3, 0.35, 0.9);
+        let mut frame_with_face = vec![200u8; w as usize * h as usize * 4];
+        for px in frame_with_face.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        let applied_ok = apply_background_effect_with_matte_status(
+            &mut frame_with_face,
+            w,
+            h,
+            &mostly_fg,
+            mw as u32,
+            mh as u32,
+            BackgroundMode::Solid(0x001E293B),
+            1.0,
+            None,
+            SegFailurePolicy::PrivacySafe,
+            Some(face),
+            0,
+            true,
+            &mut scratch,
+        );
+        assert!(applied_ok);
     }
 }
