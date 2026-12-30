@@ -9,7 +9,6 @@ pointer-test = []
 
 [dependencies]
 phonecam-protocol = { workspace = true }
-phonecam-core = { workspace = true }
 phonecam-media = { workspace = true }
 
 gpui = { workspace = true }
