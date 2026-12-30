@@ -20,11 +20,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ort::environment::Environment;
+use ort::environment::{Environment, GlobalThreadPoolOptions};
 use ort::ep;
+use ort::memory::Allocator;
 use ort::session::builder::GraphOptimizationLevel;
-use ort::session::Session;
-use ort::value::{TensorRef, ValueType};
+use ort::session::{HasSelectedOutputs, OutputSelector, RunOptions, Session};
+use ort::value::{Tensor, TensorElementType, TensorRef, ValueType};
 use serde::{Deserialize, Serialize};
 
 use crate::face_detect::{is_skin_ycbcr, FaceDetector, FaceRect};
@@ -647,6 +648,37 @@ pub fn discover_model_file(explicit_dir: Option<&Path>, filenames: &[&str]) -> O
 /// Process-global cached ONNX Runtime environment (`ort` allows at most one `Environment` per process).
 static SHARED_ORT_ENV: Mutex<Option<Environment>> = Mutex::new(None);
 
+/// Precomputed `[0..=255]` -> `[0.0..=1.0]` table to avoid per-pixel float multiplies on RGB prep.
+const INV_255_LUT: [f32; 256] = {
+    let mut lut = [0.0f32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        lut[i] = i as f32 / 255.0;
+        i += 1;
+    }
+    lut
+};
+
+/// Optimization level fallback order for DirectML sessions.
+/// Skips `All`/`Level3` CPU layout transforms (NCHWc) which slow down initialization
+/// and increase intermediate memory without helping DirectML kernels.
+#[cfg(any(target_os = "windows", test))]
+const DML_OPT_LEVELS: [GraphOptimizationLevel; 3] = [
+    GraphOptimizationLevel::Level2,
+    GraphOptimizationLevel::Level1,
+    GraphOptimizationLevel::Disable,
+];
+
+/// Optimization level fallback order for CPU EP sessions (MLAS benefits from `All`).
+/// Avoids `Level3` (`ORT_ENABLE_LAYOUT = 3`) unconditionally because ONNX Runtime 1.20.x
+/// rejects enum value 3 with "graph_optimization_level is not valid".
+const CPU_OPT_LEVELS: [GraphOptimizationLevel; 4] = [
+    GraphOptimizationLevel::All,
+    GraphOptimizationLevel::Level2,
+    GraphOptimizationLevel::Level1,
+    GraphOptimizationLevel::Disable,
+];
+
 fn get_or_init_ort_env(dylib_path: &Path) -> Result<Environment, String> {
     let mut guard = SHARED_ORT_ENV
         .lock()
@@ -662,31 +694,50 @@ fn get_or_init_ort_env(dylib_path: &Path) -> Result<Environment, String> {
         )
     })?;
     // Strictly disable ONNX Runtime telemetry in accordance with AGENTS.md §1.9.
-    let env = builder
-        .with_name("phonecam-vision")
-        .with_telemetry(false)
-        .build()
-        .map_err(|e| format!("failed to create ONNX Runtime environment: {e}"))?;
+    // Use one compact shared non-spinning global thread pool across all resident models
+    // instead of spawning per-session thread pools competing with 60 FPS video decode and GPUI.
+    let pool_opts = GlobalThreadPoolOptions::default()
+        .with_intra_threads(2)
+        .and_then(|o| o.with_inter_threads(1))
+        .and_then(|o| o.with_spin_control(false));
+    let env = match pool_opts {
+        Ok(opts) => builder
+            .with_name("phonecam-vision")
+            .with_telemetry(false)
+            .with_global_thread_pool(opts)
+            .build(),
+        Err(err) => {
+            tracing::debug!(
+                "global ORT thread pool options unavailable ({err}); using default per-session pools"
+            );
+            ort::init_from(dylib_path)
+                .map_err(|e| {
+                    format!(
+                        "failed to reload ONNX Runtime from '{}': {e}",
+                        dylib_path.display()
+                    )
+                })?
+                .with_name("phonecam-vision")
+                .with_telemetry(false)
+                .build()
+        }
+    }
+    .map_err(|e| format!("failed to create ONNX Runtime environment: {e}"))?;
 
     *guard = Some(env.clone());
     Ok(env)
 }
 
-fn commit_with_opt_fallback<F>(model_path: &Path, mut configure: F) -> ort::Result<Session>
+fn commit_with_opt_levels<F>(
+    model_path: &Path,
+    levels: &[GraphOptimizationLevel],
+    mut configure: F,
+) -> ort::Result<Session>
 where
     F: FnMut(GraphOptimizationLevel) -> ort::Result<ort::session::builder::SessionBuilder>,
 {
-    // Avoid `Level3` (`ORT_ENABLE_LAYOUT = 3`) unconditionally because ONNX Runtime 1.20.x
-    // rejects enum value 3 with "graph_optimization_level is not valid". Try All (99),
-    // Level2 (2), Level1 (1), then Disable (0) so every runtime build succeeds cleanly.
-    const LEVELS: [GraphOptimizationLevel; 4] = [
-        GraphOptimizationLevel::All,
-        GraphOptimizationLevel::Level2,
-        GraphOptimizationLevel::Level1,
-        GraphOptimizationLevel::Disable,
-    ];
     let mut last_err = None;
-    for level in LEVELS {
+    for &level in levels {
         match configure(level).and_then(|mut builder| builder.commit_from_file(model_path)) {
             Ok(session) => return Ok(session),
             Err(err) => {
@@ -699,7 +750,41 @@ where
             }
         }
     }
-    Err(last_err.expect("LEVELS is non-empty"))
+    Err(last_err.expect("levels slice is non-empty"))
+}
+
+fn static_f32_output_dims(dtype: &ValueType) -> Option<Vec<usize>> {
+    let ValueType::Tensor { ty, shape, .. } = dtype else {
+        return None;
+    };
+    if *ty != TensorElementType::Float32 || shape.is_empty() {
+        return None;
+    }
+    shape
+        .iter()
+        .map(|&d| (d > 0).then_some(d as usize))
+        .collect()
+}
+
+/// Preallocates static Float32 output tensors once per model session so steady-state
+/// inference reuses the same buffers instead of allocating/freeing outputs every frame.
+/// Skips dynamic or non-Float32 outputs cleanly and returns `None` if nothing qualifies.
+fn build_prealloc_run_options(session: &Session) -> Option<RunOptions<HasSelectedOutputs>> {
+    let allocator = Allocator::default();
+    let mut selector = OutputSelector::default();
+    let mut preallocated = 0usize;
+    for output in session.outputs() {
+        if let Some(dims) = static_f32_output_dims(output.dtype()) {
+            if let Ok(tensor) = Tensor::<f32>::new(&allocator, dims.as_slice()) {
+                selector = selector.preallocate(output.name(), tensor);
+                preallocated += 1;
+            }
+        }
+    }
+    if preallocated == 0 {
+        return None;
+    }
+    RunOptions::new().ok().map(|ro| ro.with_outputs(selector))
 }
 
 fn build_session_with_best_ep(
@@ -711,11 +796,13 @@ fn build_session_with_best_ep(
         return Err("ONNX disabled by PureRustOnly compute mode".to_string());
     }
 
-    // 1. On Windows with AutoDirectMl, prefer DirectML (DX12 GPU/NPU) with memory-pattern &
-    //    parallel-exec disabled per Microsoft DirectML EP documentation.
+    // 1. On Windows with AutoDirectMl, prefer DirectML (DX12 GPU/NPU) with memory-pattern,
+    //    parallel-exec, CPU prepacking, and thread spinning disabled. Keep the DirectML
+    //    memory arena and `ep.dml.enable_cpu_sync_spinning` at their defaults for stability
+    //    and predictable GPU synchronization.
     #[cfg(target_os = "windows")]
     if compute_mode == VisionComputeMode::AutoDirectMl {
-        let dml_attempt = commit_with_opt_fallback(model_path, |opt_level| {
+        let dml_attempt = commit_with_opt_levels(model_path, &DML_OPT_LEVELS, |opt_level| {
             Ok(ort::session::builder::SessionBuilder::new(env)?
                 .with_optimization_level(opt_level)?
                 // DirectML runs the graph sequentially. Avoid creating a full
@@ -724,6 +811,12 @@ fn build_session_with_best_ep(
                 .with_inter_threads(1)?
                 .with_memory_pattern(false)?
                 .with_parallel_execution(false)?
+                .with_prepacking(false)
+                .unwrap_or_else(|e| e.recover())
+                .with_intra_op_spinning(false)
+                .unwrap_or_else(|e| e.recover())
+                .with_inter_op_spinning(false)
+                .unwrap_or_else(|e| e.recover())
                 .with_execution_providers([
                     ep::DirectML::default()
                         .with_device_id(0)
@@ -747,12 +840,16 @@ fn build_session_with_best_ep(
         }
     }
 
-    // 2. Cross-platform local CPU EP (MLAS SIMD, bounded thread count so decode & GPU stay smooth).
-    let session = commit_with_opt_fallback(model_path, |opt_level| {
+    // 2. Cross-platform local CPU EP (MLAS SIMD, bounded non-spinning threads so decode & GPU stay smooth).
+    let session = commit_with_opt_levels(model_path, &CPU_OPT_LEVELS, |opt_level| {
         Ok(ort::session::builder::SessionBuilder::new(env)?
             .with_optimization_level(opt_level)?
             .with_intra_threads(2)?
             .with_inter_threads(1)?
+            .with_intra_op_spinning(false)
+            .unwrap_or_else(|e| e.recover())
+            .with_inter_op_spinning(false)
+            .unwrap_or_else(|e| e.recover())
             .with_execution_providers([ep::CPU::default().with_arena_allocator(true).build()])?)
     })
     .map_err(|e| {
@@ -769,11 +866,33 @@ fn build_session_with_best_ep(
 /* YuNet Face Detector ONNX Wrapper & Pure-Rust Decoder               */
 /* ------------------------------------------------------------------ */
 
+const YUNET_OUTPUT_NAMES: [&str; 12] = [
+    "cls_8", "cls_16", "cls_32", "obj_8", "obj_16", "obj_32", "bbox_8", "bbox_16", "bbox_32",
+    "kps_8", "kps_16", "kps_32",
+];
+
+fn resolve_named_output_indices<const N: usize>(
+    names: &[&str],
+    expected: [&str; N],
+) -> Option<[usize; N]> {
+    if names.len() < N {
+        return None;
+    }
+    let mut indices = [0usize; N];
+    for (pos, &target) in expected.iter().enumerate() {
+        indices[pos] = names.iter().position(|&n| n == target).unwrap_or(pos);
+    }
+    Some(indices)
+}
+
 struct YunetModel {
     session: Session,
+    run_opts: Option<RunOptions<HasSelectedOutputs>>,
+    out_indices: Option<[usize; 12]>,
     input_w: usize,
     input_h: usize,
     input_buf: Vec<f32>,
+    last_letterbox: Option<(usize, usize, LetterboxRect)>,
     score_threshold: f32,
     raw_faces: Vec<YunetCandidate>,
     kept_faces: Vec<YunetCandidate>,
@@ -784,12 +903,18 @@ impl YunetModel {
     fn new(session: Session, score_threshold: f32) -> Self {
         let (input_h, input_w) =
             inspect_nchw_hw(&session).unwrap_or((YUNET_DEFAULT_HEIGHT, YUNET_DEFAULT_WIDTH));
+        let out_names: Vec<&str> = session.outputs().iter().map(|o| o.name()).collect();
+        let out_indices = resolve_named_output_indices(&out_names, YUNET_OUTPUT_NAMES);
+        let run_opts = build_prealloc_run_options(&session);
         let input_buf = vec![0.0f32; 3 * input_h * input_w];
         Self {
             session,
+            run_opts,
+            out_indices,
             input_w,
             input_h,
             input_buf,
+            last_letterbox: None,
             score_threshold: score_threshold.clamp(0.15, 0.95),
             raw_faces: Vec::with_capacity(16),
             kept_faces: Vec::with_capacity(8),
@@ -812,13 +937,15 @@ impl YunetModel {
 
         // OpenCV YuNet expects NCHW `[1, 3, H, W]` in **BGR** channel order with raw `[0.0, 255.0]` values.
         // Aspect-preserving letterbox + bilinear sampling prevents portrait-frame squashing.
-        let lb = fill_nchw_bgr_255(
+        // Skip zeroing padding rows when the source size & letterbox rect have not changed.
+        let lb = fill_nchw_bgr_255_cached(
             bgra,
             width,
             height,
             self.input_w,
             self.input_h,
             &mut self.input_buf,
+            &mut self.last_letterbox,
         );
 
         let tensor = TensorRef::from_array_view((
@@ -826,7 +953,11 @@ impl YunetModel {
             self.input_buf.as_slice(),
         ))
         .ok()?;
-        let outputs = self.session.run(ort::inputs![tensor]).ok()?;
+        let outputs = match self.run_opts.as_ref() {
+            Some(ro) => self.session.run_with_options(ort::inputs![tensor], ro),
+            None => self.session.run(ort::inputs![tensor]),
+        }
+        .ok()?;
 
         self.raw_faces.clear();
 
@@ -834,35 +965,14 @@ impl YunetModel {
             // Standard OpenCV Zoo `face_detection_yunet_2023mar.onnx` layout:
             // cls_8, cls_16, cls_32, obj_8, obj_16, obj_32, bbox_8, bbox_16, bbox_32, kps_8..32.
             const STRIDES: [usize; 3] = [8, 16, 32];
+            let indices = self
+                .out_indices
+                .unwrap_or([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
             for (s_idx, &stride) in STRIDES.iter().enumerate() {
-                let cls_out = outputs
-                    .get(match stride {
-                        8 => "cls_8",
-                        16 => "cls_16",
-                        _ => "cls_32",
-                    })
-                    .unwrap_or(&outputs[s_idx]);
-                let obj_out = outputs
-                    .get(match stride {
-                        8 => "obj_8",
-                        16 => "obj_16",
-                        _ => "obj_32",
-                    })
-                    .unwrap_or(&outputs[3 + s_idx]);
-                let bbox_out = outputs
-                    .get(match stride {
-                        8 => "bbox_8",
-                        16 => "bbox_16",
-                        _ => "bbox_32",
-                    })
-                    .unwrap_or(&outputs[6 + s_idx]);
-                let kps_out = outputs
-                    .get(match stride {
-                        8 => "kps_8",
-                        16 => "kps_16",
-                        _ => "kps_32",
-                    })
-                    .unwrap_or(&outputs[9 + s_idx]);
+                let cls_out = &outputs[indices[s_idx]];
+                let obj_out = &outputs[indices[3 + s_idx]];
+                let bbox_out = &outputs[indices[6 + s_idx]];
+                let kps_out = &outputs[indices[9 + s_idx]];
 
                 if let (Ok((_, cls)), Ok((_, obj)), Ok((_, bbox))) = (
                     cls_out.try_extract_tensor::<f32>(),
@@ -1268,12 +1378,14 @@ enum TensorLayout {
 
 struct SelfieSegmenterModel {
     session: Session,
+    run_opts: Option<RunOptions<HasSelectedOutputs>>,
     input_w: usize,
     input_h: usize,
     layout: TensorLayout,
     input_buf: Vec<f32>,
-    /// Reusable scratch holding the decoded model-space matte before an
-    /// orientation (letterbox) remap back into canonical matte coordinates.
+    last_letterbox: Option<(usize, usize, LetterboxRect)>,
+    /// Lazily allocated scratch holding the decoded model-space matte only when
+    /// a frame actually requires letterbox un-padding back into canonical coordinates.
     matte_scratch: Vec<u8>,
 }
 
@@ -1388,14 +1500,17 @@ fn remap_letterboxed_matte(
 impl SelfieSegmenterModel {
     fn new(session: Session) -> Self {
         let (layout, input_h, input_w) = inspect_seg_input(&session);
+        let run_opts = build_prealloc_run_options(&session);
         let input_buf = vec![0.0f32; 3 * input_h * input_w];
         Self {
             session,
+            run_opts,
             input_w,
             input_h,
             layout,
             input_buf,
-            matte_scratch: vec![0u8; MATTE_BYTES],
+            last_letterbox: None,
+            matte_scratch: Vec::new(),
         }
     }
 
@@ -1411,7 +1526,7 @@ impl SelfieSegmenterModel {
         let rect = segmentation_rect(width, height, self.input_w, self.input_h);
         let shape = match self.layout {
             TensorLayout::Nchw => {
-                fill_nchw_rgb_01(
+                fill_nchw_rgb_01_cached(
                     bgra,
                     width,
                     height,
@@ -1419,11 +1534,12 @@ impl SelfieSegmenterModel {
                     self.input_h,
                     rect,
                     &mut self.input_buf,
+                    &mut self.last_letterbox,
                 );
                 [1usize, 3, self.input_h, self.input_w]
             }
             TensorLayout::Nhwc => {
-                fill_nhwc_rgb_01(
+                fill_nhwc_rgb_01_cached(
                     bgra,
                     width,
                     height,
@@ -1431,6 +1547,7 @@ impl SelfieSegmenterModel {
                     self.input_h,
                     rect,
                     &mut self.input_buf,
+                    &mut self.last_letterbox,
                 );
                 [1usize, self.input_h, self.input_w, 3]
             }
@@ -1439,7 +1556,10 @@ impl SelfieSegmenterModel {
         let Ok(tensor) = TensorRef::from_array_view((shape, self.input_buf.as_slice())) else {
             return false;
         };
-        let Ok(outputs) = self.session.run(ort::inputs![tensor]) else {
+        let Ok(outputs) = (match self.run_opts.as_ref() {
+            Some(ro) => self.session.run_with_options(ort::inputs![tensor], ro),
+            None => self.session.run(ort::inputs![tensor]),
+        }) else {
             return false;
         };
         if outputs.len() == 0 {
@@ -1617,10 +1737,24 @@ pub(crate) fn decode_selfie_matte_tensor(dims: &[i64], data: &[f32], dst_matte: 
     }
 
     if src_w == MATTE_WIDTH && src_h == MATTE_HEIGHT {
-        for y in 0..MATTE_HEIGHT {
-            let row = y * MATTE_WIDTH;
-            for x in 0..MATTE_WIDTH {
-                dst_matte[row + x] = (sample_prob(y, x) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        if matches!(fmt, OutFormat::Single { .. }) {
+            let dst = &mut dst_matte[..MATTE_BYTES];
+            let src = &data[..MATTE_BYTES];
+            if looks_like_logits {
+                for (d, &v) in dst.iter_mut().zip(src.iter()) {
+                    *d = (sigmoid(v) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                }
+            } else {
+                for (d, &v) in dst.iter_mut().zip(src.iter()) {
+                    *d = (v.clamp(0.0, 1.0) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                }
+            }
+        } else {
+            for y in 0..MATTE_HEIGHT {
+                let row = y * MATTE_WIDTH;
+                for x in 0..MATTE_WIDTH {
+                    dst_matte[row + x] = (sample_prob(y, x) * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+                }
             }
         }
     } else {
@@ -1654,43 +1788,24 @@ pub(crate) fn decode_selfie_matte_tensor(dims: &[i64], data: &[f32], dst_matte: 
 /* Zero-Allocation Preprocessing & Upright Box-Downscale Helpers      */
 /* ------------------------------------------------------------------ */
 
-#[inline(always)]
-fn sample_bilinear_bgra(
+fn fill_nchw_bgr_255_cached(
     bgra: &[u8],
     src_w: usize,
     src_h: usize,
-    fx: f32,
-    fy: f32,
-) -> (f32, f32, f32) {
-    let x0 = fx.floor().clamp(0.0, (src_w - 1) as f32) as usize;
-    let y0 = fy.floor().clamp(0.0, (src_h - 1) as f32) as usize;
-    let x1 = (x0 + 1).min(src_w - 1);
-    let y1 = (y0 + 1).min(src_h - 1);
-    let wx = (fx - x0 as f32).clamp(0.0, 1.0);
-    let wy = (fy - y0 as f32).clamp(0.0, 1.0);
-    let w00 = (1.0 - wx) * (1.0 - wy);
-    let w10 = wx * (1.0 - wy);
-    let w01 = (1.0 - wx) * wy;
-    let w11 = wx * wy;
-    let i00 = (y0 * src_w + x0) * 4;
-    let i10 = (y0 * src_w + x1) * 4;
-    let i01 = (y1 * src_w + x0) * 4;
-    let i11 = (y1 * src_w + x1) * 4;
-    let b = bgra[i00] as f32 * w00
-        + bgra[i10] as f32 * w10
-        + bgra[i01] as f32 * w01
-        + bgra[i11] as f32 * w11;
-    let g = bgra[i00 + 1] as f32 * w00
-        + bgra[i10 + 1] as f32 * w10
-        + bgra[i01 + 1] as f32 * w01
-        + bgra[i11 + 1] as f32 * w11;
-    let r = bgra[i00 + 2] as f32 * w00
-        + bgra[i10 + 2] as f32 * w10
-        + bgra[i01 + 2] as f32 * w01
-        + bgra[i11 + 2] as f32 * w11;
-    (b, g, r)
+    dst_w: usize,
+    dst_h: usize,
+    out: &mut [f32],
+    last_letterbox: &mut Option<(usize, usize, LetterboxRect)>,
+) -> LetterboxRect {
+    let rect = fit_letterbox(src_w, src_h, dst_w, dst_h);
+    let key = (src_w, src_h, rect);
+    let clear_padding = *last_letterbox != Some(key);
+    fill_nchw_bgr_255_inner(bgra, src_w, src_h, dst_w, dst_h, rect, out, clear_padding);
+    *last_letterbox = Some(key);
+    rect
 }
 
+#[cfg(test)]
 fn fill_nchw_bgr_255(
     bgra: &[u8],
     src_w: usize,
@@ -1700,31 +1815,128 @@ fn fill_nchw_bgr_255(
     out: &mut [f32],
 ) -> LetterboxRect {
     let rect = fit_letterbox(src_w, src_h, dst_w, dst_h);
-    let plane = dst_w * dst_h;
-    if out.len() < plane * 3 || src_w == 0 || src_h == 0 || rect.w == 0 || rect.h == 0 {
-        return rect;
-    }
-    out[..plane * 3].fill(0.0);
-    let (ch_b, rest) = out.split_at_mut(plane);
-    let (ch_g, ch_r) = rest.split_at_mut(plane);
-    let sx_scale = src_w as f32 / rect.w as f32;
-    let sy_scale = src_h as f32 / rect.h as f32;
-
-    for dy in 0..rect.h {
-        let fy = ((dy as f32 + 0.5) * sy_scale - 0.5).max(0.0);
-        let dst_row = (rect.off_y + dy) * dst_w + rect.off_x;
-        for dx in 0..rect.w {
-            let fx = ((dx as f32 + 0.5) * sx_scale - 0.5).max(0.0);
-            let (b, g, r) = sample_bilinear_bgra(bgra, src_w, src_h, fx, fy);
-            let di = dst_row + dx;
-            ch_b[di] = b;
-            ch_g[di] = g;
-            ch_r[di] = r;
-        }
-    }
+    fill_nchw_bgr_255_inner(bgra, src_w, src_h, dst_w, dst_h, rect, out, true);
     rect
 }
 
+#[allow(clippy::too_many_arguments)]
+fn fill_nchw_bgr_255_inner(
+    bgra: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    rect: LetterboxRect,
+    out: &mut [f32],
+    clear_padding: bool,
+) {
+    let plane = dst_w * dst_h;
+    if out.len() < plane * 3 || src_w == 0 || src_h == 0 || rect.w == 0 || rect.h == 0 {
+        return;
+    }
+    if clear_padding && (rect.w != dst_w || rect.h != dst_h) {
+        out[..plane * 3].fill(0.0);
+    }
+    let (ch_b, rest) = out.split_at_mut(plane);
+    let (ch_g, ch_r) = rest.split_at_mut(plane);
+    let src_stride = src_w * 4;
+    let sy_scale = src_h as f32 / rect.h as f32;
+
+    // Bit-exact 2x bilinear fast path (common case: 320x180 mailbox -> 640x360 inside 640x640 YuNet).
+    // Horizontal bilinear weights are strictly (0.75, 0.25) and (0.25, 0.75).
+    if rect.w == src_w * 2 && rect.h == src_h * 2 && src_w >= 2 && src_h >= 2 {
+        for dy in 0..rect.h {
+            let fy = (dy as f32 + 0.5) * 0.5 - 0.5;
+            let y0 = fy.max(0.0).floor().min((src_h - 1) as f32) as usize;
+            let y1 = (y0 + 1).min(src_h - 1);
+            let wy = fy.clamp(0.0, (src_h - 1) as f32) - y0 as f32;
+            let inv_wy = 1.0 - wy;
+            let row0 = &bgra[y0 * src_stride..(y0 + 1) * src_stride];
+            let row1 = &bgra[y1 * src_stride..(y1 + 1) * src_stride];
+            let drow = (rect.off_y + dy) * dst_w + rect.off_x;
+            let dst_b = &mut ch_b[drow..drow + rect.w];
+            let dst_g = &mut ch_g[drow..drow + rect.w];
+            let dst_r = &mut ch_r[drow..drow + rect.w];
+
+            dst_b[0] = row0[0] as f32 * inv_wy + row1[0] as f32 * wy;
+            dst_g[0] = row0[1] as f32 * inv_wy + row1[1] as f32 * wy;
+            dst_r[0] = row0[2] as f32 * inv_wy + row1[2] as f32 * wy;
+            for sx in 0..src_w - 1 {
+                let c0 = sx * 4;
+                let c1 = c0 + 4;
+                let b0 = row0[c0] as f32 * inv_wy + row1[c0] as f32 * wy;
+                let b1 = row0[c1] as f32 * inv_wy + row1[c1] as f32 * wy;
+                dst_b[sx * 2 + 1] = b0 * 0.75 + b1 * 0.25;
+                dst_b[sx * 2 + 2] = b0 * 0.25 + b1 * 0.75;
+                let g0 = row0[c0 + 1] as f32 * inv_wy + row1[c0 + 1] as f32 * wy;
+                let g1 = row0[c1 + 1] as f32 * inv_wy + row1[c1 + 1] as f32 * wy;
+                dst_g[sx * 2 + 1] = g0 * 0.75 + g1 * 0.25;
+                dst_g[sx * 2 + 2] = g0 * 0.25 + g1 * 0.75;
+                let r0 = row0[c0 + 2] as f32 * inv_wy + row1[c0 + 2] as f32 * wy;
+                let r1 = row0[c1 + 2] as f32 * inv_wy + row1[c1 + 2] as f32 * wy;
+                dst_r[sx * 2 + 1] = r0 * 0.75 + r1 * 0.25;
+                dst_r[sx * 2 + 2] = r0 * 0.25 + r1 * 0.75;
+            }
+            let last = (src_w - 1) * 4;
+            dst_b[rect.w - 1] = row0[last] as f32 * inv_wy + row1[last] as f32 * wy;
+            dst_g[rect.w - 1] = row0[last + 1] as f32 * inv_wy + row1[last + 1] as f32 * wy;
+            dst_r[rect.w - 1] = row0[last + 2] as f32 * inv_wy + row1[last + 2] as f32 * wy;
+        }
+        return;
+    }
+
+    let sx_scale = src_w as f32 / rect.w as f32;
+    let max_x = (src_w - 1) as f32;
+    let max_y = (src_h - 1) as f32;
+    for dy in 0..rect.h {
+        let fy = ((dy as f32 + 0.5) * sy_scale - 0.5).max(0.0);
+        let y0 = fy.floor().min(max_y) as usize;
+        let y1 = (y0 + 1).min(src_h - 1);
+        let wy = (fy - y0 as f32).clamp(0.0, 1.0);
+        let inv_wy = 1.0 - wy;
+        let row0 = &bgra[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &bgra[y1 * src_stride..(y1 + 1) * src_stride];
+        let dst_row = (rect.off_y + dy) * dst_w + rect.off_x;
+        for dx in 0..rect.w {
+            let fx = ((dx as f32 + 0.5) * sx_scale - 0.5).max(0.0);
+            let x0 = fx.floor().min(max_x) as usize;
+            let x1 = (x0 + 1).min(src_w - 1);
+            let wx = (fx - x0 as f32).clamp(0.0, 1.0);
+            let inv_wx = 1.0 - wx;
+            let c0 = x0 * 4;
+            let c1 = x1 * 4;
+            let di = dst_row + dx;
+            let b0 = row0[c0] as f32 * inv_wx + row0[c1] as f32 * wx;
+            let b1 = row1[c0] as f32 * inv_wx + row1[c1] as f32 * wx;
+            ch_b[di] = b0 * inv_wy + b1 * wy;
+            let g0 = row0[c0 + 1] as f32 * inv_wx + row0[c1 + 1] as f32 * wx;
+            let g1 = row1[c0 + 1] as f32 * inv_wx + row1[c1 + 1] as f32 * wx;
+            ch_g[di] = g0 * inv_wy + g1 * wy;
+            let r0 = row0[c0 + 2] as f32 * inv_wx + row0[c1 + 2] as f32 * wx;
+            let r1 = row1[c0 + 2] as f32 * inv_wx + row1[c1 + 2] as f32 * wx;
+            ch_r[di] = r0 * inv_wy + r1 * wy;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_nchw_rgb_01_cached(
+    bgra: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    rect: LetterboxRect,
+    out: &mut [f32],
+    last_letterbox: &mut Option<(usize, usize, LetterboxRect)>,
+) {
+    let key = (src_w, src_h, rect);
+    let clear_padding = *last_letterbox != Some(key);
+    fill_nchw_rgb_01_inner(bgra, src_w, src_h, dst_w, dst_h, rect, out, clear_padding);
+    *last_letterbox = Some(key);
+}
+
+#[cfg(test)]
 fn fill_nchw_rgb_01(
     bgra: &[u8],
     src_w: usize,
@@ -1734,31 +1946,91 @@ fn fill_nchw_rgb_01(
     rect: LetterboxRect,
     out: &mut [f32],
 ) {
+    fill_nchw_rgb_01_inner(bgra, src_w, src_h, dst_w, dst_h, rect, out, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_nchw_rgb_01_inner(
+    bgra: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    rect: LetterboxRect,
+    out: &mut [f32],
+    clear_padding: bool,
+) {
     let plane = dst_w * dst_h;
     if out.len() < plane * 3 || src_w == 0 || src_h == 0 {
         return;
     }
-    out[..plane * 3].fill(0.0);
-    let inv = 1.0f32 / 255.0;
+    if clear_padding && (rect.w != dst_w || rect.h != dst_h) {
+        out[..plane * 3].fill(0.0);
+    }
     let (ch_r, rest) = out.split_at_mut(plane);
     let (ch_g, ch_b) = rest.split_at_mut(plane);
+    let src_stride = src_w * 4;
     let sx_scale = src_w as f32 / rect.w.max(1) as f32;
     let sy_scale = src_h as f32 / rect.h.max(1) as f32;
+    let max_x = (src_w - 1) as f32;
+    let max_y = (src_h - 1) as f32;
 
     for dy in 0..rect.h {
         let fy = ((dy as f32 + 0.5) * sy_scale - 0.5).max(0.0);
+        let y0 = fy.floor().min(max_y) as usize;
+        let y1 = (y0 + 1).min(src_h - 1);
+        let wy = (fy - y0 as f32).clamp(0.0, 1.0);
+        let inv_wy = 1.0 - wy;
+        let row0 = &bgra[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &bgra[y1 * src_stride..(y1 + 1) * src_stride];
         let dst_row = (rect.off_y + dy) * dst_w + rect.off_x;
         for dx in 0..rect.w {
             let fx = ((dx as f32 + 0.5) * sx_scale - 0.5).max(0.0);
-            let (b, g, r) = sample_bilinear_bgra(bgra, src_w, src_h, fx, fy);
+            let x0 = fx.floor().min(max_x) as usize;
+            let x1 = (x0 + 1).min(src_w - 1);
+            let wx = (fx - x0 as f32).clamp(0.0, 1.0);
+            let inv_wx = 1.0 - wx;
+            let w00 = inv_wx * inv_wy;
+            let w10 = wx * inv_wy;
+            let w01 = inv_wx * wy;
+            let w11 = wx * wy;
+            let c0 = x0 * 4;
+            let c1 = x1 * 4;
             let di = dst_row + dx;
-            ch_b[di] = b * inv;
-            ch_g[di] = g * inv;
-            ch_r[di] = r * inv;
+            ch_b[di] = INV_255_LUT[row0[c0] as usize] * w00
+                + INV_255_LUT[row0[c1] as usize] * w10
+                + INV_255_LUT[row1[c0] as usize] * w01
+                + INV_255_LUT[row1[c1] as usize] * w11;
+            ch_g[di] = INV_255_LUT[row0[c0 + 1] as usize] * w00
+                + INV_255_LUT[row0[c1 + 1] as usize] * w10
+                + INV_255_LUT[row1[c0 + 1] as usize] * w01
+                + INV_255_LUT[row1[c1 + 1] as usize] * w11;
+            ch_r[di] = INV_255_LUT[row0[c0 + 2] as usize] * w00
+                + INV_255_LUT[row0[c1 + 2] as usize] * w10
+                + INV_255_LUT[row1[c0 + 2] as usize] * w01
+                + INV_255_LUT[row1[c1 + 2] as usize] * w11;
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn fill_nhwc_rgb_01_cached(
+    bgra: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    rect: LetterboxRect,
+    out: &mut [f32],
+    last_letterbox: &mut Option<(usize, usize, LetterboxRect)>,
+) {
+    let key = (src_w, src_h, rect);
+    let clear_padding = *last_letterbox != Some(key);
+    fill_nhwc_rgb_01_inner(bgra, src_w, src_h, dst_w, dst_h, rect, out, clear_padding);
+    *last_letterbox = Some(key);
+}
+
+#[cfg(test)]
 fn fill_nhwc_rgb_01(
     bgra: &[u8],
     src_w: usize,
@@ -1768,24 +2040,66 @@ fn fill_nhwc_rgb_01(
     rect: LetterboxRect,
     out: &mut [f32],
 ) {
+    fill_nhwc_rgb_01_inner(bgra, src_w, src_h, dst_w, dst_h, rect, out, true);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_nhwc_rgb_01_inner(
+    bgra: &[u8],
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    rect: LetterboxRect,
+    out: &mut [f32],
+    clear_padding: bool,
+) {
     if out.len() < dst_w * dst_h * 3 || src_w == 0 || src_h == 0 {
         return;
     }
-    out[..dst_w * dst_h * 3].fill(0.0);
-    let inv = 1.0f32 / 255.0;
+    if clear_padding && (rect.w != dst_w || rect.h != dst_h) {
+        out[..dst_w * dst_h * 3].fill(0.0);
+    }
+    let src_stride = src_w * 4;
     let sx_scale = src_w as f32 / rect.w.max(1) as f32;
     let sy_scale = src_h as f32 / rect.h.max(1) as f32;
+    let max_x = (src_w - 1) as f32;
+    let max_y = (src_h - 1) as f32;
 
     for dy in 0..rect.h {
         let fy = ((dy as f32 + 0.5) * sy_scale - 0.5).max(0.0);
+        let y0 = fy.floor().min(max_y) as usize;
+        let y1 = (y0 + 1).min(src_h - 1);
+        let wy = (fy - y0 as f32).clamp(0.0, 1.0);
+        let inv_wy = 1.0 - wy;
+        let row0 = &bgra[y0 * src_stride..(y0 + 1) * src_stride];
+        let row1 = &bgra[y1 * src_stride..(y1 + 1) * src_stride];
         let dst_row = ((rect.off_y + dy) * dst_w + rect.off_x) * 3;
         for dx in 0..rect.w {
             let fx = ((dx as f32 + 0.5) * sx_scale - 0.5).max(0.0);
-            let (b, g, r) = sample_bilinear_bgra(bgra, src_w, src_h, fx, fy);
+            let x0 = fx.floor().min(max_x) as usize;
+            let x1 = (x0 + 1).min(src_w - 1);
+            let wx = (fx - x0 as f32).clamp(0.0, 1.0);
+            let inv_wx = 1.0 - wx;
+            let w00 = inv_wx * inv_wy;
+            let w10 = wx * inv_wy;
+            let w01 = inv_wx * wy;
+            let w11 = wx * wy;
+            let c0 = x0 * 4;
+            let c1 = x1 * 4;
             let di = dst_row + dx * 3;
-            out[di] = r * inv;
-            out[di + 1] = g * inv;
-            out[di + 2] = b * inv;
+            out[di] = INV_255_LUT[row0[c0 + 2] as usize] * w00
+                + INV_255_LUT[row0[c1 + 2] as usize] * w10
+                + INV_255_LUT[row1[c0 + 2] as usize] * w01
+                + INV_255_LUT[row1[c1 + 2] as usize] * w11;
+            out[di + 1] = INV_255_LUT[row0[c0 + 1] as usize] * w00
+                + INV_255_LUT[row0[c1 + 1] as usize] * w10
+                + INV_255_LUT[row1[c0 + 1] as usize] * w01
+                + INV_255_LUT[row1[c1 + 1] as usize] * w11;
+            out[di + 2] = INV_255_LUT[row0[c0] as usize] * w00
+                + INV_255_LUT[row0[c1] as usize] * w10
+                + INV_255_LUT[row1[c0] as usize] * w01
+                + INV_255_LUT[row1[c1] as usize] * w11;
         }
     }
 }
@@ -1964,16 +2278,21 @@ fn palm_iou(a: [f32; 4], b: [f32; 4]) -> f32 {
 
 struct PalmDetModel {
     session: Session,
+    run_opts: Option<RunOptions<HasSelectedOutputs>>,
     input_buf: Vec<f32>,
+    last_letterbox: Option<(usize, usize, LetterboxRect)>,
     anchors: [[f32; 2]; PALM_ANCHOR_COUNT],
     candidates: Vec<PalmDetection>,
 }
 
 impl PalmDetModel {
     fn new(session: Session) -> Self {
+        let run_opts = build_prealloc_run_options(&session);
         Self {
             session,
+            run_opts,
             input_buf: vec![0.0f32; PALM_INPUT_SIZE * PALM_INPUT_SIZE * 3],
+            last_letterbox: None,
             anchors: build_palm_anchors(),
             candidates: Vec::with_capacity(32),
         }
@@ -1984,14 +2303,16 @@ impl PalmDetModel {
         if width == 0 || height == 0 || bgra.len() < width * height * 4 {
             return;
         }
-        fill_nhwc_rgb_01(
+        let rect = fit_letterbox(width, height, PALM_INPUT_SIZE, PALM_INPUT_SIZE);
+        fill_nhwc_rgb_01_cached(
             bgra,
             width,
             height,
             PALM_INPUT_SIZE,
             PALM_INPUT_SIZE,
-            fit_letterbox(width, height, PALM_INPUT_SIZE, PALM_INPUT_SIZE),
+            rect,
             &mut self.input_buf,
+            &mut self.last_letterbox,
         );
         let Ok(tensor) = TensorRef::from_array_view((
             [1usize, PALM_INPUT_SIZE, PALM_INPUT_SIZE, 3],
@@ -1999,7 +2320,10 @@ impl PalmDetModel {
         )) else {
             return;
         };
-        let Ok(outputs) = self.session.run(ort::inputs![tensor]) else {
+        let Ok(outputs) = (match self.run_opts.as_ref() {
+            Some(ro) => self.session.run_with_options(ort::inputs![tensor], ro),
+            None => self.session.run(ort::inputs![tensor]),
+        }) else {
             return;
         };
         if outputs.len() < 2 {
@@ -2082,15 +2406,32 @@ impl PalmDetModel {
     }
 }
 
+const HANDPOSE_OUTPUT_NAMES: [&str; 4] = ["Identity", "Identity_1", "Identity_2", "Identity_3"];
+
 struct HandPoseModel {
     session: Session,
+    run_opts: Option<RunOptions<HasSelectedOutputs>>,
+    out_indices: Option<[usize; 4]>,
     input_buf: Vec<f32>,
+}
+
+// Kept unboxed to avoid per-frame heap allocation on the vision hot path.
+#[allow(clippy::large_enum_variant)]
+enum HandInferOutcome {
+    Hand(HandKeypoints),
+    NoHand,
+    Invalid,
 }
 
 impl HandPoseModel {
     fn new(session: Session) -> Self {
+        let out_names: Vec<&str> = session.outputs().iter().map(|o| o.name()).collect();
+        let out_indices = resolve_named_output_indices(&out_names, HANDPOSE_OUTPUT_NAMES);
+        let run_opts = build_prealloc_run_options(&session);
         Self {
             session,
+            run_opts,
+            out_indices,
             input_buf: vec![0.0f32; HANDPOSE_INPUT_SIZE * HANDPOSE_INPUT_SIZE * 3],
         }
     }
@@ -2101,9 +2442,9 @@ impl HandPoseModel {
         width: usize,
         height: usize,
         palm: &PalmDetection,
-    ) -> Option<HandKeypoints> {
+    ) -> HandInferOutcome {
         if width == 0 || height == 0 || bgra.len() < width * height * 4 {
-            return None;
+            return HandInferOutcome::Invalid;
         }
 
         let dx_axis = palm.middle_mcp[0] - palm.wrist[0];
@@ -2177,29 +2518,47 @@ impl HandPoseModel {
             }
         }
 
-        let tensor = TensorRef::from_array_view((
+        let Ok(tensor) = TensorRef::from_array_view((
             [1usize, HANDPOSE_INPUT_SIZE, HANDPOSE_INPUT_SIZE, 3],
             self.input_buf.as_slice(),
-        ))
-        .ok()?;
-        let outputs = self.session.run(ort::inputs![tensor]).ok()?;
+        )) else {
+            return HandInferOutcome::Invalid;
+        };
+        let Ok(outputs) = (match self.run_opts.as_ref() {
+            Some(ro) => self.session.run_with_options(ort::inputs![tensor], ro),
+            None => self.session.run(ort::inputs![tensor]),
+        }) else {
+            return HandInferOutcome::Invalid;
+        };
         if outputs.len() < 4 {
-            return None;
+            return HandInferOutcome::Invalid;
+        }
+        let indices = self.out_indices.unwrap_or([0, 1, 2, 3]);
+
+        let conf_out = &outputs[indices[1]];
+        let Ok((_, conf_data)) = conf_out.try_extract_tensor::<f32>() else {
+            return HandInferOutcome::Invalid;
+        };
+        let Some(&confidence) = conf_data.first() else {
+            return HandInferOutcome::Invalid;
+        };
+        if !confidence.is_finite() {
+            return HandInferOutcome::Invalid;
+        }
+        if confidence < HANDPOSE_CONF_THRESHOLD {
+            return HandInferOutcome::NoHand;
         }
 
-        let conf_out = outputs.get("Identity_1").unwrap_or(&outputs[1]);
-        let (_, conf_data) = conf_out.try_extract_tensor::<f32>().ok()?;
-        let confidence = *conf_data.first()?;
-        if !confidence.is_finite() || confidence < HANDPOSE_CONF_THRESHOLD {
-            return None;
-        }
-
-        let crop_out = outputs.get("Identity").unwrap_or(&outputs[0]);
-        let (_, crop_data) = crop_out.try_extract_tensor::<f32>().ok()?;
-        let world_out = outputs.get("Identity_3").unwrap_or(&outputs[3]);
-        let (_, world_data) = world_out.try_extract_tensor::<f32>().ok()?;
+        let crop_out = &outputs[indices[0]];
+        let Ok((_, crop_data)) = crop_out.try_extract_tensor::<f32>() else {
+            return HandInferOutcome::Invalid;
+        };
+        let world_out = &outputs[indices[3]];
+        let Ok((_, world_data)) = world_out.try_extract_tensor::<f32>() else {
+            return HandInferOutcome::Invalid;
+        };
         if crop_data.len() < 63 || world_data.len() < 63 {
-            return None;
+            return HandInferOutcome::Invalid;
         }
 
         let mut lm_crop = [[0.0f32; 3]; 21];
@@ -2223,9 +2582,7 @@ impl HandPoseModel {
             lm_world[k] = [world_data[b], world_data[b + 1], world_data[b + 2]];
         }
 
-        let handedness = outputs
-            .get("Identity_2")
-            .unwrap_or(&outputs[2])
+        let handedness = outputs[indices[2]]
             .try_extract_tensor::<f32>()
             .ok()
             .and_then(|(_, d)| d.first().copied())
@@ -2233,7 +2590,7 @@ impl HandPoseModel {
             .map(|v| v.clamp(0.0, 1.0))
             .unwrap_or(0.5);
 
-        Some(HandKeypoints {
+        HandInferOutcome::Hand(HandKeypoints {
             lm_crop,
             lm_img_norm,
             img_aspect: width as f32 * inv_h,
@@ -2597,10 +2954,10 @@ impl LocalVisionEngine {
             frames_without_face: 100,
             presenter_selected: false,
             last_primary_at: None,
-            tracked_palms: Vec::with_capacity(2),
-            palm_scratch: Vec::with_capacity(2),
-            hand_kp_scratch: Vec::with_capacity(2),
-            prev_hand_kps: Vec::with_capacity(2),
+            tracked_palms: Vec::new(),
+            palm_scratch: Vec::new(),
+            hand_kp_scratch: Vec::new(),
+            prev_hand_kps: Vec::new(),
             palm_refresh_countdown: 0,
             rotated_scratch: Vec::new(),
             config: config.clone(),
@@ -2653,9 +3010,10 @@ impl LocalVisionEngine {
         self.hand_pose = None;
         self.hand_models_attempted = false;
         self.hand_activity = ModelActivity::default();
-        self.tracked_palms.clear();
-        self.prev_hand_kps.clear();
-        self.hand_kp_scratch.clear();
+        self.tracked_palms = Vec::new();
+        self.palm_scratch = Vec::new();
+        self.prev_hand_kps = Vec::new();
+        self.hand_kp_scratch = Vec::new();
         self.palm_refresh_countdown = 0;
     }
 
@@ -3134,18 +3492,23 @@ impl LocalVisionEngine {
             }
 
             self.hand_kp_scratch.clear();
+            let mut invalid_hand_output = false;
             for palm in &self.palm_scratch {
-                if let Some(kp) = hand_pose.infer(upright_bgra, width, height, palm) {
-                    self.hand_kp_scratch.push(kp);
+                match hand_pose.infer(upright_bgra, width, height, palm) {
+                    HandInferOutcome::Hand(kp) => self.hand_kp_scratch.push(kp),
+                    HandInferOutcome::NoHand => {}
+                    HandInferOutcome::Invalid => invalid_hand_output = true,
                 }
             }
 
             // If tracked ROI lost the hand mid-stream, immediately fall back to full palm sweep.
-            if !run_full_palm && self.hand_kp_scratch.is_empty() {
+            if !run_full_palm && self.hand_kp_scratch.is_empty() && !invalid_hand_output {
                 palm_det.detect(upright_bgra, width, height, &mut self.palm_scratch);
                 for palm in &self.palm_scratch {
-                    if let Some(kp) = hand_pose.infer(upright_bgra, width, height, palm) {
-                        self.hand_kp_scratch.push(kp);
+                    match hand_pose.infer(upright_bgra, width, height, palm) {
+                        HandInferOutcome::Hand(kp) => self.hand_kp_scratch.push(kp),
+                        HandInferOutcome::NoHand => {}
+                        HandInferOutcome::Invalid => invalid_hand_output = true,
                     }
                 }
             }
@@ -3204,12 +3567,21 @@ impl LocalVisionEngine {
                 self.prev_hand_kps.extend_from_slice(&self.hand_kp_scratch);
             }
 
-            let event = self.gesture.detect_from_keypoints_dt(
-                &self.hand_kp_scratch,
-                face,
-                face_landmarks,
-                dt_ms,
-            );
+            let event = if invalid_hand_output {
+                let sentinel = [HandKeypoints {
+                    confidence: f32::NAN,
+                    ..Default::default()
+                }];
+                self.gesture
+                    .detect_from_keypoints_dt(&sentinel, face, face_landmarks, dt_ms)
+            } else {
+                self.gesture.detect_from_keypoints_dt(
+                    &self.hand_kp_scratch,
+                    face,
+                    face_landmarks,
+                    dt_ms,
+                )
+            };
             return GestureResult {
                 event,
                 hold_progress: self.gesture.hold_progress(),
@@ -3419,6 +3791,11 @@ impl AsyncVisionPipeline {
 
         prod.submitted = Instant::now();
         prod.source_size = (width, height);
+        // Idle eviction releases the worker's frame buffer, which swaps into `producer_slot`.
+        // Re-materialize capacity once on wake so submissions recover immediately.
+        if prod.bgra.len() < MAILBOX_MAX_BYTES {
+            prod.bgra.resize(MAILBOX_MAX_BYTES, 0);
+        }
         let Some((dw, dh)) = downscale_upright_bgra(
             bgra,
             width as usize,
@@ -3702,11 +4079,13 @@ fn vision_worker_loop(
 
     // Consumer-owned mailbox slot (completes the 3-slot triple buffer: producer / pending / consumer).
     let mut consumer = MailboxSlot::new();
-    // Pre-allocated 3-slot matte buffer pool so Arc reuse achieves zero steady-state allocations.
+    // Pre-allocated 3-slot matte buffer pool (lazily populated when segmentation runs and
+    // released on full idle so zero steady-state allocations occur while active and zero
+    // matte capacity is retained while idle).
     let mut matte_pool: [Arc<Vec<u8>>; 3] = [
-        Arc::new(vec![0u8; MATTE_BYTES]),
-        Arc::new(vec![0u8; MATTE_BYTES]),
-        Arc::new(vec![0u8; MATTE_BYTES]),
+        Arc::new(Vec::new()),
+        Arc::new(Vec::new()),
+        Arc::new(Vec::new()),
     ];
     let mut matte_cursor = 0usize;
     let mut last_process = Instant::now();
@@ -3751,6 +4130,14 @@ fn vision_worker_loop(
                         last_inference = None;
                         engine.release_sessions();
                         engine.reset();
+                        // Release worker-local frame & matte buffers while idle (producer/pending
+                        // slots stay pre-allocated so 60 FPS submissions never allocate).
+                        consumer.bgra = Vec::new();
+                        consumer.has_frame = false;
+                        for slot in &mut matte_pool {
+                            *slot = Arc::new(Vec::new());
+                        }
+                        matte_cursor = 0;
                         studio = Default::default();
                         brackets = Default::default();
                         last_bracket_generation = None;
@@ -3946,6 +4333,9 @@ fn vision_worker_loop(
             matte_cursor = (idx + 1) % matte_pool.len();
 
             if let Some(buf) = Arc::get_mut(&mut matte_pool[idx]) {
+                if buf.len() != MATTE_BYTES {
+                    buf.resize(MATTE_BYTES, 0);
+                }
                 if engine.segment_person_upright(frame_slice, consumer.width, consumer.height, buf)
                 {
                     Some(SegmentationMatte {
@@ -5026,5 +5416,257 @@ mod tests {
         assert!((out[mid] - 100.0).abs() < 1e-2);
         assert!((out[dw * dh + mid] - 150.0).abs() < 1e-2);
         assert!((out[2 * dw * dh + mid] - 200.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn fill_nchw_bgr_255_exact_2x_matches_general_bilinear_and_caches_padding() {
+        let (sw, sh, dw, dh) = (320usize, 180usize, 640usize, 640usize);
+        let mut bgra = vec![0u8; sw * sh * 4];
+        for y in 0..sh {
+            for x in 0..sw {
+                let i = (y * sw + x) * 4;
+                bgra[i] = ((x * 3 + y * 5) & 255) as u8;
+                bgra[i + 1] = ((x * 7 + y * 2) & 255) as u8;
+                bgra[i + 2] = ((x * 11 + y * 13) & 255) as u8;
+                bgra[i + 3] = 255;
+            }
+        }
+        let rect = fit_letterbox(sw, sh, dw, dh);
+        assert_eq!((rect.w, rect.h, rect.off_x, rect.off_y), (640, 360, 0, 140));
+
+        // Reference via general bilinear loop (different dimensions force non-2x path? Test direct formula).
+        let mut ref_buf = vec![0.0f32; 3 * dw * dh];
+        let plane = dw * dh;
+        let sx_scale = sw as f32 / rect.w as f32;
+        let sy_scale = sh as f32 / rect.h as f32;
+        for dy in 0..rect.h {
+            let fy = ((dy as f32 + 0.5) * sy_scale - 0.5).max(0.0);
+            let y0 = fy.floor().min((sh - 1) as f32) as usize;
+            let y1 = (y0 + 1).min(sh - 1);
+            let wy = (fy - y0 as f32).clamp(0.0, 1.0);
+            let inv_wy = 1.0 - wy;
+            for dx in 0..rect.w {
+                let fx = ((dx as f32 + 0.5) * sx_scale - 0.5).max(0.0);
+                let x0 = fx.floor().min((sw - 1) as f32) as usize;
+                let x1 = (x0 + 1).min(sw - 1);
+                let wx = (fx - x0 as f32).clamp(0.0, 1.0);
+                let inv_wx = 1.0 - wx;
+                let i00 = (y0 * sw + x0) * 4;
+                let i10 = (y0 * sw + x1) * 4;
+                let i01 = (y1 * sw + x0) * 4;
+                let i11 = (y1 * sw + x1) * 4;
+                let di = (rect.off_y + dy) * dw + rect.off_x + dx;
+                for c in 0..3 {
+                    let v0 = bgra[i00 + c] as f32 * inv_wx + bgra[i10 + c] as f32 * wx;
+                    let v1 = bgra[i01 + c] as f32 * inv_wx + bgra[i11 + c] as f32 * wx;
+                    ref_buf[c * plane + di] = v0 * inv_wy + v1 * wy;
+                }
+            }
+        }
+
+        let mut fast_buf = vec![99.0f32; 3 * dw * dh];
+        let mut cache = None;
+        let lb = fill_nchw_bgr_255_cached(&bgra, sw, sh, dw, dh, &mut fast_buf, &mut cache);
+        assert_eq!(lb, rect);
+        assert_eq!(cache, Some((sw, sh, rect)));
+        assert_eq!(
+            fast_buf[0], 0.0,
+            "top padding band must be zeroed on first call"
+        );
+        assert_eq!(
+            fast_buf[plane - 1],
+            0.0,
+            "bottom padding band must be zeroed"
+        );
+        let max_diff = ref_buf
+            .iter()
+            .zip(fast_buf.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert_eq!(
+            max_diff, 0.0,
+            "exact 2x bilinear path must be bit-identical"
+        );
+
+        // Second call with same letterbox must leave untouched padding sentinel alone.
+        fast_buf[0] = 42.0;
+        let _ = fill_nchw_bgr_255_cached(&bgra, sw, sh, dw, dh, &mut fast_buf, &mut cache);
+        assert_eq!(
+            fast_buf[0], 42.0,
+            "unchanged letterbox skips full-buffer zeroing"
+        );
+
+        // Changing source size must invalidate cache and re-zero padding.
+        let mut small = vec![128u8; 16 * 32 * 4];
+        small[3] = 255;
+        let _ = fill_nchw_bgr_255_cached(&small, 16, 32, dw, dh, &mut fast_buf, &mut cache);
+        assert_eq!(fast_buf[0], 0.0, "changed letterbox must re-zero padding");
+    }
+
+    #[test]
+    fn fill_rgb_01_cached_preserves_padding_and_lut_accuracy() {
+        let (sw, sh, dw, dh) = (2usize, 4usize, 8usize, 8usize);
+        let mut bgra = vec![0u8; sw * sh * 4];
+        for px in bgra.chunks_exact_mut(4) {
+            px.copy_from_slice(&[17, 128, 255, 255]);
+        }
+        let rect = fit_letterbox(sw, sh, dw, dh);
+
+        let mut nhwc = vec![5.0f32; dw * dh * 3];
+        let mut cache_nhwc = None;
+        fill_nhwc_rgb_01_cached(&bgra, sw, sh, dw, dh, rect, &mut nhwc, &mut cache_nhwc);
+        assert_eq!(nhwc[0], 0.0);
+        let mid = (4 * dw + 4) * 3;
+        assert!((nhwc[mid] - 1.0).abs() < 1e-6);
+        assert!((nhwc[mid + 1] - (128.0 / 255.0)).abs() < 1e-6);
+        assert!((nhwc[mid + 2] - (17.0 / 255.0)).abs() < 1e-6);
+        nhwc[0] = 7.0;
+        fill_nhwc_rgb_01_cached(&bgra, sw, sh, dw, dh, rect, &mut nhwc, &mut cache_nhwc);
+        assert_eq!(nhwc[0], 7.0);
+
+        let mut nchw = vec![5.0f32; dw * dh * 3];
+        let mut cache_nchw = None;
+        fill_nchw_rgb_01_cached(&bgra, sw, sh, dw, dh, rect, &mut nchw, &mut cache_nchw);
+        assert_eq!(nchw[0], 0.0);
+        let plane = dw * dh;
+        let idx = 4 * dw + 4;
+        assert!((nchw[idx] - 1.0).abs() < 1e-6);
+        assert!((nchw[plane + idx] - (128.0 / 255.0)).abs() < 1e-6);
+        assert!((nchw[2 * plane + idx] - (17.0 / 255.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn session_opt_levels_and_static_output_prealloc_invariants() {
+        // DirectML skips Level3/All CPU layout rewrites; CPU starts at All and avoids Level3.
+        assert_eq!(DML_OPT_LEVELS[0], GraphOptimizationLevel::Level2);
+        assert!(!DML_OPT_LEVELS.contains(&GraphOptimizationLevel::All));
+        assert!(!DML_OPT_LEVELS.contains(&GraphOptimizationLevel::Level3));
+        assert_eq!(CPU_OPT_LEVELS[0], GraphOptimizationLevel::All);
+        assert!(!CPU_OPT_LEVELS.contains(&GraphOptimizationLevel::Level3));
+
+        // Output preallocation accepts only static positive Float32 tensor shapes.
+        let static_f32 = ValueType::Tensor {
+            ty: TensorElementType::Float32,
+            shape: ort::value::Shape::from(vec![1i64, 144, 256, 1]),
+            dimension_symbols: ort::value::SymbolicDimensions::empty(4),
+        };
+        assert_eq!(
+            static_f32_output_dims(&static_f32),
+            Some(vec![1, 144, 256, 1])
+        );
+        let dynamic_f32 = ValueType::Tensor {
+            ty: TensorElementType::Float32,
+            shape: ort::value::Shape::from(vec![1i64, -1, 256, 1]),
+            dimension_symbols: ort::value::SymbolicDimensions::empty(4),
+        };
+        assert_eq!(static_f32_output_dims(&dynamic_f32), None);
+        let static_i64 = ValueType::Tensor {
+            ty: TensorElementType::Int64,
+            shape: ort::value::Shape::from(vec![1i64, 4]),
+            dimension_symbols: ort::value::SymbolicDimensions::empty(2),
+        };
+        assert_eq!(static_f32_output_dims(&static_i64), None);
+
+        // Named output index resolution handles reordered outputs cleanly.
+        let reordered = [
+            "kps_32", "kps_16", "kps_8", "bbox_32", "bbox_16", "bbox_8", "obj_32", "obj_16",
+            "obj_8", "cls_32", "cls_16", "cls_8",
+        ];
+        let idxs = resolve_named_output_indices(&reordered, YUNET_OUTPUT_NAMES).unwrap();
+        assert_eq!(idxs[0], 11);
+        assert_eq!(idxs[11], 0);
+        assert_eq!(
+            resolve_named_output_indices(&["a"], YUNET_OUTPUT_NAMES),
+            None
+        );
+    }
+
+    #[test]
+    fn idle_release_drops_all_hand_and_rotation_capacities() {
+        let mut engine = LocalVisionEngine::new(&VisionConfig::default());
+        assert_eq!(engine.tracked_palms.capacity(), 0);
+        assert_eq!(engine.palm_scratch.capacity(), 0);
+        assert_eq!(engine.hand_kp_scratch.capacity(), 0);
+        assert_eq!(engine.prev_hand_kps.capacity(), 0);
+        assert_eq!(engine.rotated_scratch.capacity(), 0);
+
+        engine.rotated_scratch.resize(MAILBOX_MAX_BYTES, 0);
+        engine.tracked_palms.reserve(4);
+        engine.palm_scratch.reserve(4);
+        engine.hand_kp_scratch.reserve(4);
+        engine.prev_hand_kps.reserve(4);
+        engine.release_sessions();
+
+        assert_eq!(engine.rotated_scratch.capacity(), 0);
+        assert_eq!(engine.tracked_palms.capacity(), 0);
+        assert_eq!(engine.palm_scratch.capacity(), 0);
+        assert_eq!(engine.hand_kp_scratch.capacity(), 0);
+        assert_eq!(engine.prev_hand_kps.capacity(), 0);
+    }
+
+    #[test]
+    fn selfie_matte_single_channel_fast_path_handles_probs_and_logits() {
+        let mut probs = vec![0.0f32; MATTE_BYTES];
+        let mut logits = vec![0.0f32; MATTE_BYTES];
+        for i in 0..MATTE_BYTES {
+            probs[i] = if i % 2 == 0 { 0.0 } else { 1.0 };
+            logits[i] = if i % 2 == 0 { -6.0 } else { 6.0 };
+        }
+        let mut out = vec![0u8; MATTE_BYTES];
+        assert!(decode_selfie_matte_tensor(
+            &[1, MATTE_HEIGHT as i64, MATTE_WIDTH as i64, 1],
+            &probs,
+            &mut out
+        ));
+        assert_eq!(out[0], 0);
+        assert_eq!(out[1], 255);
+        out.fill(0);
+        assert!(decode_selfie_matte_tensor(
+            &[1, 1, MATTE_HEIGHT as i64, MATTE_WIDTH as i64],
+            &logits,
+            &mut out
+        ));
+        assert!(out[0] <= 1);
+        assert!(out[1] >= 254);
+    }
+
+    #[test]
+    fn async_pipeline_recovers_after_idle_buffer_eviction() {
+        let cfg = VisionConfig {
+            disable_onnx: true,
+            ..VisionConfig::default()
+        };
+        let pipeline =
+            AsyncVisionPipeline::spawn_with_idle_timeout(cfg, None, Duration::from_millis(40));
+        let (w, h) = (64u32, 48u32);
+        let frame = vec![128u8; w as usize * h as usize * 4];
+        assert!(pipeline.submit_frame_bgra(&frame, w, h, 0, true, false, false));
+
+        // Wait for the initial frame to be processed, then exceed idle_timeout so the
+        // worker evicts `consumer.bgra`.
+        let mut seq_before = 0u64;
+        for _ in 0..40 {
+            let s = pipeline.latest_results().frame_seq;
+            if s > 0 {
+                seq_before = s;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(seq_before > 0, "worker must process initial frame");
+        std::thread::sleep(Duration::from_millis(120));
+
+        // Submit multiple frames so the evicted empty buffer circulates through
+        // `mb.pending` and `producer_slot` and must be restored on wake.
+        let mut seq_after = seq_before;
+        for _ in 0..6 {
+            assert!(pipeline.submit_frame_bgra(&frame, w, h, 0, true, false, false));
+            std::thread::sleep(Duration::from_millis(50));
+            seq_after = pipeline.latest_results().frame_seq;
+        }
+        assert!(
+            seq_after >= seq_before + 3,
+            "pipeline must keep accepting and processing frames after idle eviction: before={seq_before}, after={seq_after}"
+        );
     }
 }
