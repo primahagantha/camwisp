@@ -1773,6 +1773,14 @@ impl GestureDetector {
                 gesture = HandGesture::None;
                 any_ambiguous = true;
             }
+            if gesture == HandGesture::PinchOk && !has_pinch_contact(hand) {
+                // A near pinch interrupts the hold and cannot rearm a fired pose.
+                if self.current_candidate == HandGesture::PinchOk {
+                    self.interrupt_hold();
+                }
+                gesture = HandGesture::None;
+                any_ambiguous = true;
+            }
             if ambiguous && gesture == HandGesture::None {
                 any_ambiguous = true;
             }
@@ -3362,6 +3370,17 @@ pub fn extract_keypoint_features(kp: &HandKeypoints) -> Option<[f32; KP_FEATURES
     } else {
         None
     }
+}
+
+fn has_pinch_contact(hand: &HandKeypoints) -> bool {
+    const MAX_TIP_GAP_PER_PALM: f32 = 0.42;
+    let crop = &hand.lm_crop;
+    let world = &hand.lm_world;
+    let crop_scale = norm2_xy(crop[0], crop[9]);
+    let world_scale = norm3(sub3(world[0], world[9]));
+    crop_scale > 1e-4
+        && norm2_xy(crop[4], crop[8]) < MAX_TIP_GAP_PER_PALM * crop_scale
+        && norm3(sub3(world[4], world[8])) < MAX_TIP_GAP_PER_PALM * world_scale
 }
 
 /// Evaluates the embedded 8 KB 2-layer ReLU MLP (`34 -> 48 -> 7`) with zero heap allocations.

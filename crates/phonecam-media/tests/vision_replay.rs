@@ -109,6 +109,53 @@ fn extended_poses_are_silent_in_core_three_and_fire_once_in_all_six() {
 }
 
 #[test]
+fn near_pinch_interrupts_hold_and_requires_release_after_firing() {
+    let pinch = synthetic_keypoints(28, true);
+    let mut near = pinch;
+    near.lm_crop[4][0] += 34.0;
+    for mode in [GestureMode::AllSix, GestureMode::StudioSixteen] {
+        let mut detector = GestureDetector::with_mode(mode);
+        for _ in 0..10 {
+            detector.detect_from_keypoints_dt(&[], None, None, 100);
+        }
+        for _ in 0..4 {
+            assert!(
+                !detector
+                    .detect_from_keypoints_dt(&[pinch], None, None, 100)
+                    .triggered
+            );
+        }
+        let event = detector.detect_from_keypoints_dt(&[near], None, None, 100);
+        assert!(!event.triggered);
+        assert!(event.ambiguous);
+        for _ in 0..4 {
+            assert!(
+                !detector
+                    .detect_from_keypoints_dt(&[pinch], None, None, 100)
+                    .triggered
+            );
+        }
+        let event = detector.detect_from_keypoints_dt(&[pinch], None, None, 100);
+        assert_eq!(event.gesture, HandGesture::PinchOk);
+        assert!(event.triggered);
+        for _ in 0..20 {
+            assert!(
+                !detector
+                    .detect_from_keypoints_dt(&[near], None, None, 100)
+                    .triggered
+            );
+        }
+        for _ in 0..8 {
+            assert!(
+                !detector
+                    .detect_from_keypoints_dt(&[pinch], None, None, 100)
+                    .triggered
+            );
+        }
+    }
+}
+
+#[test]
 fn thumbs_up_pixel_classifier_is_gated_by_gesture_mode() {
     let (w, h) = (320, 240);
     let mut frame = solid_bgra(w, h, 50, 50, 50);
