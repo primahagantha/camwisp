@@ -94,10 +94,17 @@ impl Session {
         );
         Ok(session)
     }
-    fn report(&self, mailbox: &Mailbox, requested: Option<usize>, warning: Option<&'static str>) {
+    fn report(
+        &self,
+        mailbox: &Mailbox,
+        requested: Option<usize>,
+        active: Option<usize>,
+        warning: Option<&'static str>,
+    ) {
         let state = Driver {
             modes: self.modes.iter().map(Mode::label).collect(),
             requested,
+            active,
             actual: format!("DirectShow · {}", self.actual.label()),
             warning,
             properties: self.properties.values(),
@@ -128,7 +135,9 @@ pub(super) fn capture(
     let link = device.link.encode_utf16().chain([0]).collect::<Vec<_>>();
     let mut session = Session::open(&link, None)?;
     let mut requested = None;
-    session.report(mailbox, None, None);
+    let mut active = None;
+    let mut saved_manual: Vec<(&'static str, i32)> = Vec::new();
+    session.report(mailbox, None, None, None);
     let mut packed = Vec::new();
     let mut nv12 = Vec::new();
     let mut chroma = Vec::new();
@@ -148,24 +157,30 @@ pub(super) fn capture(
             }
             if let Request::Format(index) = request {
                 if let Some(mode) = session.modes.get(index).copied() {
+                    let prev_active = active;
                     requested = Some(index);
                     let previous = session.actual;
+                    saved_manual = session.properties.snapshot_manual();
                     drop(session);
                     session = match Session::open(&link, Some(&mode)) {
                         Ok(s) => {
-                            trial = Some(previous);
+                            s.properties.restore_manual(&saved_manual);
+                            trial = Some((previous, prev_active));
                             s
                         }
                         Err(_) => {
                             warning = Some("Format rejected. Restored previous format.");
-                            Session::open(&link, Some(&previous))?
+                            requested = prev_active;
+                            let restored = Session::open(&link, Some(&previous))?;
+                            restored.properties.restore_manual(&saved_manual);
+                            restored
                         }
                     };
                     last = Instant::now();
                 }
             }
             if trial.is_none() {
-                session.report(mailbox, requested, warning);
+                session.report(mailbox, requested, active, warning);
             }
         }
         let (w, h) = (session.actual.w as u32, session.actual.h as u32);
@@ -177,19 +192,24 @@ pub(super) fn capture(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        if let Some(previous) = trial {
+        if let Some((previous, prev_active)) = trial {
             if sample == 1 {
+                active = requested;
                 trial = None;
-                session.report(mailbox, requested, None);
+                session.report(mailbox, requested, active, None);
             } else if sample < 0 || last.elapsed() >= first_sample_timeout(session.actual.interval)
             {
                 drop(session);
                 session = Session::open(&link, Some(&previous))?;
+                session.properties.restore_manual(&saved_manual);
+                active = prev_active;
+                requested = prev_active;
                 trial = None;
                 last = Instant::now();
                 session.report(
                     mailbox,
                     requested,
+                    active,
                     Some("No video in this format. Restored previous format."),
                 );
                 continue;

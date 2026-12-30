@@ -82,7 +82,7 @@ fn webcam_cadence_counts_submissions_without_repeating_stalled_frames() {
     );
 }
 
-fn webcam_alert(rt: &Runtime, message: &'static str, warning: bool) {
+fn webcam_alert(rt: &Runtime, message: &str, warning: bool) {
     rt.state.lock().set_toast(message, 4000);
     rt.bump_state_version();
     if let Some(tray) = rt.tray.lock().as_ref() {
@@ -127,6 +127,9 @@ struct Session {
     runtime: Arc<Runtime>,
     stop: Arc<AtomicBool>,
     published: Arc<AtomicBool>,
+    output_since: Option<Instant>,
+    last_vcam_error: Option<String>,
+    last_local_toast: Option<String>,
     worker: thread::JoinHandle<anyhow::Result<()>>,
 }
 
@@ -225,6 +228,9 @@ impl Controller {
             runtime,
             stop,
             published,
+            output_since: None,
+            last_vcam_error: None,
+            last_local_toast: None,
             worker,
         });
     }
@@ -406,9 +412,12 @@ impl Controller {
             SideEffect::LocalOutput(enabled) => {
                 if let Some(s) = self
                     .session
-                    .as_ref()
+                    .as_mut()
                     .filter(|s| !s.stop.load(Ordering::Acquire))
                 {
+                    let prev_err = s.last_vcam_error.take();
+                    s.runtime.reset_vcam_retry();
+                    s.output_since = (*enabled).then(Instant::now);
                     s.runtime.vcam_enabled.store(*enabled, Ordering::Release);
                     if !enabled {
                         s.runtime.publish_disconnected_slate("Local output paused");
@@ -418,6 +427,9 @@ impl Controller {
                         if let Some(i) = &mut app.inputs {
                             i.preview_only = !*enabled;
                             i.published = false;
+                            if prev_err.is_some() && i.message == prev_err {
+                                i.message = None;
+                            }
                             cx.notify();
                         }
                     });
@@ -451,7 +463,30 @@ impl Controller {
                     s.runtime.clear_gesture_calibration(*g);
                 }
             }
+            SideEffect::RestartVcam if self.local => {
+                if let Some(s) = self.session.as_mut() {
+                    let prev_err = s.last_vcam_error.take();
+                    s.runtime.reset_vcam_retry();
+                    s.output_since = s
+                        .runtime
+                        .vcam_enabled
+                        .load(Ordering::Acquire)
+                        .then(Instant::now);
+                    if prev_err.is_some() {
+                        let _ = window.update(cx, |app, _, cx| {
+                            if let Some(i) = &mut app.inputs {
+                                if i.message == prev_err {
+                                    i.message = None;
+                                    cx.notify();
+                                }
+                            }
+                        });
+                    }
+                }
+                return false;
+            }
             SideEffect::SetTab(_)
+            | SideEffect::RestartVcam
             | SideEffect::SelectPcInput(_)
             | SideEffect::RefreshMicInputs
             | SideEffect::SelectMicDevice(_)
@@ -577,6 +612,8 @@ impl Controller {
                         i.published = false;
                         if let Some(message) = failure {
                             i.message = Some(message.into());
+                        } else if s.last_vcam_error.is_some() && i.message == s.last_vcam_error {
+                            i.message = None;
                         }
                         if let Some(root) = &app.focus_handle {
                             w.focus(root, cx);
@@ -624,6 +661,67 @@ impl Controller {
                     }
                 });
             }
+            // Check output errors independently of preview frame delivery so a failed
+            // or rejected framebus write surfaces immediately in toolbar and panel.
+            let published = s.published.load(Ordering::Acquire);
+            let output_wanted =
+                !s.stop.load(Ordering::Acquire) && s.runtime.vcam_enabled.load(Ordering::Acquire);
+            if published {
+                s.output_since = None;
+            } else if output_wanted && s.output_since.is_none() {
+                s.output_since = Some(Instant::now());
+            }
+            let live_vcam_err = if output_wanted && !published {
+                s.runtime.vcam_error.lock().clone().or_else(|| {
+                    (s.first_frame
+                        && s.output_since
+                            .is_some_and(|t| t.elapsed() >= Duration::from_millis(750)))
+                    .then(|| "Could not write frame to CamWisp Camera.".to_string())
+                })
+            } else {
+                None
+            };
+            let new_vcam_err = if live_vcam_err != s.last_vcam_error {
+                let prev = std::mem::replace(&mut s.last_vcam_error, live_vcam_err.clone());
+                if let Some(ref err) = live_vcam_err {
+                    webcam_alert(rt, err, true);
+                }
+                Some((prev, live_vcam_err))
+            } else {
+                None
+            };
+            // Expire and forward non-gesture toasts from the local webcam runtime
+            // (calibration saved/incomplete/disk errors) into the master toast slot
+            // so repeated identical toasts are never suppressed.
+            let local_toast_to_forward = {
+                let mut state = s.runtime.state.lock();
+                state.expire_toast_if_due(phonecam_core::session::now_ms());
+                state
+                    .toast
+                    .as_deref()
+                    .filter(|t| Some(*t) != state.gesture_action.as_deref())
+                    .map(ToOwned::to_owned)
+            };
+            if local_toast_to_forward != s.last_local_toast {
+                s.last_local_toast = local_toast_to_forward.clone();
+                if let Some(ref msg) = local_toast_to_forward {
+                    rt.state.lock().set_toast(msg.clone(), 2_500);
+                    rt.bump_state_version();
+                }
+            }
+            if let Some((prev, next)) = new_vcam_err {
+                let _ = window.update(cx, |app, _, cx| {
+                    if let Some(i) = &mut app.inputs {
+                        i.published = !i.preview_only && published;
+                        if let Some(err) = next {
+                            i.message = Some(err);
+                        } else if prev.is_some() && i.message == prev {
+                            i.message = None;
+                        }
+                        cx.notify();
+                    }
+                });
+            }
             if let Some(f) = frame {
                 if !s.first_frame {
                     s.first_frame = true;
@@ -650,18 +748,23 @@ impl Controller {
                             .clone_from(&state.gesture_candidate);
                         app.state.gesture_hold_progress = state.gesture_hold_progress;
                         app.state.gesture_score = state.gesture_score;
+                        app.state.gesture_action.clone_from(&state.gesture_action);
+                        app.state.gesture_action_live = state.gesture_action.is_some();
                         app.state.calibrating_gesture = state.calibrating_gesture;
                         app.state.calibration_samples = state.calibration_samples;
                         app.state.prototype_counts = state.prototype_counts;
                         app.state.keypoint_gestures = state.keypoint_gestures;
                         app.state.background_output = state.background_output;
+                        app.state
+                            .portrait_bokeh_status
+                            .clone_from(&state.portrait_bokeh_status);
                         app.state.zebra_report = state.zebra_report;
                         app.state.tracking_locked = state.tracking_locked;
                         app.state.ml_status.clone_from(&state.ml_status);
                         if i.feedback != state.gesture_action {
                             i.feedback = state.gesture_action.clone();
                         }
-                        i.published = !i.preview_only && s.published.load(Ordering::Acquire);
+                        i.published = !i.preview_only && published;
                     }
                     cx.notify();
                 });

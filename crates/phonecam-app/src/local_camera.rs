@@ -328,6 +328,142 @@ fn copy_frame(sample: &IMFSample, dst: &mut [u8]) -> Result<()> {
     Ok(())
 }
 
+struct SendSample(IMFSample);
+
+// SAFETY: Both `capture()` and Media Foundation's async callback pool operate inside
+// the process MTA (`COINIT_MULTITHREADED`), and `ReadSlot` transfers exclusive ownership
+// of the refcounted `IMFSample` under a `Mutex` from `OnReadSample` to the capture thread.
+unsafe impl Send for SendSample {}
+
+#[derive(Default)]
+struct ReadSlot {
+    result: Option<(windows::core::HRESULT, u32, Option<SendSample>)>,
+    flushed: bool,
+    closed: bool,
+}
+
+pub(super) struct AsyncReaderState {
+    slot: parking_lot::Mutex<ReadSlot>,
+    cv: parking_lot::Condvar,
+}
+
+impl AsyncReaderState {
+    fn new() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            slot: parking_lot::Mutex::new(ReadSlot::default()),
+            cv: parking_lot::Condvar::new(),
+        })
+    }
+
+    fn reset_for_read(&self) {
+        let mut guard = self.slot.lock();
+        guard.result = None;
+        guard.flushed = false;
+    }
+
+    fn wait_flush(&self, reader: &IMFSourceReader, stream: u32, timeout: std::time::Duration) {
+        {
+            let mut guard = self.slot.lock();
+            guard.flushed = false;
+        }
+        // SAFETY: Reader is live on its owning thread. OnFlush signals `cv`.
+        if unsafe { reader.Flush(stream) }.is_err() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.slot.lock();
+        while !guard.flushed {
+            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            self.cv.wait_for(&mut guard, remaining);
+        }
+    }
+
+    fn close(&self, reader: &IMFSourceReader, stream: u32, already_flushed: bool) {
+        if !already_flushed {
+            self.wait_flush(reader, stream, std::time::Duration::from_millis(250));
+        }
+        let mut guard = self.slot.lock();
+        guard.closed = true;
+        guard.result = None;
+    }
+
+    fn read_sample(
+        &self,
+        reader: &IMFSourceReader,
+        stream: u32,
+        stop: &AtomicBool,
+        timeout: std::time::Duration,
+    ) -> Result<Option<(u32, Option<IMFSample>)>> {
+        self.reset_for_read();
+        // SAFETY: Async reader returns immediately and delivers completion on `ReaderCallback`.
+        unsafe {
+            reader
+                .ReadSample(stream, 0, None, None, None, None)
+                .context("Read video frame")?;
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.slot.lock();
+        loop {
+            if stop.load(Ordering::Acquire) {
+                drop(guard);
+                self.wait_flush(reader, stream, std::time::Duration::from_millis(250));
+                return Ok(None);
+            }
+            if let Some((hr, flags, sample)) = guard.result.take() {
+                drop(guard);
+                hr.ok().context("Camera sample delivery failed")?;
+                return Ok(Some((flags, sample.map(|s| s.0))));
+            }
+            if std::time::Instant::now() >= deadline {
+                drop(guard);
+                self.wait_flush(reader, stream, std::time::Duration::from_millis(250));
+                anyhow::bail!("Camera stopped delivering frames");
+            }
+            self.cv
+                .wait_for(&mut guard, std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+#[windows::core::implement(IMFSourceReaderCallback)]
+struct ReaderCallback(std::sync::Arc<AsyncReaderState>);
+
+impl IMFSourceReaderCallback_Impl for ReaderCallback_Impl {
+    fn OnReadSample(
+        &self,
+        hrstatus: windows::core::HRESULT,
+        _dwstreamindex: u32,
+        dwstreamflags: u32,
+        _lltimestamp: i64,
+        psample: windows::core::Ref<IMFSample>,
+    ) -> windows::core::Result<()> {
+        let mut guard = self.0.slot.lock();
+        if !guard.closed {
+            let sample = psample.as_ref().cloned().map(SendSample);
+            guard.result = Some((hrstatus, dwstreamflags, sample));
+        }
+        self.0.cv.notify_all();
+        Ok(())
+    }
+
+    fn OnFlush(&self, _dwstreamindex: u32) -> windows::core::Result<()> {
+        let mut guard = self.0.slot.lock();
+        guard.flushed = true;
+        self.0.cv.notify_all();
+        Ok(())
+    }
+
+    fn OnEvent(
+        &self,
+        _dwstreamindex: u32,
+        _pevent: windows::core::Ref<IMFMediaEvent>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn capture(
     device: &Device,
     stop: &AtomicBool,
@@ -354,15 +490,19 @@ pub fn capture(
             }
             Err(err) => return Err(err).context("Activate video source"),
         };
+        let async_state = AsyncReaderState::new();
         let result = (|| -> Result<()> {
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            let callback: IMFSourceReaderCallback = ReaderCallback(async_state.clone()).into();
             let attrs = attributes()?;
-            // SAFETY: The reader and media types remain live for negotiation.
+            // SAFETY: The reader retains `callback` via COM refcounting; `callback` only holds
+            // an `Arc<AsyncReaderState>` with no borrowed stack pointers.
             let reader = unsafe {
                 attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+                attrs.SetUnknown(&MF_SOURCE_READER_ASYNC_CALLBACK, &callback)?;
                 MFCreateSourceReaderFromMediaSource(&source, &attrs).context("Open video reader")?
             };
-            // SAFETY: Synchronous negotiation on the reader's owning thread.
+            // SAFETY: Synchronous negotiation on the reader's owning thread before any ReadSample.
             let (mut yuy2, mut w, mut h) = negotiate(|subtype| unsafe {
                 let format = MFCreateMediaType()?;
                 format.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -381,22 +521,23 @@ pub fn capture(
             let mut nv12 = vec![0; n + n / 2];
             let mut chroma = vec![0; n / 2];
             let mut controls = controls::Controls::open(&source, &reader, stream, mailbox)?;
+            let mut got_first = false;
+            let mut already_flushed = false;
             while !stop.load(Ordering::Acquire) {
-                if let Some(format) = controls.poll(&reader, stream, mailbox)? {
+                if let Some(format) = controls.poll(&reader, stream, mailbox, Some(&async_state))? {
                     (yuy2, w, h) = format;
                     let n = pixels(w, h)?;
                     packed.resize(if yuy2 { 2 * n } else { 0 }, 0);
                     nv12.resize(n + n / 2, 0);
                     chroma.resize(n / 2, 0);
                 }
-                let mut flags = 0;
-                let mut sample = None;
-                // SAFETY: Synchronous reader writes only to the local out parameters.
-                unsafe {
-                    reader
-                        .ReadSample(stream, 0, None, Some(&mut flags), None, Some(&mut sample))
-                        .context("Read video frame")?;
-                }
+                let timeout = std::time::Duration::from_secs(if got_first { 3 } else { 15 });
+                let Some((flags, sample)) =
+                    async_state.read_sample(&reader, stream, stop, timeout)?
+                else {
+                    already_flushed = true;
+                    break;
+                };
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -405,6 +546,7 @@ pub fn capture(
                     "Camera stopped or changed format"
                 );
                 if let Some(sample) = sample {
+                    got_first = true;
                     if yuy2 {
                         copy_frame(&sample, &mut packed)?;
                         unpack_yuy2(&packed, &mut nv12, w, h)?;
@@ -420,9 +562,15 @@ pub fn capture(
                     )?;
                 }
             }
+            async_state.close(&reader, stream, already_flushed);
             Ok(())
         })();
-        // SAFETY: The reader has dropped. Release the activation on the same thread.
+        {
+            let mut guard = async_state.slot.lock();
+            guard.closed = true;
+            guard.result = None;
+        }
+        // SAFETY: The reader has dropped after flushing. Release the activation on the same thread.
         unsafe {
             let _ = handle.ShutdownObject();
         }

@@ -548,6 +548,8 @@ fn private_eco_preserves_chroma_and_never_publishes_a_reduced_frame() {
 pub struct PublishScratch {
     /// I420/NV12 at the decoded size, for the scale path.
     pub source: Vec<u8>,
+    /// Reusable aspect-preserving letterbox/pillarbox staging buffer for `nv12::scale_fit`.
+    pub scale_fit_buf: Vec<u8>,
     /// The BGRA buffer being filled.
     pub bgra: Vec<u8>,
     /// Reusable BGRA staging buffer when rotation or mirror transforms are active.
@@ -856,6 +858,7 @@ impl Default for PublishScratch {
     fn default() -> Self {
         Self {
             source: Vec::new(),
+            scale_fit_buf: Vec::new(),
             bgra: Vec::new(),
             transformed: Vec::new(),
             auto_framing_scratch: Vec::new(),
@@ -3456,6 +3459,9 @@ impl Runtime {
                 }
             }
         }
+        if let Some(w) = writer.as_mut() {
+            w.set_transform(mirror, rotation);
+        }
         writer.as_mut()
     }
 
@@ -3599,11 +3605,10 @@ impl Runtime {
                 scratch.last_gesture_event_id = gesture_event.event_id;
             }
             if self.rehearsal.load(Ordering::Acquire) {
+                let label = format!("Practice: {}", gesture_event.gesture.display_name());
                 let mut state = self.state.lock();
-                state.gesture_action = Some(format!(
-                    "Practice: {}",
-                    gesture_event.gesture.display_name()
-                ));
+                state.set_toast(label.clone(), 2500);
+                state.gesture_action = Some(label);
                 state.active_gesture = None;
                 state.gesture_hold_progress = 0.;
                 state.gesture_candidate = None;
@@ -4013,13 +4018,14 @@ impl Runtime {
                         if phonecam_media::write_planes_nv12(&planes, &mut scratch.source) {
                             scratch.commit =
                                 Some(writer.publish_with(pts_us, FrameState::Live, None, |dst| {
-                                    phonecam_framebus::nv12::scale(
+                                    phonecam_framebus::nv12::scale_fit(
                                         &scratch.source,
                                         planes.width,
                                         planes.height,
                                         dst,
                                         out_width,
                                         out_height,
+                                        &mut scratch.scale_fit_buf,
                                     );
                                     true
                                 }));
@@ -4200,21 +4206,30 @@ impl Runtime {
                     if let Some(label) = snap.studio_label {
                         self.sync_hold_label(scratch, Some(label), snap.hold_progress, None);
                         if let Some(action) = snap.studio_action.filter(|_| is_new_vision_frame) {
-                            let msg =
-                                self.studio_command(scratch, action, snap.presenter, rotation, now);
-                            self.gesture_action_expires_at_ms
-                                .store(now_ms().saturating_add(2500), Ordering::Relaxed);
-                            {
-                                let mut state = self.state.lock();
-                                state.active_gesture = None;
-                                let label = match action {
+                            let label = if self.rehearsal.load(Ordering::Acquire) {
+                                format!("Practice: {label}")
+                            } else {
+                                let msg = self.studio_command(
+                                    scratch,
+                                    action,
+                                    snap.presenter,
+                                    rotation,
+                                    now,
+                                );
+                                match action {
                                     phonecam_media::StudioAction::Closer
                                     | phonecam_media::StudioAction::Wider
                                     | phonecam_media::StudioAction::Pinch(_) => {
                                         format!("{msg} · {:.2}×", scratch.tracker.target_zoom)
                                     }
                                     _ => msg.to_string(),
-                                };
+                                }
+                            };
+                            self.gesture_action_expires_at_ms
+                                .store(now_ms().saturating_add(2500), Ordering::Relaxed);
+                            {
+                                let mut state = self.state.lock();
+                                state.active_gesture = None;
                                 state.set_toast(label.clone(), 2500);
                                 state.gesture_action = Some(label);
                             }
@@ -4510,13 +4525,14 @@ impl Runtime {
                         );
                         scratch.commit =
                             Some(writer.publish_with(pts_us, FrameState::Live, None, |dst| {
-                                phonecam_framebus::nv12::scale(
+                                phonecam_framebus::nv12::scale_fit(
                                     &scratch.source,
                                     planes.width,
                                     planes.height,
                                     dst,
                                     out_width,
                                     out_height,
+                                    &mut scratch.scale_fit_buf,
                                 );
                                 true
                             }));
@@ -6815,6 +6831,12 @@ impl Runtime {
             }
         }
         self.bump_state_version();
+    }
+
+    /// Clears any cached framebus-open error and backoff so the next frame retries immediately.
+    pub fn reset_vcam_retry(&self) {
+        *self.vcam_error.lock() = None;
+        self.framebus_open_state.lock().reset_retry();
     }
 
     /// Enables or disables the virtual camera, running COM registration on a background thread.

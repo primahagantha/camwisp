@@ -66,6 +66,7 @@ windows = { workspace = true, features = [
     "Win32_Media_KernelStreaming",
     "Win32_System_Com",
 ] }
+windows-core = "0.101"
 
 
 [dev-dependencies]

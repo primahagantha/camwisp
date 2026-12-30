@@ -122,12 +122,17 @@ fn select(
     reader: &IMFSourceReader,
     stream: u32,
     source: &IMFMediaType,
+    async_state: Option<&AsyncReaderState>,
 ) -> Result<(bool, u32, u32)> {
-    // SAFETY: Synchronised between ReadSample calls, using native types from this reader only.
+    // SAFETY: Flushed before format change, using native types from this reader only.
     unsafe {
         let size = source.GetUINT64(&MF_MT_FRAME_SIZE)?;
         let rate = source.GetUINT64(&MF_MT_FRAME_RATE)?;
-        reader.Flush(stream)?;
+        if let Some(state) = async_state {
+            state.wait_flush(reader, stream, std::time::Duration::from_millis(500));
+        } else {
+            reader.Flush(stream)?;
+        }
         reader.SetCurrentMediaType(stream, None, source)?;
         negotiate(|subtype| {
             let mt = MFCreateMediaType()?;
@@ -219,6 +224,23 @@ impl Properties {
             .filter_map(|(id, (label, c))| c.read(label).map(|p| (id, p)))
             .collect()
     }
+    pub(super) fn snapshot_manual(&self) -> Vec<(&'static str, i32)> {
+        self.0
+            .iter()
+            .filter_map(|(label, c)| c.read(label).filter(|p| !p.auto).map(|p| (*label, p.value)))
+            .collect()
+    }
+    pub(super) fn restore_manual(&self, saved: &[(&'static str, i32)]) {
+        for &(label, value) in saved {
+            if let Some((_, c)) = self.0.iter().find(|(name, _)| *name == label) {
+                if let Some(cur) = c.read(label) {
+                    if allowed(&cur, Some(value)) {
+                        let _ = c.set(value, false);
+                    }
+                }
+            }
+        }
+    }
     pub(super) fn adjust(&self, index: usize, value: Option<i32>) -> Option<&'static str> {
         let Some((label, c)) = self.0.get(index) else {
             return Some("Control unavailable.");
@@ -244,7 +266,7 @@ pub(super) struct Controls {
     modes: Vec<(String, IMFMediaType)>,
     properties: Properties,
     requested: Option<usize>,
-    previous: Option<usize>,
+    active: Option<usize>,
     original: IMFMediaType,
 }
 
@@ -277,7 +299,7 @@ impl Controls {
             modes,
             properties,
             requested: None,
-            previous: None,
+            active: None,
             original,
         };
         controls.report(reader, stream, mailbox, None);
@@ -299,6 +321,7 @@ impl Controls {
         let state = Driver {
             modes: self.modes.iter().map(|(label, _)| label.clone()).collect(),
             requested: self.requested,
+            active: self.active,
             actual,
             properties,
             warning,
@@ -310,6 +333,7 @@ impl Controls {
         reader: &IMFSourceReader,
         stream: u32,
         mailbox: &Mailbox,
+        async_state: Option<&AsyncReaderState>,
     ) -> Result<Option<(bool, u32, u32)>> {
         let Some(request) = mailbox.pending.lock().pop_front() else {
             return Ok(None);
@@ -322,15 +346,16 @@ impl Controls {
             Request::Format(index) => {
                 if let Some((_, mt)) = self.modes.get(index) {
                     self.requested = Some(index);
-                    resize = Some(match select(reader, stream, mt) {
+                    resize = Some(match select(reader, stream, mt, async_state) {
                         Ok(format) => {
-                            self.previous = Some(index);
+                            self.active = Some(index);
                             format
                         }
                         Err(_) => {
                             warning = Some("Format unavailable. Restored the previous format.");
-                            if let Some(prev) = self.previous {
-                                select(reader, stream, &self.modes[prev].1)?
+                            self.requested = self.active;
+                            if let Some(prev) = self.active {
+                                select(reader, stream, &self.modes[prev].1, async_state)?
                             } else {
                                 // SAFETY: Restore the exact output type captured at initial negotiation.
                                 unsafe {

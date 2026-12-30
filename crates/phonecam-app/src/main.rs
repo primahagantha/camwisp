@@ -128,7 +128,10 @@ fn main() -> anyhow::Result<()> {
         let runtime = Runtime::new(&settings);
         logging::bind_runtime(runtime.clone());
         #[cfg(windows)]
-        runtime.refresh_mic_inputs();
+        {
+            runtime.refresh_mic_inputs();
+            runtime.start_device_checks();
+        }
         if settings.auto_update_check {
             runtime.check_for_updates();
         }
@@ -732,7 +735,7 @@ fn start_ui_pump(
                             rt.return_buffer(recycled);
                         }
                     }
-                    app.set_state(snapshot);
+                    app.apply_master_state(snapshot);
                 }
                 if let Some(frame) = frame {
                     if app.inputs.is_none() && app.state.settings.preview_enabled {
@@ -1577,14 +1580,19 @@ fn handle_tray_command(
             let mut menu = tray::build_menu(&state);
             view.update(cx, |app, _| {
                 if let Some(i) = &app.inputs {
+                    let vcam_ok = app.state.vcam_registered();
                     menu.local_input = true;
                     menu.streaming = i.selected.is_some();
                     menu.stream_enabled = menu.streaming && !i.stopping;
                     menu.stream_label = "Stop camera".into();
                     menu.status = if i.stopping {
                         "Stopping camera"
-                    } else if i.published {
+                    } else if i.published && vcam_ok {
                         "Sending video"
+                    } else if !i.preview_only && i.message.is_some() {
+                        "Output error"
+                    } else if !i.preview_only && !vcam_ok {
+                        "Driver missing"
                     } else if menu.streaming {
                         "Preview"
                     } else {
@@ -1595,8 +1603,10 @@ fn handle_tray_command(
                         .selected
                         .clone()
                         .unwrap_or_else(|| "Choose an input".into());
-                    menu.vcam = if i.published {
+                    menu.vcam = if i.published && vcam_ok {
                         "CamWisp Camera"
+                    } else if !i.preview_only && !vcam_ok {
+                        "Not registered"
                     } else {
                         "Output off"
                     }
