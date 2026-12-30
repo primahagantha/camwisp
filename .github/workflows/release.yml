@@ -123,9 +123,19 @@ jobs:
       - name: Accept Android SDK licenses
         shell: bash
         run: |
-          # sdkmanager closes the pipe when it finishes, which can give yes SIGPIPE.
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found under $SDK_ROOT/cmdline-tools or PATH"
+            exit 1
+          fi
+          # sdkmanager closes stdin when done, which can send SIGPIPE to yes.
           set +o pipefail
-          yes | sdkmanager --licenses
+          yes | "$SDKMANAGER" --licenses
+          exit "${PIPESTATUS[1]}"
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
