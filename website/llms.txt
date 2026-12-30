@@ -13,7 +13,7 @@ Use the release notes for version-specific claims. Linux support is experimental
 
 ## CamWisp 1.8.0 Performance
 
-[Microphone setup](https://primahagantha.github.io/camwisp/docs.html#audio-input) covers Android audio and the Windows communications microphone. Echo cancellation is optional for PC input. Hardware H.264 decoding is opt-in. [Test results](https://github.com/primahagantha/camwisp/blob/v1.8.0/docs/performance-1.8.md) include device limitations.
+[Microphone setup](https://primahagantha.github.io/camwisp/docs.html#audio-input) covers Android audio and the Windows communications microphone. Echo cancellation is optional for PC input. Hardware H.264 decoding is opt-in. Refer to the [measurement protocol](https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md) for local verification steps.
 
 ## CamWisp 1.8.1 camera stability
 - Start with Auto or 720p30 if software encoding falls behind. Frame rate and switching time depend on the source, connection and computer. Studio 16 gesture controls remain experimental.

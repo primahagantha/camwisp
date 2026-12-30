@@ -17,6 +17,8 @@ class PagesTests(unittest.TestCase):
         deploy = (SITE.parent / ".github/workflows/pages.yml").read_text(encoding="utf-8")
         for page in (home, readme, deploy, (SITE / "docs.html").read_text(encoding="utf-8")):
             self.assertNotIn("camwisp-preview.png", page)
+        for page in (home, (SITE / "docs.html").read_text(encoding="utf-8"), (SITE / "llms.txt").read_text(encoding="utf-8")):
+            self.assertNotIn("performance-1.8.md", page)
         for screen in ("desktop", "android", "android-camera"):
             path = f"assets/camwisp-{screen}.png"
             self.assertIn(path, readme)
