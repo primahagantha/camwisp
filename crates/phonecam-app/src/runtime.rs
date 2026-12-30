@@ -4025,6 +4025,11 @@ impl Runtime {
                                 }));
                         }
                     }
+                    if matches!(scratch.commit, Some(Ok(()))) {
+                        self.last_live_commit_ms
+                            .store(monotonic_ms(), Ordering::Release);
+                        self.placeholder_published.store(false, Ordering::Release);
+                    }
                 }
             }
 
