@@ -279,7 +279,7 @@ class H264Encoder(
                         if (buffer != null && bufferInfo.size > 0) {
                             val isConfig = bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
                             var isKey = bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                            if (!isKey && !isConfig && !sawFirstKeyframe &&
+                            if (!isKey && (!sawFirstKeyframe || isConfig) &&
                                 hasAnnexBIdr(buffer, bufferInfo.offset, bufferInfo.size)
                             ) {
                                 isKey = true
@@ -288,7 +288,7 @@ class H264Encoder(
                                 sawFirstKeyframe = true
                             }
 
-                            if (isConfig && !isKey) {
+                            if (isConfig) {
                                 val configBytes = ByteArray(bufferInfo.size)
                                 val pos = buffer.position()
                                 try {
@@ -297,7 +297,9 @@ class H264Encoder(
                                 } finally {
                                     buffer.position(pos)
                                 }
-                                cachedConfig = configBytes
+                                extractAnnexBParameterSets(configBytes)?.let { paramOnly ->
+                                    cachedConfig = paramOnly
+                                }
                             }
 
                             if (pendingKeyframeRequest) {
@@ -677,6 +679,67 @@ class H264Encoder(
             combineAnnexBCsd(csd0, csd1)
         }.getOrNull()
 
+        internal fun extractAnnexBParameterSets(
+            bytes: ByteArray,
+            offset: Int = 0,
+            size: Int = bytes.size,
+        ): ByteArray? {
+            if (size < 4 || offset < 0 || offset + size > bytes.size) return null
+            val end = offset + size
+            val starts = ArrayList<Int>(4)
+            val nalOffsets = ArrayList<Int>(4)
+            var i = offset
+            while (i + 3 < end) {
+                if (i + 4 < end &&
+                    bytes[i] == 0.toByte() &&
+                    bytes[i + 1] == 0.toByte() &&
+                    bytes[i + 2] == 0.toByte() &&
+                    bytes[i + 3] == 1.toByte()
+                ) {
+                    starts.add(i)
+                    nalOffsets.add(i + 4)
+                    i += 4
+                } else if (bytes[i] == 0.toByte() &&
+                    bytes[i + 1] == 0.toByte() &&
+                    bytes[i + 2] == 1.toByte()
+                ) {
+                    starts.add(i)
+                    nalOffsets.add(i + 3)
+                    i += 3
+                } else {
+                    i++
+                }
+            }
+            if (starts.isEmpty()) return null
+            var total = 0
+            var hasSps = false
+            for (idx in starts.indices) {
+                val nalPos = nalOffsets[idx]
+                val nalEnd = if (idx + 1 < starts.size) starts[idx + 1] else end
+                if (nalPos >= nalEnd) continue
+                val nalType = bytes[nalPos].toInt() and 0x1F
+                if (nalType == 7 || nalType == 8) {
+                    if (nalType == 7) hasSps = true
+                    total += nalEnd - starts[idx]
+                }
+            }
+            if (!hasSps || total == 0) return null
+            val out = ByteArray(total)
+            var cursor = 0
+            for (idx in starts.indices) {
+                val nalPos = nalOffsets[idx]
+                val nalEnd = if (idx + 1 < starts.size) starts[idx + 1] else end
+                if (nalPos >= nalEnd) continue
+                val nalType = bytes[nalPos].toInt() and 0x1F
+                if (nalType == 7 || nalType == 8) {
+                    val len = nalEnd - starts[idx]
+                    System.arraycopy(bytes, starts[idx], out, cursor, len)
+                    cursor += len
+                }
+            }
+            return out
+        }
+
         internal fun combineAnnexBCsd(csd0: ByteArray?, csd1: ByteArray?): ByteArray? {
             if (csd0 == null || csd0.isEmpty()) return null
             val combined = if (csd1 != null && csd1.isNotEmpty()) {
@@ -687,7 +750,7 @@ class H264Encoder(
             } else {
                 csd0
             }
-            return combined.takeIf { hasAnnexBSps(it) }
+            return extractAnnexBParameterSets(combined)
         }
 
         private fun copyByteBuffer(buffer: ByteBuffer): ByteArray {
