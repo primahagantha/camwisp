@@ -141,6 +141,12 @@ fn select(
                 current.GetUINT64(&MF_MT_FRAME_SIZE)? == size,
                 "Unexpected dimensions"
             );
+            if valid_frame_rate(rate) {
+                ensure!(
+                    same_frame_rate(rate, current.GetUINT64(&MF_MT_FRAME_RATE)?),
+                    "Unexpected frame rate"
+                );
+            }
             Ok((
                 current.GetGUID(&MF_MT_SUBTYPE)?,
                 (size >> 32) as u32,
@@ -148,6 +154,26 @@ fn select(
             ))
         })
     }
+}
+
+fn valid_frame_rate(rate: u64) -> bool {
+    rate >> 32 != 0 && rate as u32 != 0
+}
+
+fn same_frame_rate(a: u64, b: u64) -> bool {
+    valid_frame_rate(a)
+        && valid_frame_rate(b)
+        && (a >> 32) * u64::from(b as u32) == (b >> 32) * u64::from(a as u32)
+}
+
+#[test]
+fn equivalent_media_foundation_frame_rate_ratios_match() {
+    let ratio =
+        |numerator: u32, denominator: u32| (u64::from(numerator) << 32) | u64::from(denominator);
+    assert!(same_frame_rate(ratio(60, 2), ratio(30, 1)));
+    assert!(!same_frame_rate(ratio(30_000, 1_001), ratio(30, 1)));
+    assert!(!same_frame_rate(ratio(0, 1), ratio(0, 1)));
+    assert!(!same_frame_rate(ratio(30, 0), ratio(30, 1)));
 }
 
 pub(super) struct Properties(Vec<(&'static str, Control)>);

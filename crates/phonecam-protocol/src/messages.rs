@@ -382,6 +382,38 @@ pub struct CameraCapability {
 }
 
 impl CameraCapability {
+    /// Matches encoded dimensions in either orientation. If the peer provides
+    /// per-size rates, an unlisted size has no advertised rate. Older peers
+    /// advertise only a flat list of frame rates.
+    pub fn advertises_video_mode(
+        resolutions: &[String],
+        frame_rates: &[u32],
+        resolution_max_fps: &BTreeMap<String, u32>,
+        resolution: &str,
+        fps: u32,
+    ) -> bool {
+        let Some((w, h)) = crate::parse_resolution(resolution) else {
+            return false;
+        };
+        let matches_size = |size: &str| {
+            crate::parse_resolution(size).is_some_and(|dims| dims == (w, h) || dims == (h, w))
+        };
+        if fps == 0 || !resolutions.iter().any(|size| matches_size(size)) {
+            return false;
+        }
+        if resolution_max_fps.is_empty() {
+            return frame_rates.contains(&fps);
+        }
+        // If both orientations are listed with different limits, require the
+        // rate to fit both. Rotating the same dimensions adds no capability.
+        resolution_max_fps
+            .iter()
+            .filter(|(size, _)| matches_size(size))
+            .map(|(_, &max_fps)| max_fps)
+            .min()
+            .is_some_and(|max_fps| fps <= max_fps)
+    }
+
     /// Prefer the confirmed sensor when several cameras share a facing. A stale
     /// rear ID during a front switch cannot override the new facing.
     pub fn resolve<'a>(
@@ -430,6 +462,25 @@ impl CameraCapability {
             && self.min_zoom < self.max_zoom)
             .then_some((self.min_zoom, self.max_zoom))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn advertised_rates_match_rotated_sizes_and_use_modern_limits() {
+    let sizes = ["1080x1920".into(), "1280x720".into()];
+    let mut rates = BTreeMap::new();
+    let supports = |rates: &BTreeMap<_, _>, size, fps| {
+        CameraCapability::advertises_video_mode(&sizes, &[30, 60], rates, size, fps)
+    };
+    assert!(supports(&rates, "1920x1080", 60));
+    rates.insert("1920x1080".into(), 60);
+    assert!(supports(&rates, "1080x1920", 60));
+    assert!(!supports(&rates, "1280x720", 30));
+    assert!(!supports(&rates, "3840x2160", 30));
+    rates.insert("1080x1920".into(), 30);
+    assert!(supports(&rates, "1920x1080", 30));
+    assert!(!supports(&rates, "1920x1080", 60));
+    assert!(!supports(&rates, "1920x1080", 0));
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -28,6 +28,268 @@ const HARD_DROP_THRESHOLD_US: i64 = 150_000;
 /// Maximum microsecond compensation accumulated in `AvSyncBuffer`.
 const MAX_COMPENSATION_US: i64 = 1_000_000;
 
+const LOUDNESS_BLOCKS: usize = 30;
+const PEAK_TAPS: usize = 12;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AudioLevels {
+    /// Ungated, mono K-weighted estimate over the latest complete three seconds.
+    /// Unavailable during warm-up. Digital silence is negative infinity.
+    pub short_term_lufs: Option<f32>,
+    pub short_term_rms_dbfs: Option<f32>,
+    /// Linear peak readings since creation or the last `clear_peaks`.
+    pub sample_peak: f32,
+    /// Four-times oversampled estimate, with up to six input samples of delay.
+    pub true_peak: f32,
+    /// Input samples at or above either digital rail, counted since `clear_peaks`.
+    pub clipped_samples: u64,
+}
+
+/// Mono input meter for normalized Float32 or signed 16-bit little-endian PCM.
+/// All storage is inline. Recreate it on source or sample-rate changes.
+pub struct AudioMeter {
+    shelf: Biquad,
+    high_pass: Biquad,
+    block_frames: u32,
+    frames_in_block: u32,
+    block: [f64; 2],
+    blocks: [[f64; 2]; LOUDNESS_BLOCKS],
+    next_block: usize,
+    complete_blocks: usize,
+    peak_filter: [[f64; PEAK_TAPS]; 3],
+    peak_history: [f64; PEAK_TAPS],
+    next_sample: usize,
+    sample_peak: f64,
+    true_peak: f64,
+    clipped_samples: u64,
+}
+
+impl AudioMeter {
+    /// Supports the protocol's 16 kHz fallback and 48 kHz primary rate, as well
+    /// as common local audio rates with an integral number of samples per 100 ms.
+    pub fn new(sample_rate: u32) -> Option<Self> {
+        if !(16_000..=192_000).contains(&sample_rate) || !sample_rate.is_multiple_of(10) {
+            return None;
+        }
+        let (shelf, high_pass) = Biquad::k_weighting(f64::from(sample_rate));
+        let peak_filter = std::array::from_fn(|phase| {
+            let fraction = (phase + 1) as f64 / 4.0;
+            let mut taps = std::array::from_fn(|index| {
+                let distance = index as f64 - (PEAK_TAPS / 2 - 1) as f64 - fraction;
+                let angle = std::f64::consts::PI * distance;
+                let window = 0.5 + 0.5 * (angle / (PEAK_TAPS / 2) as f64).cos();
+                angle.sin() / angle * window
+            });
+            let total: f64 = taps.iter().sum();
+            for tap in &mut taps {
+                *tap /= total;
+            }
+            taps
+        });
+        Some(Self {
+            shelf,
+            high_pass,
+            block_frames: sample_rate / 10,
+            frames_in_block: 0,
+            block: [0.0; 2],
+            blocks: [[0.0; 2]; LOUDNESS_BLOCKS],
+            next_block: 0,
+            complete_blocks: 0,
+            peak_filter,
+            peak_history: [0.0; PEAK_TAPS],
+            next_sample: 0,
+            sample_peak: 0.0,
+            true_peak: 0.0,
+            clipped_samples: 0,
+        })
+    }
+
+    pub fn push_f32(&mut self, samples: &[f32]) {
+        for &sample in samples {
+            let finite = if sample.is_finite() { sample } else { 0.0 };
+            self.push_sample(f64::from(finite), finite.abs() >= 1.0);
+        }
+    }
+
+    /// Reject an incomplete sample without changing the meter.
+    pub fn push_pcm16le(&mut self, pcm: &[u8]) -> bool {
+        let (samples, remainder) = pcm.as_chunks::<2>();
+        if !remainder.is_empty() {
+            return false;
+        }
+        for &pair in samples {
+            let sample = i16::from_le_bytes(pair);
+            self.push_sample(
+                f64::from(sample) / 32_768.0,
+                matches!(sample, i16::MIN | i16::MAX),
+            );
+        }
+        true
+    }
+
+    fn push_sample(&mut self, sample: f64, clipped: bool) {
+        self.clipped_samples = self.clipped_samples.saturating_add(u64::from(clipped));
+        self.sample_peak = self.sample_peak.max(sample.abs());
+        self.true_peak = self.true_peak.max(sample.abs());
+        self.peak_history[self.next_sample] = sample;
+        self.next_sample = (self.next_sample + 1) % PEAK_TAPS;
+        for filter in &self.peak_filter {
+            let history = self.peak_history[self.next_sample..]
+                .iter()
+                .chain(&self.peak_history[..self.next_sample]);
+            let interpolated: f64 = filter.iter().zip(history).map(|(a, b)| a * b).sum();
+            self.true_peak = self.true_peak.max(interpolated.abs());
+        }
+
+        let weighted = self.high_pass.process(self.shelf.process(sample));
+        self.block[0] += weighted * weighted;
+        self.block[1] += sample * sample;
+        self.frames_in_block += 1;
+        if self.frames_in_block == self.block_frames {
+            self.blocks[self.next_block] = self.block;
+            self.next_block = (self.next_block + 1) % LOUDNESS_BLOCKS;
+            self.complete_blocks = (self.complete_blocks + 1).min(LOUDNESS_BLOCKS);
+            self.block = [0.0; 2];
+            self.frames_in_block = 0;
+        }
+    }
+
+    pub fn levels(&self) -> AudioLevels {
+        let [short_term_lufs, short_term_rms_dbfs] = if self.complete_blocks == LOUDNESS_BLOCKS {
+            let sums = self
+                .blocks
+                .iter()
+                .fold([0.0; 2], |[k, rms], block| [k + block[0], rms + block[1]]);
+            let frames = f64::from(self.block_frames) * LOUDNESS_BLOCKS as f64;
+            [
+                Some((-0.691 + 10.0 * (sums[0] / frames).log10()) as f32),
+                Some((10.0 * (sums[1] / frames).log10()) as f32),
+            ]
+        } else {
+            [None; 2]
+        };
+        AudioLevels {
+            short_term_lufs,
+            short_term_rms_dbfs,
+            sample_peak: self.sample_peak.min(f64::from(f32::MAX)) as f32,
+            true_peak: self.true_peak.min(f64::from(f32::MAX)) as f32,
+            clipped_samples: self.clipped_samples,
+        }
+    }
+
+    /// Starts a new peak interval while preserving the filter and loudness history.
+    pub fn clear_peaks(&mut self) {
+        self.sample_peak = 0.0;
+        self.true_peak = 0.0;
+        self.clipped_samples = 0;
+    }
+}
+
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    delay: [f64; 2],
+}
+
+impl Biquad {
+    fn k_weighting(rate: f64) -> (Self, Self) {
+        // BS.1770 K-weighting: pre-filter shelf followed by the RLB high-pass.
+        let k = (std::f64::consts::PI * 1_681.974_450_955_533 / rate).tan();
+        let q = 0.707_175_236_955_419_6;
+        let high = 10.0_f64.powf(3.999_843_853_973_347 / 20.0);
+        let mid = high.powf(0.499_666_774_154_541_6);
+        let norm = 1.0 + k / q + k * k;
+        let shelf = Self {
+            b: [
+                (high + mid * k / q + k * k) / norm,
+                2.0 * (k * k - high) / norm,
+                (high - mid * k / q + k * k) / norm,
+            ],
+            a: [2.0 * (k * k - 1.0) / norm, (1.0 - k / q + k * k) / norm],
+            delay: [0.0; 2],
+        };
+        let k = (std::f64::consts::PI * 38.135_470_876_024_44 / rate).tan();
+        let q = 0.500_327_037_323_877_3;
+        let norm = 1.0 + k / q + k * k;
+        let high_pass = Self {
+            b: [1.0, -2.0, 1.0],
+            a: [2.0 * (k * k - 1.0) / norm, (1.0 - k / q + k * k) / norm],
+            delay: [0.0; 2],
+        };
+        (shelf, high_pass)
+    }
+
+    fn process(&mut self, sample: f64) -> f64 {
+        let out = self.b[0] * sample + self.delay[0];
+        self.delay[0] = self.b[1] * sample - self.a[0] * out + self.delay[1];
+        self.delay[1] = self.b[2] * sample - self.a[1] * out;
+        out
+    }
+}
+
+/// Difference in measured loudness for a level-matched A/B comparison.
+/// Missing measurements and silence yield unity gain. Correction is bounded
+/// by the caller and by the supported trim range of ±24 dB.
+pub fn gain_match_db(reference_lufs: Option<f32>, processed_lufs: Option<f32>, max_db: f32) -> f32 {
+    let Some((reference, processed)) = reference_lufs.zip(processed_lufs) else {
+        return 0.0;
+    };
+    if !reference.is_finite() || !processed.is_finite() || !max_db.is_finite() {
+        return 0.0;
+    }
+    let limit = max_db.clamp(0.0, 24.0);
+    (reference - processed).clamp(-limit, limit)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum LimiterMode {
+    Hard,
+    Soft,
+}
+
+/// Gain and a sample-domain ceiling. Soft mode is linear up to 75% of the
+/// ceiling, then approaches it smoothly. Neither mode promises a true-peak cap.
+#[derive(Debug, Clone, Copy)]
+pub struct AudioLimiter {
+    gain: f64,
+    ceiling: f64,
+    mode: LimiterMode,
+}
+
+impl AudioLimiter {
+    pub fn new(gain_db: f32, ceiling_dbfs: f32, mode: LimiterMode) -> Option<Self> {
+        if !(-24.0..=24.0).contains(&gain_db) || !(-60.0..=0.0).contains(&ceiling_dbfs) {
+            return None;
+        }
+        Some(Self {
+            gain: 10.0_f64.powf(f64::from(gain_db) / 20.0),
+            ceiling: 10.0_f64.powf(f64::from(ceiling_dbfs) / 20.0),
+            mode,
+        })
+    }
+
+    pub fn apply(&self, samples: &mut [f32]) {
+        for sample in samples {
+            let scaled = if sample.is_finite() {
+                f64::from(*sample) * self.gain
+            } else {
+                0.0
+            };
+            let knee = self.ceiling * 0.75;
+            let excess = scaled.abs() - knee;
+            let limited = match self.mode {
+                LimiterMode::Hard => scaled.clamp(-self.ceiling, self.ceiling),
+                LimiterMode::Soft if excess > 0.0 => {
+                    let headroom = self.ceiling - knee;
+                    (knee + headroom * (excess / (excess + headroom))).copysign(scaled)
+                }
+                LimiterMode::Soft => scaled,
+            };
+            *sample = limited as f32;
+        }
+    }
+}
+
 /// Returns `true` if `name` looks like a virtual audio cable / loopback input
 /// device (e.g. VB-Audio Virtual Cable `"CABLE Input"`).
 pub fn is_virtual_audio_cable(name: &str) -> bool {
@@ -647,6 +909,86 @@ pub use platform::{list_output_devices, WaveOutPlayer};
 
 #[cfg(test)]
 mod tests {
+    use super::{gain_match_db, AudioLimiter, AudioMeter, LimiterMode};
+
+    #[test]
+    fn loudness_requires_three_seconds_and_uses_a_rolling_window() {
+        for rate in [16_000, 48_000] {
+            let mut meter = AudioMeter::new(rate).unwrap();
+            assert_eq!(meter.levels().short_term_lufs, None);
+            let mut wave = [0.0; 48];
+            let period = &mut wave[..(rate / 1_000) as usize];
+            let len = period.len() as f32;
+            for (n, sample) in period.iter_mut().enumerate() {
+                *sample = 0.1 * (std::f32::consts::TAU * n as f32 / len).sin();
+            }
+            for _ in 0..2_999 {
+                meter.push_f32(period);
+            }
+            assert_eq!(meter.levels().short_term_lufs, None);
+            meter.push_f32(period);
+            let levels = meter.levels();
+            assert!((levels.short_term_lufs.unwrap() + 23.0).abs() < 0.3);
+            assert!((levels.short_term_rms_dbfs.unwrap() + 23.0103).abs() < 0.01);
+            period.fill(0.0);
+            for _ in 0..3_000 {
+                meter.push_f32(period);
+            }
+            assert_eq!(meter.levels().short_term_rms_dbfs, Some(f32::NEG_INFINITY));
+            assert!(meter.levels().short_term_lufs.unwrap() < -40.0);
+        }
+        assert!(AudioMeter::new(0).is_none());
+    }
+
+    #[test]
+    fn true_peak_detects_intersample_maxima_and_clipping_counts_rails() {
+        let mut meter = AudioMeter::new(48_000).unwrap();
+        let level = 0.9 * std::f32::consts::FRAC_1_SQRT_2;
+        for _ in 0..10 {
+            meter.push_f32(&[level, level, -level, -level]);
+        }
+        let readings = meter.levels();
+        assert_eq!(readings.sample_peak, level);
+        assert!(readings.true_peak > 0.88 && readings.true_peak < 1.0);
+        assert_eq!(readings.clipped_samples, 0);
+        meter.clear_peaks();
+        assert_eq!(meter.levels().true_peak, 0.0);
+        assert!(!meter.push_pcm16le(&[0]));
+        assert!(meter.push_pcm16le(&[0xff, 0x7f, 0x00, 0x80, 0x01, 0x00]));
+        meter.push_f32(&[f32::NAN, f32::INFINITY, -1.01]);
+        assert_eq!(meter.levels().clipped_samples, 3);
+        assert_eq!(meter.levels().sample_peak, 1.01);
+    }
+
+    #[test]
+    fn gain_match_and_limiters_are_bounded_and_handle_invalid_samples() {
+        assert_eq!(gain_match_db(Some(-23.0), Some(-28.0), 3.0), 3.0);
+        assert_eq!(gain_match_db(Some(-28.0), Some(-23.0), 10.0), -5.0);
+        assert_eq!(
+            gain_match_db(Some(f32::NEG_INFINITY), Some(-23.0), 3.0),
+            0.0
+        );
+        assert_eq!(gain_match_db(None, Some(-23.0), 3.0), 0.0);
+        assert!(AudioLimiter::new(f32::NAN, -3.0, LimiterMode::Hard).is_none());
+        assert!(AudioLimiter::new(0.0, 1.0, LimiterMode::Hard).is_none());
+        let mut hard = [0.1, 8.0, -8.0, f32::NAN];
+        let mut soft = hard;
+        AudioLimiter::new(6.0, -6.0, LimiterMode::Hard)
+            .unwrap()
+            .apply(&mut hard);
+        AudioLimiter::new(6.0, -6.0, LimiterMode::Soft)
+            .unwrap()
+            .apply(&mut soft);
+        assert_eq!(hard[0], soft[0]);
+        assert!((hard[0] - 0.1995).abs() < 0.0001);
+        assert!((hard[1] - 0.5012).abs() < 0.0001);
+        assert!((0.48..hard[1]).contains(&soft[1]));
+        assert_eq!(hard[2], -hard[1]);
+        assert_eq!(soft[2], -soft[1]);
+        assert_eq!(hard[3], 0.0);
+        assert_eq!(soft[3], 0.0);
+    }
+
     #[test]
     fn av_sync_max_payload_with_insertions_does_not_reallocate() {
         let mut sync = super::AvSyncBuffer::new(48000);

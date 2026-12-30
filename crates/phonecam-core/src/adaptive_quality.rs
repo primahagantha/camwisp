@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 
-use phonecam_protocol::{parse_resolution, ThermalState};
+use phonecam_protocol::{parse_resolution, CameraCapability, ThermalState};
 
 /// One rung of the ladder, ordered worst-first so `+1` is always an improvement.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -172,9 +172,7 @@ impl QualityRung {
     /// Used as the ladder's ceiling. Returns `None` when nothing matches, which
     /// the caller treats as "no ceiling" rather than "no support".
     pub fn highest_supported(resolutions: &[String], frame_rates: &[u32]) -> Option<Self> {
-        Self::ALL.into_iter().rev().find(|r| {
-            resolutions.iter().any(|s| s == r.resolution()) && frame_rates.contains(&r.fps())
-        })
+        Self::highest_supported_for_camera(resolutions, frame_rates, &BTreeMap::new())
     }
 
     /// Camera capability ceiling that respects per-resolution `resolution_max_fps` caps
@@ -184,14 +182,14 @@ impl QualityRung {
         frame_rates: &[u32],
         resolution_max_fps: &BTreeMap<String, u32>,
     ) -> Option<Self> {
-        if resolution_max_fps.is_empty() {
-            return Self::highest_supported(resolutions, frame_rates);
-        }
         Self::ALL.into_iter().rev().find(|r| {
-            let size = r.resolution();
-            let has_size = resolutions.iter().any(|s| s == size);
-            let max_for_size = resolution_max_fps.get(size).copied().unwrap_or(0);
-            has_size && max_for_size >= r.fps()
+            CameraCapability::advertises_video_mode(
+                resolutions,
+                frame_rates,
+                resolution_max_fps,
+                r.resolution(),
+                r.fps(),
+            )
         })
     }
 }
@@ -267,6 +265,25 @@ impl QualityDecision {
     }
 }
 
+/// Encoder settings for an adaptive change, including an in-place bitrate change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QualityUpdate {
+    pub rung: QualityRung,
+    pub bitrate_bps: u64,
+    pub reason: &'static str,
+}
+
+/// Targets available to the bitrate-first controller for the current camera.
+#[derive(Debug, Clone, Copy)]
+pub struct BitrateLimits<'a> {
+    /// Encoder target reported by the phone. Zero means unknown.
+    pub applied_bps: u64,
+    pub ceiling_bps: u64,
+    /// Filter the nine rungs by the user's size and FPS limits and the camera's
+    /// capabilities. A 30 fps ceiling can exclude a lower-ranked 60 fps rung.
+    pub allowed_rungs: &'a [QualityRung],
+}
+
 /* ------------------------------------------------------------------ */
 /* Controller                                                          */
 /* ------------------------------------------------------------------ */
@@ -289,7 +306,9 @@ pub struct AdaptiveQuality {
     /// phone actually reached was dropped, and the ladder walked two steps for
     /// one period of trouble.
     pending: Option<QualityRung>,
+    pending_bitrate_bps: Option<u64>,
     pending_since_ms: i64,
+    bitrate_reduction_attempted_on: Option<QualityRung>,
 }
 
 impl Default for AdaptiveQuality {
@@ -300,6 +319,7 @@ impl Default for AdaptiveQuality {
 
 impl AdaptiveQuality {
     const PENDING_TIMEOUT_MS: i64 = 10_000;
+    const MIN_BITRATE_BPS: u64 = 100_000;
 
     pub fn new() -> Self {
         Self {
@@ -308,7 +328,9 @@ impl AdaptiveQuality {
             bad_since_ms: -1,
             clean_since_ms: -1,
             pending: None,
+            pending_bitrate_bps: None,
             pending_since_ms: -1,
+            bitrate_reduction_attempted_on: None,
         }
     }
 
@@ -321,9 +343,17 @@ impl AdaptiveQuality {
     ///
     /// Called when the phone's own `state` reports the rung that was requested.
     pub fn confirm(&mut self, rung: QualityRung) {
-        if self.pending == Some(rung) {
-            self.pending = None;
-            self.pending_since_ms = -1;
+        if self.pending == Some(rung) && self.pending_bitrate_bps.is_none() {
+            self.clear_pending();
+        }
+    }
+
+    /// A same-rung update is acknowledged only by a matching encoder target
+    /// in the phone state. Observed network throughput is not the encoder target.
+    pub fn confirm_bitrate(&mut self, rung: QualityRung, bitrate_bps: u64) {
+        if self.pending == Some(rung) && self.pending_bitrate_bps == Some(bitrate_bps) {
+            self.clear_pending();
+            self.reset_streaks();
         }
     }
 
@@ -353,13 +383,66 @@ impl AdaptiveQuality {
     /// Should be called whenever the user manually changes resolution, FPS, or camera
     /// so stale dwell timers or unconfirmed adaptive targets do not fight the user.
     pub fn reset_pending_and_streaks(&mut self) {
-        self.pending = None;
-        self.pending_since_ms = -1;
+        self.clear_pending();
+        self.bitrate_reduction_attempted_on = None;
         self.reset_streaks();
     }
 
-    /// One controller tick. `now_ms` must be monotonic, never wall clock.
+    fn clear_pending(&mut self) {
+        self.pending = None;
+        self.pending_bitrate_bps = None;
+        self.pending_since_ms = -1;
+    }
+
+    /// One controller tick for callers that only apply rung changes.
+    /// `now_ms` must be monotonic, never wall clock.
     pub fn observe(&mut self, sample: &QualitySample, now_ms: i64) -> QualityDecision {
+        let Some(update) = self.observe_inner(sample, now_ms, None) else {
+            return QualityDecision::hold();
+        };
+        QualityDecision {
+            action: if update.rung < sample.current {
+                QualityAction::StepDown(update.rung)
+            } else {
+                QualityAction::StepUp(update.rung)
+            },
+            reason: update.reason,
+        }
+    }
+
+    /// Try bitrate first on sustained link or encoder pressure if the phone
+    /// reports an applied encoder target. Zero means unknown. Decoder pressure
+    /// alone needs fewer pixels or frames. Critical thermal events skip bitrate
+    /// changes and dwell. Use this in place of `observe` for the active session.
+    pub fn observe_bitrate_first(
+        &mut self,
+        sample: &QualitySample,
+        now_ms: i64,
+        limits: BitrateLimits<'_>,
+    ) -> Option<QualityUpdate> {
+        if limits.ceiling_bps < Self::MIN_BITRATE_BPS {
+            return None;
+        }
+        self.observe_inner(sample, now_ms, Some(limits))
+    }
+
+    fn request(&mut self, update: QualityUpdate, now_ms: i64) -> QualityUpdate {
+        self.reset_streaks();
+        self.pending = Some(update.rung);
+        self.pending_bitrate_bps = (update.rung == self.current).then_some(update.bitrate_bps);
+        self.pending_since_ms = now_ms;
+        update
+    }
+
+    fn observe_inner(
+        &mut self,
+        sample: &QualitySample,
+        now_ms: i64,
+        bitrate: Option<BitrateLimits<'_>>,
+    ) -> Option<QualityUpdate> {
+        if self.current != sample.current {
+            self.bitrate_reduction_attempted_on = None;
+        }
         self.current = sample.current;
 
         let thermal_critical = sample.thermal.is_critical();
@@ -388,7 +471,7 @@ impl AdaptiveQuality {
         }
 
         if !self.enabled {
-            return QualityDecision::hold();
+            return None;
         }
 
         // One change at a time: waiting costs at most one dwell and keeps the
@@ -397,74 +480,233 @@ impl AdaptiveQuality {
             if self.pending_since_ms >= 0
                 && now_ms.saturating_sub(self.pending_since_ms) >= Self::PENDING_TIMEOUT_MS
             {
-                self.pending = None;
-                self.pending_since_ms = -1;
+                self.clear_pending();
             } else {
-                return QualityDecision::hold();
+                return None;
             }
         }
 
-        let can_step_down = sample.current.step_down().is_some();
-        let can_step_up = sample.current.step_up().is_some() && sample.current < sample.max_rung;
-
-        // Critical thermal skips the dwell: the platform is about to clamp the
-        // encoder anyway, so a controlled step keeps the stream alive instead of
-        // letting it stall.
-        if thermal_critical {
-            if let Some(target) = sample.current.step_down() {
-                self.reset_streaks();
-                self.pending = Some(target);
-                self.pending_since_ms = now_ms;
-                return QualityDecision {
-                    action: QualityAction::StepDown(target),
-                    reason:
-                        "Your phone is running hot. Lowering quality to keep the stream stable.",
-                };
+        let applied = bitrate.map_or(0, |limits| limits.applied_bps);
+        let ceiling = bitrate.map_or(u64::MAX, |limits| limits.ceiling_bps);
+        let allowed = |rung: QualityRung| {
+            rung <= sample.max_rung
+                && bitrate.is_none_or(|limits| limits.allowed_rungs.contains(&rung))
+        };
+        let nominal = sample.current.bitrate().min(ceiling);
+        let reduced = (nominal * 3 / 4).max(Self::MIN_BITRATE_BPS).min(nominal);
+        let tried_bitrate = self.bitrate_reduction_attempted_on == Some(sample.current);
+        let down_due = self.bad_since_ms >= 0
+            && now_ms.saturating_sub(self.bad_since_ms) >= STEP_DOWN_DWELL_MS;
+        if thermal_critical || down_due {
+            if !thermal_critical
+                && (slow || dropped)
+                && !sample.decode_struggling
+                && !tried_bitrate
+                && allowed(sample.current)
+                && applied > reduced
+                && reduced > 0
+            {
+                self.bitrate_reduction_attempted_on = Some(sample.current);
+                return Some(self.request(
+                    QualityUpdate {
+                        rung: sample.current,
+                        bitrate_bps: reduced,
+                        reason: "Lowering bitrate to keep the stream smooth.",
+                    },
+                    now_ms,
+                ));
             }
-        }
-
-        if can_step_down
-            && self.bad_since_ms >= 0
-            && now_ms - self.bad_since_ms >= STEP_DOWN_DWELL_MS
-        {
-            if let Some(target) = sample.current.step_down() {
-                let reason = if dropped || sample.decode_struggling {
-                    "Frames are being dropped. Lowering quality to keep the stream smooth."
-                } else {
-                    "The link is struggling. Lowering quality to keep the stream smooth."
-                };
-                self.reset_streaks();
-                self.pending = Some(target);
-                self.pending_since_ms = now_ms;
-                return QualityDecision {
-                    action: QualityAction::StepDown(target),
+            let rung = if bitrate.is_some() {
+                QualityRung::ALL
+                    .into_iter()
+                    .rev()
+                    .find(|&rung| rung < sample.current && allowed(rung))
+            } else {
+                sample.current.step_down()
+            }?;
+            let mut bitrate_bps = rung.bitrate().min(ceiling);
+            if applied >= Self::MIN_BITRATE_BPS {
+                bitrate_bps = bitrate_bps.min(applied);
+            }
+            let reason = if thermal_critical {
+                "Your phone is running hot. Lowering quality to keep the stream stable."
+            } else if dropped || sample.decode_struggling {
+                "Frames are being dropped. Lowering quality to keep the stream smooth."
+            } else {
+                "The link is struggling. Lowering quality to keep the stream smooth."
+            };
+            return Some(self.request(
+                QualityUpdate {
+                    rung,
+                    bitrate_bps,
                     reason,
-                };
-            }
+                },
+                now_ms,
+            ));
         }
 
-        if can_step_up
-            && self.clean_since_ms >= 0
-            && now_ms - self.clean_since_ms >= STEP_UP_DWELL_MS
+        if self.clean_since_ms < 0 || now_ms.saturating_sub(self.clean_since_ms) < STEP_UP_DWELL_MS
         {
-            if let Some(target) = sample.current.step_up() {
-                self.reset_streaks();
-                self.pending = Some(target);
-                self.pending_since_ms = now_ms;
-                return QualityDecision {
-                    action: QualityAction::StepUp(target),
-                    reason: "The stream has been stable. Raising quality.",
-                };
-            }
+            return None;
         }
-
-        QualityDecision::hold()
+        if tried_bitrate && allowed(sample.current) && applied > 0 && applied < nominal {
+            self.bitrate_reduction_attempted_on = None;
+            return Some(self.request(
+                QualityUpdate {
+                    rung: sample.current,
+                    bitrate_bps: nominal,
+                    reason: "The stream has been stable. Restoring bitrate.",
+                },
+                now_ms,
+            ));
+        }
+        let rung = QualityRung::ALL
+            .into_iter()
+            .find(|&rung| rung > sample.current && allowed(rung))?;
+        Some(self.request(
+            QualityUpdate {
+                rung,
+                bitrate_bps: rung.bitrate().min(ceiling),
+                reason: "The stream has been stable. Raising quality.",
+            },
+            now_ms,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn limits(applied_bps: u64, ceiling_bps: u64) -> BitrateLimits<'static> {
+        BitrateLimits {
+            applied_bps,
+            ceiling_bps,
+            allowed_rungs: &QualityRung::ALL,
+        }
+    }
+
+    #[test]
+    fn adaptive_targets_skip_modes_outside_the_fps_limit() {
+        let mut quality = AdaptiveQuality::new();
+        let mut link = sample(QualityRung::P1080_30);
+        link.thermal = ThermalState::Critical;
+        let limits = BitrateLimits {
+            allowed_rungs: &[QualityRung::P720_30, QualityRung::P1080_30],
+            ..limits(8_000_000, 8_000_000)
+        };
+        assert_eq!(
+            quality
+                .observe_bitrate_first(&link, 0, limits)
+                .unwrap()
+                .rung,
+            QualityRung::P720_30
+        );
+    }
+
+    #[test]
+    fn bitrate_first_waits_for_confirmation_and_fresh_down_dwell() {
+        let mut quality = AdaptiveQuality::new();
+        let mut link = sample(QualityRung::P1080_30);
+        link.rtt_us = SLOW_RTT_US + 1;
+        assert!(quality
+            .observe_bitrate_first(&link, 0, limits(8_000_000, 8_000_000))
+            .is_none());
+        let reduced = quality
+            .observe_bitrate_first(&link, 10_000, limits(8_000_000, 8_000_000))
+            .unwrap();
+        assert_eq!(
+            (reduced.rung, reduced.bitrate_bps),
+            (link.current, 6_000_000)
+        );
+        quality.confirm(link.current);
+        quality.confirm_bitrate(link.current, 8_000_000);
+        assert_eq!(quality.pending(), Some(link.current));
+        assert!(quality
+            .observe_bitrate_first(&link, 19_999, limits(8_000_000, 8_000_000))
+            .is_none());
+        quality.confirm_bitrate(link.current, 6_000_000);
+        assert_eq!(quality.pending(), None);
+        assert!(quality
+            .observe_bitrate_first(&link, 20_000, limits(6_000_000, 8_000_000))
+            .is_none());
+        let down = quality
+            .observe_bitrate_first(&link, 30_000, limits(6_000_000, 8_000_000))
+            .unwrap();
+        assert_eq!(
+            (down.rung, down.bitrate_bps),
+            (QualityRung::P720_60, 6_000_000)
+        );
+    }
+
+    #[test]
+    fn bitrate_first_obeys_ceiling_and_restores_bitrate_at_top_rung() {
+        let mut quality = AdaptiveQuality::new();
+        let mut link = sample(QualityRung::P1080_30);
+        link.max_rung = link.current;
+        link.dropped_percent = BAD_DROP_PERCENT + 1.0;
+        assert!(quality
+            .observe_bitrate_first(&link, 0, limits(7_000_000, 7_000_000))
+            .is_none());
+        let reduced = quality
+            .observe_bitrate_first(&link, 10_000, limits(7_000_000, 7_000_000))
+            .unwrap();
+        assert_eq!(reduced.bitrate_bps, 5_250_000);
+        quality.confirm_bitrate(link.current, reduced.bitrate_bps);
+        link.dropped_percent = 0.0;
+        assert!(quality
+            .observe_bitrate_first(&link, 11_000, limits(reduced.bitrate_bps, 7_000_000))
+            .is_none());
+        let restored = quality
+            .observe_bitrate_first(&link, 41_000, limits(reduced.bitrate_bps, 7_000_000))
+            .unwrap();
+        assert_eq!(
+            (restored.rung, restored.bitrate_bps),
+            (link.max_rung, 7_000_000)
+        );
+    }
+
+    #[test]
+    fn bitrate_first_has_thermal_and_manual_overrides_and_bounded_retry() {
+        let mut quality = AdaptiveQuality::new();
+        let mut link = sample(QualityRung::P1080_30);
+        link.thermal = ThermalState::Critical;
+        quality.set_enabled(false);
+        assert!(quality
+            .observe_bitrate_first(&link, 0, limits(8_000_000, 7_000_000))
+            .is_none());
+        quality.set_enabled(true);
+        assert_eq!(
+            quality
+                .observe_bitrate_first(&link, 1, limits(8_000_000, 7_000_000))
+                .unwrap()
+                .rung,
+            QualityRung::P720_60
+        );
+
+        quality.reset_pending_and_streaks();
+        link.thermal = ThermalState::None;
+        link.rtt_us = SLOW_RTT_US + 1;
+        quality.observe_bitrate_first(&link, 10_000, limits(8_000_000, 7_000_000));
+        let reduced = quality
+            .observe_bitrate_first(&link, 20_000, limits(8_000_000, 7_000_000))
+            .unwrap();
+        assert_eq!(reduced.rung, link.current);
+        quality.observe_bitrate_first(&link, 21_000, limits(8_000_000, 7_000_000));
+        let down = quality
+            .observe_bitrate_first(&link, 31_000, limits(8_000_000, 7_000_000))
+            .unwrap();
+        assert_eq!(down.rung, QualityRung::P720_60);
+    }
+
+    #[test]
+    fn advertised_portrait_modes_can_set_the_quality_ceiling() {
+        let caps = [("720x1280".to_owned(), 60)].into();
+        assert_eq!(
+            QualityRung::highest_supported_for_camera(&["720x1280".into()], &[30], &caps),
+            Some(QualityRung::P720_60)
+        );
+    }
 
     fn sample(current: QualityRung) -> QualitySample {
         QualitySample {

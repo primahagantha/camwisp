@@ -11,14 +11,19 @@
 #![allow(clippy::manual_range_contains)]
 
 pub mod adaptive_quality;
+pub mod latency_budget;
 pub mod pairing;
 pub mod session;
 pub mod tls;
 pub mod transport;
 
 pub use adaptive_quality::{
-    AdaptiveQuality, QualityAction, QualityDecision, QualityRung, QualitySample, BAD_DROP_PERCENT,
-    CLEAN_DROP_PERCENT, CLEAN_RTT_US, SLOW_RTT_US, STEP_DOWN_DWELL_MS, STEP_UP_DWELL_MS,
+    AdaptiveQuality, BitrateLimits, QualityAction, QualityDecision, QualityRung, QualitySample,
+    QualityUpdate, BAD_DROP_PERCENT, CLEAN_DROP_PERCENT, CLEAN_RTT_US, SLOW_RTT_US,
+    STEP_DOWN_DWELL_MS, STEP_UP_DWELL_MS,
+};
+pub use latency_budget::{
+    ClockCalibration, ClockExchange, LatencyBudget, LatencyStage, LatencyStats,
 };
 pub use pairing::{DeviceRecord, PairingManager, PendingRequest};
 pub use session::{

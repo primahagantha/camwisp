@@ -8,7 +8,7 @@ use std::{
 };
 
 #[repr(C)]
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 struct Mode {
     w: i32,
     h: i32,
@@ -88,6 +88,10 @@ impl Session {
             actual,
         };
         pixels(actual.w as u32, actual.h as u32)?;
+        ensure!(
+            wanted.is_none_or(|mode| *mode == actual),
+            "DirectShow negotiated a different capture mode"
+        );
         Ok(session)
     }
     fn report(&self, mailbox: &Mailbox, requested: Option<usize>, warning: Option<&'static str>) {

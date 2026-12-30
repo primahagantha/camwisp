@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 
+use phonecam_media::{BackgroundMode, LutPreset};
 use phonecam_protocol::{AntiFlickerMode, LogLevel, QualityMode, ScreenMode};
 use phonecam_ui::views::state::Settings;
 use serde::{Deserialize, Serialize};
@@ -215,6 +216,367 @@ struct SettingsFile {
     show_debug_console: Option<bool>,
     #[serde(default)]
     server_id: Option<String>,
+    #[serde(flatten)]
+    privacy: PrivacyPolicy,
+}
+
+/// Machine-local choices read separately from the UI's Settings model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacyPolicy {
+    #[serde(default, deserialize_with = "privacy_bool::<false, _>")]
+    pub lock_closes_camera: bool,
+    #[serde(
+        default = "privacy_default_on",
+        deserialize_with = "privacy_bool::<true, _>"
+    )]
+    pub privacy_kill_switch_mutes_audio: bool,
+    #[serde(
+        default = "privacy_default_on",
+        deserialize_with = "privacy_bool::<true, _>"
+    )]
+    pub failover_requires_consent: bool,
+}
+
+impl Default for PrivacyPolicy {
+    fn default() -> Self {
+        Self {
+            lock_closes_camera: false,
+            privacy_kill_switch_mutes_audio: true,
+            failover_requires_consent: true,
+        }
+    }
+}
+
+fn privacy_default_on() -> bool {
+    true
+}
+
+fn privacy_bool<'de, const DEFAULT: bool, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_bool()
+        .unwrap_or(DEFAULT))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrivacyAction {
+    pub close_video: bool,
+    pub mute_audio: bool,
+}
+
+impl PrivacyPolicy {
+    /// A lock that closes the camera also closes its audio path.
+    pub fn workstation_lock_action(self) -> PrivacyAction {
+        PrivacyAction {
+            close_video: self.lock_closes_camera,
+            mute_audio: self.lock_closes_camera,
+        }
+    }
+
+    pub fn emergency_action(self) -> PrivacyAction {
+        PrivacyAction {
+            close_video: true,
+            mute_audio: self.privacy_kill_switch_mutes_audio,
+        }
+    }
+}
+
+pub fn load_privacy_policy() -> PrivacyPolicy {
+    std::fs::read(settings_path())
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_privacy_policy(policy: PrivacyPolicy) -> std::io::Result<()> {
+    save_privacy_policy_at(&settings_path(), policy)
+}
+
+fn save_privacy_policy_at(path: &std::path::Path, policy: PrivacyPolicy) -> std::io::Result<()> {
+    let _writer = SETTINGS_WRITE.lock();
+    let mut fields: serde_json::Map<String, serde_json::Value> = match std::fs::read(path) {
+        Ok(data) => serde_json::from_slice(&data)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(error) => return Err(error),
+    };
+    fields.extend([
+        (
+            "lock_closes_camera".into(),
+            policy.lock_closes_camera.into(),
+        ),
+        (
+            "privacy_kill_switch_mutes_audio".into(),
+            policy.privacy_kill_switch_mutes_audio.into(),
+        ),
+        (
+            "failover_requires_consent".into(),
+            policy.failover_requires_consent.into(),
+        ),
+    ]);
+    write_settings_file(path, &fields)
+}
+
+/// Version 1 shares source-independent video, composition and built-in effects.
+/// The schema has no free-form strings, machine identity, asset paths, pairing
+/// material, capture permissions, output routing or privacy policy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortablePreset {
+    version: u32,
+    /// A JSON array gives dimensions with no free-form resolution string.
+    resolution: Option<[u32; 2]>,
+    fps: u32,
+    bitrate: u64,
+    quality_mode: QualityMode,
+    anti_flicker: AntiFlickerMode,
+    preview_mirror: bool,
+    output_mirror: bool,
+    output_rotation: u32,
+    output_width: u32,
+    output_height: u32,
+    output_follows_stream: bool,
+    lut_preset: LutPreset,
+    lut_strength: f32,
+    vignette_enabled: bool,
+    portrait_blur: bool,
+    portrait_blur_intensity: f32,
+    background: Option<PortableBackground>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PortableBackground {
+    Blur,
+    Solid(u32),
+    ChromaKey(u32),
+}
+
+impl PortableBackground {
+    fn from_local(mode: BackgroundMode) -> Option<Self> {
+        match mode {
+            BackgroundMode::Blur => Some(Self::Blur),
+            BackgroundMode::Solid(rgb) => Some(Self::Solid(rgb)),
+            BackgroundMode::ChromaKey(rgb) => Some(Self::ChromaKey(rgb)),
+            BackgroundMode::Image => None,
+        }
+    }
+
+    fn to_local(self) -> BackgroundMode {
+        match self {
+            Self::Blur => BackgroundMode::Blur,
+            Self::Solid(rgb) => BackgroundMode::Solid(rgb),
+            Self::ChromaKey(rgb) => BackgroundMode::ChromaKey(rgb),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum PresetError {
+    TooLarge,
+    InvalidJson,
+    Version(u32),
+    InvalidField(&'static str),
+}
+
+impl std::fmt::Display for PresetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge => f.write_str("Preset exceeds the supported document size"),
+            Self::InvalidJson => f.write_str("Preset JSON does not match the supported format"),
+            Self::Version(version) => write!(f, "Unsupported preset version {version}"),
+            Self::InvalidField(field) => write!(f, "Invalid preset field {field}"),
+        }
+    }
+}
+
+impl std::error::Error for PresetError {}
+
+impl From<serde_json::Error> for PresetError {
+    fn from(_: serde_json::Error) -> Self {
+        Self::InvalidJson
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetChange {
+    pub field: &'static str,
+    pub before: String,
+    pub after: String,
+}
+
+/// Review the changes and apply the candidate through the normal settings
+/// transaction after confirmation. Preparing a preset does not activate it.
+pub struct PreparedPresetImport {
+    pub changes: Vec<PresetChange>,
+    pub candidate: Settings,
+}
+
+impl PortablePreset {
+    pub const VERSION: u32 = 1;
+    pub const MAX_JSON_BYTES: usize = 16 * 1024;
+
+    pub fn from_settings(settings: &Settings) -> Result<Self, PresetError> {
+        let preset = Self {
+            version: Self::VERSION,
+            resolution: preset_resolution(&settings.resolution)?,
+            fps: settings.fps,
+            bitrate: settings.bitrate,
+            quality_mode: settings.quality_mode,
+            anti_flicker: settings.anti_flicker,
+            preview_mirror: settings.preview_mirror,
+            output_mirror: settings.output_mirror,
+            output_rotation: settings.output_rotation,
+            output_width: settings.output_width,
+            output_height: settings.output_height,
+            output_follows_stream: settings.output_follows_stream,
+            lut_preset: settings.lut_preset,
+            lut_strength: settings.lut_strength,
+            vignette_enabled: settings.vignette_enabled,
+            portrait_blur: settings.portrait_blur,
+            portrait_blur_intensity: settings.portrait_blur_intensity,
+            background: PortableBackground::from_local(settings.background_mode),
+        };
+        preset.validate()?;
+        Ok(preset)
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self, PresetError> {
+        if bytes.len() > Self::MAX_JSON_BYTES {
+            return Err(PresetError::TooLarge);
+        }
+        #[derive(Deserialize)]
+        struct Version {
+            version: u32,
+        }
+        let version = serde_json::from_slice::<Version>(bytes)?.version;
+        if version != Self::VERSION {
+            return Err(PresetError::Version(version));
+        }
+        let preset: Self = serde_json::from_slice(bytes)?;
+        preset.validate()?;
+        Ok(preset)
+    }
+
+    pub fn to_json(&self) -> Result<String, PresetError> {
+        self.validate()?;
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
+    pub fn prepare_import(&self, settings: &Settings) -> Result<PreparedPresetImport, PresetError> {
+        self.validate()?;
+        let mut changes = Vec::new();
+        let mut candidate = settings.clone();
+        let resolution = self
+            .resolution
+            .map_or_else(|| "auto".into(), |[w, h]| format!("{w}x{h}"));
+        if candidate.resolution != resolution {
+            let before = match preset_resolution(&candidate.resolution) {
+                Ok(Some([w, h])) => format!("{w}x{h}"),
+                Ok(None) => "auto".into(),
+                Err(_) => "Unavailable".into(),
+            };
+            changes.push(PresetChange {
+                field: "resolution",
+                before,
+                after: resolution.clone(),
+            });
+            candidate.resolution = resolution;
+        }
+
+        macro_rules! update {
+            ($($field:ident),+ $(,)?) => {
+                $(apply_preset_field(&mut changes, stringify!($field), &mut candidate.$field, self.$field);)+
+            };
+        }
+        update!(
+            fps,
+            bitrate,
+            quality_mode,
+            anti_flicker,
+            preview_mirror,
+            output_mirror,
+            output_rotation,
+            output_width,
+            output_height,
+            output_follows_stream,
+            lut_preset,
+            lut_strength,
+            vignette_enabled,
+            portrait_blur,
+            portrait_blur_intensity,
+        );
+        if let Some(background) = self.background {
+            apply_preset_field(
+                &mut changes,
+                "background_mode",
+                &mut candidate.background_mode,
+                background.to_local(),
+            );
+        }
+        Ok(PreparedPresetImport { changes, candidate })
+    }
+
+    fn validate(&self) -> Result<(), PresetError> {
+        if self.version != Self::VERSION {
+            return Err(PresetError::Version(self.version));
+        }
+        for (field, valid) in [
+            (
+                "resolution",
+                self.resolution
+                    .is_none_or(|[w, h]| is_dimension(w) && is_dimension(h)),
+            ),
+            ("fps", self.fps <= 120),
+            ("bitrate", (100_000..=50_000_000).contains(&self.bitrate)),
+            (
+                "output_rotation",
+                matches!(self.output_rotation, 0 | 90 | 180 | 270),
+            ),
+            ("output_width", is_dimension(self.output_width)),
+            ("output_height", is_dimension(self.output_height)),
+            ("lut_strength", (0.0..=1.0).contains(&self.lut_strength)),
+            (
+                "portrait_blur_intensity",
+                (0.0..=1.0).contains(&self.portrait_blur_intensity),
+            ),
+            (
+                "background",
+                !matches!(self.background, Some(PortableBackground::Solid(rgb) | PortableBackground::ChromaKey(rgb)) if rgb > 0xFF_FFFF),
+            ),
+        ] {
+            if !valid {
+                return Err(PresetError::InvalidField(field));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn preset_resolution(resolution: &str) -> Result<Option<[u32; 2]>, PresetError> {
+    if resolution == "auto" {
+        return Ok(None);
+    }
+    phonecam_protocol::parse_resolution(resolution)
+        .filter(|&(w, h)| is_dimension(w) && is_dimension(h))
+        .map(|(w, h)| Some([w, h]))
+        .ok_or(PresetError::InvalidField("resolution"))
+}
+
+fn apply_preset_field<T: std::fmt::Debug + PartialEq>(
+    changes: &mut Vec<PresetChange>,
+    field: &'static str,
+    current: &mut T,
+    desired: T,
+) {
+    if *current != desired {
+        changes.push(PresetChange {
+            field,
+            before: format!("{current:?}"),
+            after: format!("{desired:?}"),
+        });
+        *current = desired;
+    }
 }
 
 /// Loads the settings, falling back to defaults per field.
@@ -399,9 +761,10 @@ fn coerce(file: SettingsFile) -> Settings {
 
 /// A dimension must be an even number in a range a camera could plausibly use.
 fn is_dimension(value: u32) -> bool {
-    value >= 16 && value <= 8192 && value % 2 == 0
+    (16..=8192).contains(&value) && value.is_multiple_of(2)
 }
 
+static SETTINGS_WRITE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 static CACHED_SERVER_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 static CACHED_CUSTOM_LUT_PATH: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 static CACHED_BG_IMAGE_PATH: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
@@ -450,6 +813,7 @@ pub fn load_or_create_server_id() -> String {
 }
 
 fn load_or_create_server_id_at(path: &std::path::Path) -> String {
+    let _writer = SETTINGS_WRITE.lock();
     let existing_file = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<SettingsFile>(&text).ok());
@@ -466,15 +830,7 @@ fn load_or_create_server_id_at(path: &std::path::Path) -> String {
     let generated = phonecam_core::pairing::new_server_id().unwrap_or_else(|| "pc-00000000".into());
     let mut file = existing_file.unwrap_or_default();
     file.server_id = Some(generated.clone());
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&file) {
-        let temp = path.with_extension("json.tmp");
-        if std::fs::write(&temp, text).is_ok() {
-            let _ = std::fs::rename(&temp, path);
-        }
-    }
+    let _ = write_settings_file(path, &file);
     generated
 }
 
@@ -491,37 +847,34 @@ fn save_at(
     settings: &Settings,
     fallback_server_id: Option<String>,
 ) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let preserved_server_id = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<SettingsFile>(&text).ok())
-        .and_then(|f| f.server_id)
+    let _writer = SETTINGS_WRITE.lock();
+    let previous = std::fs::read(path).ok();
+    let existing: SettingsFile = previous
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or_default();
+    let privacy = previous
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .unwrap_or_default();
+    let preserved_server_id = existing
+        .server_id
         .filter(|s| !s.trim().is_empty())
         .or(fallback_server_id);
 
     let preserved_custom_lut_path = if settings.custom_lut_name.is_some() {
-        CACHED_CUSTOM_LUT_PATH.lock().clone().or_else(|| {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<SettingsFile>(&text).ok())
-                .and_then(|f| f.custom_lut_path)
-                .filter(|s| !s.trim().is_empty())
-        })
+        CACHED_CUSTOM_LUT_PATH
+            .lock()
+            .clone()
+            .or(existing.custom_lut_path.filter(|s| !s.trim().is_empty()))
     } else {
         None
     };
 
     let preserved_bg_image_path = if settings.background_image_name.is_some() {
-        CACHED_BG_IMAGE_PATH.lock().clone().or_else(|| {
-            std::fs::read_to_string(path)
-                .ok()
-                .and_then(|text| serde_json::from_str::<SettingsFile>(&text).ok())
-                .and_then(|f| f.background_image_path)
-                .filter(|s| !s.trim().is_empty())
-        })
+        CACHED_BG_IMAGE_PATH.lock().clone().or(existing
+            .background_image_path
+            .filter(|s| !s.trim().is_empty()))
     } else {
         None
     };
@@ -590,9 +943,17 @@ fn save_at(
         auto_rotate: Some(settings.auto_rotate),
         show_debug_console: Some(settings.show_debug_console),
         server_id: preserved_server_id,
+        privacy,
     };
 
-    let text = serde_json::to_string_pretty(&file)?;
+    write_settings_file(path, &file)
+}
+
+fn write_settings_file(path: &std::path::Path, file: &impl Serialize) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(file)?;
     let temp = path.with_extension("json.tmp");
     std::fs::write(&temp, text)?;
     std::fs::rename(&temp, path)?;
@@ -633,6 +994,158 @@ pub fn save_gesture_prototypes(bank: &phonecam_media::GesturePrototypeBank) -> s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portable_preset_filters_machine_local_fields_and_reviews_safe_values() {
+        let source = Settings {
+            camera: "synthetic-camera-id".into(),
+            last_device_id: Some("synthetic-pairing-id".into()),
+            audio_output_device: Some("synthetic-audio-endpoint".into()),
+            custom_lut_name: Some("synthetic-lut-path.cube".into()),
+            background_image_name: Some("synthetic-image-path.png".into()),
+            background_mode: BackgroundMode::Image,
+            stream_audio: true,
+            resolution: "1920x1080".into(),
+            fps: 60,
+            ..Settings::default()
+        };
+        let exported = PortablePreset::from_settings(&source)
+            .unwrap()
+            .to_json()
+            .unwrap();
+        assert!(!exported.contains("synthetic-"));
+        for field in [
+            "camera",
+            "last_device_id",
+            "stream_audio",
+            "audio_output_device",
+            "server_id",
+            "privacy",
+        ] {
+            assert!(!exported.contains(field), "{field}");
+        }
+        let imported = PortablePreset::from_json(exported.as_bytes()).unwrap();
+        let destination = Settings {
+            resolution: "private-local-value".into(),
+            background_mode: BackgroundMode::Solid(0x001E293B),
+            last_device_id: Some("synthetic-recipient-id".into()),
+            ..Settings::default()
+        };
+        let plan = imported.prepare_import(&destination).unwrap();
+        assert_eq!(plan.changes.len(), 2);
+        assert_eq!(plan.changes[0].before, "Unavailable");
+        assert_eq!(plan.changes[0].after, "1920x1080");
+        assert_eq!(plan.candidate.last_device_id, destination.last_device_id);
+        assert_eq!(plan.candidate.background_mode, destination.background_mode);
+        assert!(!plan.candidate.stream_audio);
+        assert_eq!(destination.resolution, "private-local-value");
+        assert!(imported
+            .prepare_import(&plan.candidate)
+            .unwrap()
+            .changes
+            .is_empty());
+    }
+
+    #[test]
+    fn portable_import_rejects_unknown_fields_versions_and_bad_numbers() {
+        let preset = PortablePreset::from_settings(&Settings::default()).unwrap();
+        let mut value = serde_json::to_value(&preset).unwrap();
+        value["version"] = 200.into();
+        value["future_field"] = true.into();
+        let parse = |value: &serde_json::Value| {
+            PortablePreset::from_json(&serde_json::to_vec(value).unwrap())
+        };
+        assert!(matches!(parse(&value), Err(PresetError::Version(200))));
+        value["version"] = PortablePreset::VERSION.into();
+        assert!(matches!(parse(&value), Err(PresetError::InvalidJson)));
+        value.as_object_mut().unwrap().remove("future_field");
+        value["resolution"] = serde_json::json!([1919, 1080]);
+        assert!(matches!(
+            parse(&value),
+            Err(PresetError::InvalidField("resolution"))
+        ));
+        value["resolution"] = serde_json::Value::Null;
+        value["background"] = serde_json::json!({"solid": 0x0100_0000});
+        assert!(matches!(
+            parse(&value),
+            Err(PresetError::InvalidField("background"))
+        ));
+        let oversized = vec![b' '; PortablePreset::MAX_JSON_BYTES + 1];
+        assert!(matches!(
+            PortablePreset::from_json(&oversized),
+            Err(PresetError::TooLarge)
+        ));
+        let malformed = Settings {
+            lut_strength: f32::NAN,
+            ..Settings::default()
+        };
+        assert!(matches!(
+            PortablePreset::from_settings(&malformed),
+            Err(PresetError::InvalidField("lut_strength"))
+        ));
+    }
+
+    #[test]
+    fn privacy_choices_migrate_and_survive_an_ordinary_settings_write() {
+        let defaults: PrivacyPolicy = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults, PrivacyPolicy::default());
+        assert_eq!(
+            defaults.workstation_lock_action(),
+            PrivacyAction {
+                close_video: false,
+                mute_audio: false
+            }
+        );
+        assert_eq!(
+            defaults.emergency_action(),
+            PrivacyAction {
+                close_video: true,
+                mute_audio: true
+            }
+        );
+        assert!(defaults.failover_requires_consent);
+        let old = r#"{"output_mirror":true,"server_id":"synthetic-desktop","privacy_kill_switch_mutes_audio":"invalid","future_setting":42}"#;
+        let legacy: SettingsFile = serde_json::from_str(old).unwrap();
+        assert_eq!(legacy.privacy, defaults);
+        assert!(coerce(legacy).output_mirror);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-settings.json");
+        std::fs::write(&path, old).unwrap();
+        let policy = PrivacyPolicy {
+            lock_closes_camera: true,
+            privacy_kill_switch_mutes_audio: false,
+            failover_requires_consent: false,
+        };
+        save_privacy_policy_at(&path, policy).unwrap();
+        assert_eq!(
+            policy.workstation_lock_action(),
+            PrivacyAction {
+                close_video: true,
+                mute_audio: true
+            }
+        );
+        assert_eq!(
+            policy.emergency_action(),
+            PrivacyAction {
+                close_video: true,
+                mute_audio: false
+            }
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["future_setting"],
+            42
+        );
+        assert_eq!(
+            serde_json::from_slice::<PrivacyPolicy>(&bytes).unwrap(),
+            policy
+        );
+        save_at(&path, &Settings::default(), None).unwrap();
+        let saved: SettingsFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.privacy, policy);
+        assert_eq!(saved.server_id.as_deref(), Some("synthetic-desktop"));
+    }
 
     fn parse(json: &str) -> Settings {
         coerce(serde_json::from_str::<SettingsFile>(json).unwrap_or_default())
