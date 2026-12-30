@@ -674,6 +674,26 @@ fn driver_panel(input: &Inputs, focus: &mut FocusContext<'_>) -> AnyElement {
     panel.into_any_element()
 }
 
+pub(crate) fn quick_background_modes() -> [(&'static str, Option<phonecam_media::BackgroundMode>); 4]
+{
+    [
+        ("Off", None),
+        ("Blur", Some(phonecam_media::BackgroundMode::Blur)),
+        (
+            "Studio",
+            Some(phonecam_media::BackgroundMode::Solid(
+                super::panels::STUDIO_DARK_BG,
+            )),
+        ),
+        (
+            "Green",
+            Some(phonecam_media::BackgroundMode::ChromaKey(
+                super::panels::CHROMA_KEY_GREEN_BG,
+            )),
+        ),
+    ]
+}
+
 pub fn output_panel(
     view: &AppView,
     focus: &mut FocusContext<'_>,
@@ -988,21 +1008,11 @@ pub fn output_panel(
                 .child("Background"),
         )
         .child(
-            div().flex().flex_wrap().gap(px(8.)).children(
-                [
-                    ("Off", None),
-                    ("Blur", Some(phonecam_media::BackgroundMode::Blur)),
-                    (
-                        "Studio",
-                        Some(phonecam_media::BackgroundMode::Solid(0x163547)),
-                    ),
-                    (
-                        "Green",
-                        Some(phonecam_media::BackgroundMode::ChromaKey(0x00B140)),
-                    ),
-                ]
-                .into_iter()
-                .map(|(label, mode)| {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(quick_background_modes().into_iter().map(|(label, mode)| {
                     button(
                         Button::new(label).selected(if settings.portrait_blur {
                             mode == Some(settings.background_mode)
@@ -1015,8 +1025,66 @@ pub fn output_panel(
                         ),
                         focus,
                     )
-                }),
-            ),
+                }))
+                .child(button(
+                    Button::new(
+                        settings
+                            .background_image_name
+                            .clone()
+                            .unwrap_or_else(|| "Image...".to_string()),
+                    )
+                    .selected(
+                        settings.portrait_blur
+                            && settings.background_mode == phonecam_media::BackgroundMode::Image,
+                    ),
+                    "bg-mode-image",
+                    SideEffect::LoadBackgroundImage,
+                    focus,
+                ))
+                .children(settings.background_image_name.as_ref().map(|_| {
+                    button(
+                        Button::ghost("Clear"),
+                        "clear-bg-image",
+                        SideEffect::ClearBackgroundImage,
+                        focus,
+                    )
+                })),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(
+                    super::panels::portrait_bokeh_status_text(&view.state).map(|text| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(match super::panels::portrait_bokeh_badge_tone(text) {
+                                crate::theme::Tone::Warn => crate::theme::Status::WARN,
+                                _ => Accent::main(),
+                            })
+                            .child(text.to_string())
+                    }),
+                )
+                .children(
+                    view.state
+                        .ml_status
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|text| {
+                            div()
+                                .text_size(px(12.))
+                                .text_color(Text::MUTED)
+                                .child(text.to_string())
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(Text::MUTED)
+                        .child("Processed locally on preview and virtual camera."),
+                ),
         )
         .child(
             div()
@@ -1163,4 +1231,39 @@ pub fn appearance(
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_background_modes_match_studio_panel_constants() {
+        let modes = quick_background_modes();
+        assert_eq!(modes[0], ("Off", None));
+        assert_eq!(
+            modes[1],
+            ("Blur", Some(phonecam_media::BackgroundMode::Blur))
+        );
+        assert_eq!(
+            modes[2],
+            (
+                "Studio",
+                Some(phonecam_media::BackgroundMode::Solid(
+                    super::super::panels::STUDIO_DARK_BG
+                ))
+            )
+        );
+        assert_eq!(
+            modes[3],
+            (
+                "Green",
+                Some(phonecam_media::BackgroundMode::ChromaKey(
+                    super::super::panels::CHROMA_KEY_GREEN_BG
+                ))
+            )
+        );
+        assert_eq!(super::super::panels::STUDIO_DARK_BG, 0x001E293B);
+        assert_eq!(super::super::panels::CHROMA_KEY_GREEN_BG, 0x0000B140);
+    }
 }

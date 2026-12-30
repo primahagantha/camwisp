@@ -140,6 +140,28 @@ pub(crate) fn portrait_bokeh_badge_tone(text: &str) -> Tone {
     }
 }
 
+/// Shared solid backdrop hex constant so quick controls and Studio panel match.
+pub(crate) const STUDIO_DARK_BG: u32 = 0x001E293B;
+/// Shared chroma key green hex constant so quick controls and Studio panel match.
+pub(crate) const CHROMA_KEY_GREEN_BG: u32 = 0x0000B140;
+
+/// Status badge summarizing the local ML backend when reported by the runtime.
+pub(crate) fn ml_status_badge(state: &AppState) -> Option<AnyElement> {
+    state
+        .ml_status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|label| {
+            let tone = if label.to_ascii_lowercase().contains("onnx") {
+                Tone::Ok
+            } else {
+                Tone::Neutral
+            };
+            chip_truncated(label.to_string(), tone, 200.0)
+        })
+}
+
 /// Labs badge showing the Portrait Bokeh status when the runtime reported one.
 pub fn portrait_bokeh_badge(state: &AppState) -> Option<AnyElement> {
     portrait_bokeh_status_text(state)
@@ -4858,19 +4880,7 @@ pub fn studio_panel(
     } else {
         chip(format!("{active_labs_count} active"), Tone::Accent)
     };
-    let ml_status_badge = state
-        .ml_status
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|label| {
-            let tone = if label.to_ascii_lowercase().contains("onnx") {
-                Tone::Ok
-            } else {
-                Tone::Neutral
-            };
-            chip_truncated(label.to_string(), tone, 200.0)
-        });
+    let labs_ml_badge = ml_status_badge(state);
 
     let toggle_labs_cb = callbacks.on_toggle_labs.clone();
     // Title and action on one line, badges on their own wrapping line: a long
@@ -4927,7 +4937,7 @@ pub fn studio_panel(
                 .items_center()
                 .gap(px(Space::SM))
                 .child(labs_badge)
-                .children(ml_status_badge)
+                .children(labs_ml_badge)
                 .children(portrait_bokeh_badge(state)),
         );
 
@@ -4998,7 +5008,7 @@ pub fn studio_panel(
                             focus.as_deref_mut(),
                             move |_window, _cx| {
                                 push_effect(SideEffect::SetBackgroundMode(
-                                    phonecam_media::BackgroundMode::Solid(0x001E293B),
+                                    phonecam_media::BackgroundMode::Solid(STUDIO_DARK_BG),
                                 ))
                             },
                         ))
@@ -5010,7 +5020,7 @@ pub fn studio_panel(
                             focus.as_deref_mut(),
                             move |_window, _cx| {
                                 push_effect(SideEffect::SetBackgroundMode(
-                                    phonecam_media::BackgroundMode::ChromaKey(0x0000B140),
+                                    phonecam_media::BackgroundMode::ChromaKey(CHROMA_KEY_GREEN_BG),
                                 ))
                             },
                         ))
@@ -5031,6 +5041,7 @@ pub fn studio_panel(
                     div().flex().flex_row().gap(px(Space::XS)).child(
                         Button::ghost("Clear Background Image")
                             .id("clear-bg-image")
+                            .focus_with(focus.as_deref_mut(), "clear-bg-image")
                             .on_click(|_window, _cx| push_effect(SideEffect::ClearBackgroundImage)),
                     )
                 }))
@@ -5108,10 +5119,28 @@ pub fn studio_panel(
             Some("Blurs or replaces your background locally on both Preview and Virtual Camera.".into()),
         );
 
-        children.push(section(
-            "Virtual Background",
-            vec![well(vec![blur_element.into_any_element()])],
-        ));
+        let bg_status_badges: Vec<AnyElement> =
+            [portrait_bokeh_badge(state), ml_status_badge(state)]
+                .into_iter()
+                .flatten()
+                .collect();
+        let mut bg_well_items = Vec::with_capacity(2);
+        if !bg_status_badges.is_empty() {
+            bg_well_items.push(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(Space::SM))
+                    .children(bg_status_badges)
+                    .into_any_element(),
+            );
+        }
+        bg_well_items.push(blur_element.into_any_element());
+        children.push(section("Virtual Background", vec![well(bg_well_items)]));
     }
 
     if ui.labs_expanded {
@@ -8940,5 +8969,31 @@ mod tests {
         cal_state.calibrating_gesture = Some(phonecam_media::HandGesture::OpenPalm);
         cal_state.prototype_counts = [2, 1, 0];
         let _guide = hand_gesture_guide_card(&cal_state);
+    }
+
+    #[test]
+    fn studio_panel_exposes_virtual_background_and_status_with_labs_collapsed() {
+        assert_eq!(STUDIO_DARK_BG, 0x001E293B);
+        assert_eq!(CHROMA_KEY_GREEN_BG, 0x0000B140);
+
+        let mut state = AppState::default();
+        assert!(ml_status_badge(&state).is_none());
+        state.ml_status = Some("   ".into());
+        assert!(ml_status_badge(&state).is_none());
+
+        state.ml_status = Some("Local AI (ONNX DirectML)".into());
+        state.portrait_bokeh_status = Some(phonecam_media::FALLBACK_OVAL_BOKEH_LABEL.into());
+        state.settings.portrait_blur = true;
+        state.settings.background_mode = phonecam_media::BackgroundMode::Solid(STUDIO_DARK_BG);
+        assert!(ml_status_badge(&state).is_some());
+        assert!(portrait_bokeh_badge(&state).is_some());
+
+        let ui = RailUiState {
+            labs_expanded: false,
+            ..RailUiState::default()
+        };
+        let callbacks = PanelCallbacks::default();
+        let _phone_studio = studio_panel(&state, ui, &callbacks, None, false);
+        let _local_studio = studio_panel(&state, ui, &callbacks, None, true);
     }
 }
