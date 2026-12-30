@@ -64,7 +64,7 @@ pub use sps::{parse_avc_dimensions, Dimensions};
 use openh264::decoder::{DecodeOptions, Decoder, DecoderConfig, Flush};
 use openh264::formats::YUVSource;
 use openh264::OpenH264API;
-use phonecam_protocol::{NAL_IDR, NAL_SPS};
+use phonecam_protocol::{nal_unit_type, split_annex_b, NAL_IDR, NAL_PPS, NAL_SPS};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -853,6 +853,18 @@ fn scan_access_unit_flags(data: &[u8]) -> (bool, bool) {
     (has_sps, has_idr)
 }
 
+/// Extracts only SPS and PPS NAL units from an Annex-B buffer, preserving each
+/// NAL's original start code so combined config+IDR packets never decode the IDR twice.
+pub fn extract_parameter_sets(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for nal in split_annex_b(data) {
+        if matches!(nal_unit_type(nal), Some(NAL_SPS | NAL_PPS)) {
+            out.extend_from_slice(nal);
+        }
+    }
+    out
+}
+
 /// A streaming H.264 decoder.
 ///
 /// Decodes each access unit once. The capability probe is retained for status reporting
@@ -961,23 +973,30 @@ impl H264Decoder {
 
     /// Replaces the held parameter sets from a `codecConfig` packet.
     ///
+    /// Caches and primes only SPS/PPS NAL units so combined config+IDR packets
+    /// do not decode the IDR slice twice.
+    ///
     /// Returns false when the buffer holds no readable SPS, which is the case
     /// the C++ core warns about and discards — a codec-config packet that cannot
     /// size a decoder is not a codec-config packet.
     pub fn set_parameter_sets(&mut self, data: &[u8]) -> bool {
-        match parse_avc_dimensions(data) {
+        let params = extract_parameter_sets(data);
+        if params.is_empty() {
+            return false;
+        }
+        match parse_avc_dimensions(&params) {
             Some(dims) => {
                 if self.parameter_sets.is_empty() || self.dimensions != Some(dims) {
                     tracing::info!("stream parameter sets: {}x{}", dims.width, dims.height);
                 }
                 self.parameter_sets.clear();
-                self.parameter_sets.extend_from_slice(data);
+                self.parameter_sets.extend_from_slice(&params);
                 self.dimensions = Some(dims);
                 self.needs_parameter_sets = true;
                 // Priming SPS/PPS produces no picture; skip the redundant
                 // post-decode buffer-count FFI query with `Flush::NoFlush`.
                 let _ = self.inner.decode_with_options(
-                    data,
+                    &params,
                     DecodeOptions::new().flush_after_decode(Flush::NoFlush),
                 );
                 true
@@ -2160,5 +2179,25 @@ mod tests {
             "1080p transform_bgra_bytes(mirror): {mir_ms:.3} ms/frame ({:.1} FPS)",
             1000.0 / mir_ms.max(1e-6)
         );
+    }
+
+    #[test]
+    fn extract_parameter_sets_strips_vcl_idr_from_combined_packet() {
+        let sps = [0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E];
+        let pps = [0x00, 0x00, 0x01, 0x68, 0xCE, 0x38, 0x80];
+        let idr = [0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21];
+        let mut combined = Vec::new();
+        combined.extend_from_slice(&sps);
+        combined.extend_from_slice(&pps);
+        combined.extend_from_slice(&idr);
+
+        let extracted = extract_parameter_sets(&combined);
+        let types: Vec<Option<u8>> = split_annex_b(&extracted)
+            .into_iter()
+            .map(nal_unit_type)
+            .collect();
+        assert_eq!(types, vec![Some(NAL_SPS), Some(NAL_PPS)]);
+        assert!(!extracted.windows(5).any(|w| w == [0, 0, 0, 1, 0x65]));
+        assert!(extract_parameter_sets(&idr).is_empty());
     }
 }

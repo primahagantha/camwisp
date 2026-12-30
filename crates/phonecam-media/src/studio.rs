@@ -105,6 +105,15 @@ impl Studio {
         self.moving = false;
         self.empty = None;
     }
+    /// Marks an invalid inference frame: cancels any active hold/release timer
+    /// while preserving `blocked` until valid neutral observations occur.
+    pub fn interrupt_invalid(&mut self) -> Decision {
+        self.interrupt();
+        Decision {
+            suppress: true,
+            ..Default::default()
+        }
+    }
     pub fn observe(
         &mut self,
         now: Instant,
@@ -307,5 +316,32 @@ mod tests {
             );
             assert_eq!(d.action.is_some(), i == 5);
         }
+    }
+
+    #[test]
+    fn invalid_frame_resets_release_timer_without_unlocking() {
+        let mut s = Studio::default();
+        let t = Instant::now();
+        s.blocked = Some(t);
+        s.observe(
+            t + Duration::from_millis(1600),
+            &[],
+            GestureEvent::default(),
+        );
+        assert!(s.empty.is_some());
+        let d = s.interrupt_invalid();
+        assert!(d.suppress);
+        assert!(s.blocked.is_some());
+        assert!(s.empty.is_none());
+        // A single empty observation right after an invalid frame must not complete release.
+        assert!(
+            s.observe(
+                t + Duration::from_millis(1700),
+                &[],
+                GestureEvent::default()
+            )
+            .suppress
+        );
+        assert!(s.blocked.is_some());
     }
 }

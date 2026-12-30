@@ -2298,10 +2298,16 @@ impl PalmDetModel {
         }
     }
 
-    fn detect(&mut self, bgra: &[u8], width: usize, height: usize, out: &mut Vec<PalmDetection>) {
+    fn detect(
+        &mut self,
+        bgra: &[u8],
+        width: usize,
+        height: usize,
+        out: &mut Vec<PalmDetection>,
+    ) -> bool {
         out.clear();
         if width == 0 || height == 0 || bgra.len() < width * height * 4 {
-            return;
+            return false;
         }
         let rect = fit_letterbox(width, height, PALM_INPUT_SIZE, PALM_INPUT_SIZE);
         fill_nhwc_rgb_01_cached(
@@ -2318,26 +2324,26 @@ impl PalmDetModel {
             [1usize, PALM_INPUT_SIZE, PALM_INPUT_SIZE, 3],
             self.input_buf.as_slice(),
         )) else {
-            return;
+            return false;
         };
         let Ok(outputs) = (match self.run_opts.as_ref() {
             Some(ro) => self.session.run_with_options(ort::inputs![tensor], ro),
             None => self.session.run(ort::inputs![tensor]),
         }) else {
-            return;
+            return false;
         };
         if outputs.len() < 2 {
-            return;
+            return false;
         }
 
         // Match outputs by last-dimension size (18-col box/landmark deltas vs 1-col score logits).
         let (o0_shape, o0_data) = match outputs[0].try_extract_tensor::<f32>() {
             Ok(v) => v,
-            Err(_) => return,
+            Err(_) => return false,
         };
         let (o1_shape, o1_data) = match outputs[1].try_extract_tensor::<f32>() {
             Ok(v) => v,
-            Err(_) => return,
+            Err(_) => return false,
         };
         let (preds, logits) =
             if o0_shape.last().copied() == Some(18) && o1_shape.last().copied() == Some(1) {
@@ -2345,11 +2351,11 @@ impl PalmDetModel {
             } else if o1_shape.last().copied() == Some(18) && o0_shape.last().copied() == Some(1) {
                 (o1_data, o0_data)
             } else {
-                return;
+                return false;
             };
 
         if logits.len() < PALM_ANCHOR_COUNT || preds.len() < PALM_ANCHOR_COUNT * 18 {
-            return;
+            return false;
         }
 
         let rect = fit_letterbox(width, height, PALM_INPUT_SIZE, PALM_INPUT_SIZE);
@@ -2361,11 +2367,21 @@ impl PalmDetModel {
 
         self.candidates.clear();
         for i in 0..PALM_ANCHOR_COUNT {
+            if !logits[i].is_finite() {
+                out.clear();
+                self.candidates.clear();
+                return false;
+            }
             let score = sigmoid(logits[i].clamp(-40.0, 40.0));
             if score < PALM_SCORE_THRESHOLD {
                 continue;
             }
             let base = i * 18;
+            if !preds[base..base + 10].iter().all(|v| v.is_finite()) {
+                out.clear();
+                self.candidates.clear();
+                return false;
+            }
             let cx_m = preds[base] + self.anchors[i][0] * input_f;
             let cy_m = preds[base + 1] + self.anchors[i][1] * input_f;
             let bw_m = preds[base + 2];
@@ -2403,6 +2419,7 @@ impl PalmDetModel {
                 out.push(*cand);
             }
         }
+        true
     }
 }
 
@@ -2906,6 +2923,8 @@ pub struct LocalVisionEngine {
     hand_kp_scratch: Vec<HandKeypoints>,
     /// Previous frame's 21 hand keypoints for jitter-suppressing EMA smoothing.
     prev_hand_kps: Vec<HandKeypoints>,
+    /// True when the latest ONNX palm or hand-pose inference returned an invalid result.
+    last_hand_invalid: bool,
     palm_refresh_countdown: u8,
     /// Pre-allocated upright scratch used by `detect_face_rotated` when YuNet is active.
     rotated_scratch: Vec<u8>,
@@ -2958,6 +2977,7 @@ impl LocalVisionEngine {
             palm_scratch: Vec::new(),
             hand_kp_scratch: Vec::new(),
             prev_hand_kps: Vec::new(),
+            last_hand_invalid: false,
             palm_refresh_countdown: 0,
             rotated_scratch: Vec::new(),
             config: config.clone(),
@@ -3269,6 +3289,7 @@ impl LocalVisionEngine {
         self.presenter_selected = false;
         self.last_primary_at = None;
         self.tracked_palms.clear();
+        self.last_hand_invalid = false;
         self.palm_refresh_countdown = 0;
     }
 
@@ -3480,30 +3501,23 @@ impl LocalVisionEngine {
         face_landmarks: Option<&FaceLandmarks5>,
         dt_ms: u32,
     ) -> GestureResult {
+        self.last_hand_invalid = false;
         self.ensure_hand_models();
         if let (Some(palm_det), Some(hand_pose)) = (self.palm_det.as_mut(), self.hand_pose.as_mut())
         {
+            let mut invalid_hand_output = false;
             let run_full_palm = self.tracked_palms.is_empty() || self.palm_refresh_countdown == 0;
             if run_full_palm {
-                palm_det.detect(upright_bgra, width, height, &mut self.palm_scratch);
+                if !palm_det.detect(upright_bgra, width, height, &mut self.palm_scratch) {
+                    invalid_hand_output = true;
+                }
             } else {
                 self.palm_scratch.clear();
                 self.palm_scratch.extend_from_slice(&self.tracked_palms);
             }
 
             self.hand_kp_scratch.clear();
-            let mut invalid_hand_output = false;
-            for palm in &self.palm_scratch {
-                match hand_pose.infer(upright_bgra, width, height, palm) {
-                    HandInferOutcome::Hand(kp) => self.hand_kp_scratch.push(kp),
-                    HandInferOutcome::NoHand => {}
-                    HandInferOutcome::Invalid => invalid_hand_output = true,
-                }
-            }
-
-            // If tracked ROI lost the hand mid-stream, immediately fall back to full palm sweep.
-            if !run_full_palm && self.hand_kp_scratch.is_empty() && !invalid_hand_output {
-                palm_det.detect(upright_bgra, width, height, &mut self.palm_scratch);
+            if !invalid_hand_output {
                 for palm in &self.palm_scratch {
                     match hand_pose.infer(upright_bgra, width, height, palm) {
                         HandInferOutcome::Hand(kp) => self.hand_kp_scratch.push(kp),
@@ -3513,8 +3527,24 @@ impl LocalVisionEngine {
                 }
             }
 
+            // If tracked ROI lost the hand mid-stream, immediately fall back to full palm sweep.
+            if !run_full_palm && self.hand_kp_scratch.is_empty() && !invalid_hand_output {
+                if !palm_det.detect(upright_bgra, width, height, &mut self.palm_scratch) {
+                    invalid_hand_output = true;
+                } else {
+                    for palm in &self.palm_scratch {
+                        match hand_pose.infer(upright_bgra, width, height, palm) {
+                            HandInferOutcome::Hand(kp) => self.hand_kp_scratch.push(kp),
+                            HandInferOutcome::NoHand => {}
+                            HandInferOutcome::Invalid => invalid_hand_output = true,
+                        }
+                    }
+                }
+            }
+
+            self.last_hand_invalid = invalid_hand_output;
             self.tracked_palms.clear();
-            if !self.hand_kp_scratch.is_empty() {
+            if !invalid_hand_output && !self.hand_kp_scratch.is_empty() {
                 for kp in &self.hand_kp_scratch {
                     self.tracked_palms
                         .push(palm_from_keypoints(kp, width, height));
@@ -4377,20 +4407,25 @@ fn vision_worker_loop(
             studio = Default::default();
             brackets = Default::default();
         }
+        let hand_invalid = engine.last_hand_invalid;
         let motion = if consumer.want_gesture
             && !training
             && engine.has_hand_models()
             && engine.gesture.mode() != GestureMode::CoreThree
         {
-            let subject = engine.primary.filter(|_| {
-                engine.frames_without_face == 0
-                    && engine
-                        .yunet
-                        .as_ref()
-                        .is_some_and(|model| model.rects_scratch.len() == 1)
-                    && consumer.submitted.elapsed() < Duration::from_millis(250)
-            });
-            brackets.observe(consumer.submitted, &engine.hand_kp_scratch, subject)
+            if hand_invalid {
+                brackets.interrupt_invalid()
+            } else {
+                let subject = engine.primary.filter(|_| {
+                    engine.frames_without_face == 0
+                        && engine
+                            .yunet
+                            .as_ref()
+                            .is_some_and(|model| model.rects_scratch.len() == 1)
+                        && consumer.submitted.elapsed() < Duration::from_millis(250)
+                });
+                brackets.observe(consumer.submitted, &engine.hand_kp_scratch, subject)
+            }
         } else {
             brackets = Default::default();
             Default::default()
@@ -4402,18 +4437,22 @@ fn vision_worker_loop(
             && engine.has_hand_models()
             && consumer.submitted.elapsed() < Duration::from_millis(250)
         {
-            let guarded = engine.hand_kp_scratch.iter().any(|hand| {
-                crate::gesture::is_near_face_or_mouth(hand, engine.primary, landmarks.as_ref())
-            });
-            if guarded {
-                studio.interrupt();
-                Default::default()
+            if hand_invalid {
+                studio.interrupt_invalid()
             } else {
-                studio.observe(
-                    consumer.submitted,
-                    &engine.hand_kp_scratch,
-                    gesture.map(|g| g.event).unwrap_or_default(),
-                )
+                let guarded = engine.hand_kp_scratch.iter().any(|hand| {
+                    crate::gesture::is_near_face_or_mouth(hand, engine.primary, landmarks.as_ref())
+                });
+                if guarded {
+                    studio.interrupt();
+                    Default::default()
+                } else {
+                    studio.observe(
+                        consumer.submitted,
+                        &engine.hand_kp_scratch,
+                        gesture.map(|g| g.event).unwrap_or_default(),
+                    )
+                }
             }
         } else {
             studio.interrupt();
@@ -4430,6 +4469,7 @@ fn vision_worker_loop(
         };
 
         let fist = training
+            && !hand_invalid
             && engine.has_hand_models()
             && consumer.submitted.elapsed() < Duration::from_millis(250)
             && closed_fist(&engine.hand_kp_scratch);
@@ -4438,9 +4478,11 @@ fn vision_worker_loop(
         }
         let mut commit_training = false;
         if let Some((cal_g, mut remaining, mut attempts_left)) = calibration_state {
-            let eligible = last_sample.is_none_or(|t| {
-                consumer.submitted.saturating_duration_since(t) >= Duration::from_millis(160)
-            }) && consumer.submitted.elapsed() < Duration::from_millis(250);
+            let eligible = !hand_invalid
+                && last_sample.is_none_or(|t| {
+                    consumer.submitted.saturating_duration_since(t) >= Duration::from_millis(160)
+                })
+                && consumer.submitted.elapsed() < Duration::from_millis(250);
             if eligible && !fist {
                 // Only the staging bank is modified until the final, current sample.
                 engine.gesture.swap_bank(&mut staged);

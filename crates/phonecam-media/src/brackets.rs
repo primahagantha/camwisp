@@ -91,6 +91,17 @@ pub(crate) struct Motion {
 }
 
 impl Brackets {
+    /// Marks an invalid inference frame: clears tracking and release-clear progress
+    /// while preserving any active `release` lock until valid neutral observations occur.
+    pub fn interrupt_invalid(&mut self) -> Motion {
+        self.tracking = None;
+        self.clear_since = None;
+        Motion {
+            suppress: true,
+            ..Default::default()
+        }
+    }
+
     pub fn observe(
         &mut self,
         now: Instant,
@@ -275,5 +286,23 @@ mod tests {
         assert!(pose(&hands, face).is_none());
         hands[0].lm_img_norm[12][1] = f32::NAN;
         assert!(pose(&hands, face).is_none());
+    }
+
+    #[test]
+    fn invalid_frame_resets_release_timer_without_unlocking() {
+        let mut b = Brackets::default();
+        let t = Instant::now();
+        b.release = Some(t);
+        b.observe(t + Duration::from_millis(1600), &[], None);
+        assert!(b.clear_since.is_some());
+        let m = b.interrupt_invalid();
+        assert!(m.suppress);
+        assert!(b.release.is_some());
+        assert!(b.clear_since.is_none());
+        assert!(
+            b.observe(t + Duration::from_millis(1700), &[], None)
+                .suppress
+        );
+        assert!(b.release.is_some());
     }
 }

@@ -2139,9 +2139,13 @@ pub fn is_plausible_privacy_matte(matte: &[u8], w: usize, h: usize, has_face: bo
     if fg < min_region || bg < min_region {
         return false;
     }
-    // Nearly-solid foreground (< 5% background) or tiny distant blob (< 5% foreground)
-    // requires corroborating face evidence so a corrupt matte with a small patch cannot leak.
-    if !has_face && (bg.saturating_mul(20) < len || fg.saturating_mul(20) < len) {
+    // PrivacySafe requires at least 5% confident background coverage even when a face
+    // is detected: face overlap proves the subject is included, not that the room is gone.
+    if bg.saturating_mul(20) < len {
+        return false;
+    }
+    // A tiny foreground cutout (< 5%) requires corroborating face evidence.
+    if !has_face && fg.saturating_mul(20) < len {
         return false;
     }
     let mut jumps = 0usize;
@@ -6573,7 +6577,7 @@ mod tests {
             mostly_fg[i] = 0;
         }
         assert!(!is_plausible_privacy_matte(&mostly_fg, mw, mh, false));
-        assert!(is_plausible_privacy_matte(&mostly_fg, mw, mh, true));
+        assert!(!is_plausible_privacy_matte(&mostly_fg, mw, mh, true));
 
         // 3% foreground patch, 97% background (< 5% fg).
         let mut mostly_bg = vec![0u8; len];
@@ -6613,7 +6617,7 @@ mod tests {
         for px in frame_with_face.chunks_exact_mut(4) {
             px[3] = 255;
         }
-        let applied_ok = apply_background_effect_with_matte_status(
+        let applied_still_blocked = apply_background_effect_with_matte_status(
             &mut frame_with_face,
             w,
             h,
@@ -6629,6 +6633,25 @@ mod tests {
             true,
             &mut scratch,
         );
-        assert!(applied_ok);
+        assert!(!applied_still_blocked);
+        assert_eq!(&frame_with_face[..4], &[0x1B, 0x18, 0x18, 0xFF]);
+
+        let applied_distant_ok = apply_background_effect_with_matte_status(
+            &mut frame_with_face,
+            w,
+            h,
+            &mostly_bg,
+            mw as u32,
+            mh as u32,
+            BackgroundMode::Solid(0x001E293B),
+            1.0,
+            None,
+            SegFailurePolicy::PrivacySafe,
+            Some(face),
+            0,
+            true,
+            &mut scratch,
+        );
+        assert!(applied_distant_ok);
     }
 }
