@@ -43,6 +43,11 @@ class StartupVideoTest {
         assertTrue(frame.isVideoSample)
         frame.length = 0
         assertFalse(frame.isVideoSample)
+        val combined = byteArrayOf(0, 0, 0, 1, 0x67, 0x42, 0, 0x1E, 0, 0, 0, 1, 0x65, 0x88.toByte())
+        val withIdr = com.phonecam.camera.camera.EncodedFrame(
+            java.nio.ByteBuffer.wrap(combined), 0, combined.size, 43L, true, true,
+        )
+        assertTrue(withIdr.isVideoSample)
     }
 
     @Test fun lastBurstTapCanCancelAnUnnecessarySecondClose() {

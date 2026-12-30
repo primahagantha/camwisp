@@ -646,7 +646,7 @@ class H264Encoder(
         private fun hasAnnexBSps(buffer: ByteBuffer, offset: Int, size: Int): Boolean =
             hasAnnexBNalType(buffer, offset, size, 7)
 
-        private fun hasAnnexBIdr(buffer: ByteBuffer, offset: Int, size: Int): Boolean =
+        internal fun hasAnnexBIdr(buffer: ByteBuffer, offset: Int, size: Int): Boolean =
             hasAnnexBNalType(buffer, offset, size, 5)
 
         private fun hasAnnexBNalType(
