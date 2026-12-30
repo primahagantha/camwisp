@@ -242,6 +242,16 @@ fn classify_video_packet(flags: VideoFlags, payload: &[u8], saw_keyframe: bool) 
 /// Applies an H.264 `codecConfig` (SPS/PPS) packet to `decoder` and resets keyframe
 /// gating whenever stream dimensions change (e.g., 720p -> 1080p switch) so delta
 /// frames from before/during the transition are never fed into stale decoder state.
+/// Monotonic milliseconds since first call (starts at >= 1 so 0 means "never committed").
+fn monotonic_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+        + 1
+}
+
 fn apply_codec_config_packet(
     decoder: &mut H264Decoder,
     payload: &[u8],
@@ -1102,6 +1112,8 @@ pub struct Runtime {
     last_downgraded: Mutex<Option<(String, String)>>,
     /// Latch ensuring the 3s disconnect placeholder is published once per disconnect.
     placeholder_published: AtomicBool,
+    /// Monotonic timestamp (ms, >= 1) of the last successful live framebus commit.
+    last_live_commit_ms: AtomicU64,
     /// True while a background USB auto-connect attempt is in flight.
     pub(crate) usb_connecting: AtomicBool,
     /// Last USB serial auto-connected during the current plug-in session.
@@ -1359,6 +1371,7 @@ impl Runtime {
             camera_retry_active: AtomicBool::new(false),
             last_downgraded: Mutex::new(None),
             placeholder_published: AtomicBool::new(false),
+            last_live_commit_ms: AtomicU64::new(0),
             usb_connecting: AtomicBool::new(false),
             last_auto_usb_serial: Mutex::new(None),
             tracked_devices: Mutex::new(None),
@@ -3865,7 +3878,6 @@ impl Runtime {
         allow_output: bool,
     ) {
         scratch.preview_published = false;
-        self.placeholder_published.store(false, Ordering::Relaxed);
 
         // Timestamped at the producer, so the interval is the real one.
         let now = now_us();
@@ -4504,6 +4516,11 @@ impl Runtime {
                                 true
                             }));
                     }
+                    if matches!(scratch.commit, Some(Ok(()))) {
+                        self.last_live_commit_ms
+                            .store(monotonic_ms(), Ordering::Release);
+                        self.placeholder_published.store(false, Ordering::Release);
+                    }
                 }
             }
 
@@ -4634,17 +4651,20 @@ impl Runtime {
                 tick_count = tick_count.wrapping_add(1);
                 let now = now_ms();
 
-                // --- placeholder after a grace period with no frames (once per disconnect)
-                let last_frame = runtime.last_frame_at_ms.load(Ordering::Relaxed);
-                if runtime.vcam_enabled.load(Ordering::Relaxed)
-                    && last_frame > 0
-                    && now - last_frame > 3000
-                    && !runtime.placeholder_published.load(Ordering::Relaxed)
+                // --- placeholder after a grace period with no live framebus commit (once per disconnect)
+                // Acquire the writer lock before checking so a concurrent live commit cannot be overwritten.
                 {
                     let mut writer = runtime.writer.lock();
-                    if let Some(writer) = writer.as_mut() {
-                        if writer.publish_placeholder("no frames for 3s").is_ok() {
-                            runtime.placeholder_published.store(true, Ordering::Relaxed);
+                    let last_commit = runtime.last_live_commit_ms.load(Ordering::Acquire);
+                    if runtime.vcam_enabled.load(Ordering::Relaxed)
+                        && last_commit > 0
+                        && monotonic_ms().saturating_sub(last_commit) > 3000
+                        && !runtime.placeholder_published.load(Ordering::Acquire)
+                    {
+                        if let Some(writer) = writer.as_mut() {
+                            if writer.publish_placeholder("no frames for 3s").is_ok() {
+                                runtime.placeholder_published.store(true, Ordering::Release);
+                            }
                         }
                     }
                 }
@@ -4811,8 +4831,6 @@ impl Runtime {
         let settings = self.state.lock().settings.clone();
         self.want_stream.store(true, Ordering::Relaxed);
         self.session.note_start_stream();
-        self.last_frame_at_ms.store(0, Ordering::Relaxed);
-        self.placeholder_published.store(false, Ordering::Relaxed);
 
         // Clear any previous error reported for the earlier stream attempt.
         self.session.clear_error();
@@ -9984,6 +10002,7 @@ LUT_3D_SIZE 2
         rt.last_video_publish_us.store(777, Ordering::Relaxed);
         rt.last_video_phone_pts_us.store(888, Ordering::Relaxed);
         rt.last_frame_at_ms.store(999, Ordering::Relaxed);
+        rt.last_live_commit_ms.store(1234, Ordering::Relaxed);
         rt.placeholder_published.store(true, Ordering::Relaxed);
         rt.session.decode_struggling.store(true, Ordering::Relaxed);
         rt.session.live_frame_seen.store(true, Ordering::Relaxed);
@@ -10001,6 +10020,7 @@ LUT_3D_SIZE 2
         assert_eq!(rt.last_video_phone_pts_us.load(Ordering::Relaxed), 0);
         // Preserve framebus privacy slate watchdog state across video-only reconnects.
         assert_eq!(rt.last_frame_at_ms.load(Ordering::Relaxed), 999);
+        assert_eq!(rt.last_live_commit_ms.load(Ordering::Relaxed), 1234);
         assert!(rt.placeholder_published.load(Ordering::Relaxed));
         assert!(!rt.session.decode_struggling.load(Ordering::Relaxed));
         assert!(!rt.session.live_frame_seen.load(Ordering::Relaxed));
