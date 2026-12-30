@@ -2276,6 +2276,58 @@ fn palm_iou(a: [f32; 4], b: [f32; 4]) -> f32 {
     inter / (area_a + area_b - inter).max(1e-6)
 }
 
+fn validate_palm_outputs<'a>(
+    o0_shape: &[i64],
+    o0_data: &'a [f32],
+    o1_shape: &[i64],
+    o1_data: &'a [f32],
+) -> Option<(&'a [f32], &'a [f32])> {
+    let is_preds = |s: &[i64], d: &[f32]| {
+        (s == [1, PALM_ANCHOR_COUNT as i64, 18] || s == [PALM_ANCHOR_COUNT as i64, 18])
+            && d.len() == PALM_ANCHOR_COUNT * 18
+    };
+    let is_logits = |s: &[i64], d: &[f32]| {
+        (s == [1, PALM_ANCHOR_COUNT as i64, 1] || s == [PALM_ANCHOR_COUNT as i64, 1])
+            && d.len() == PALM_ANCHOR_COUNT
+    };
+    let (preds, logits) = if is_preds(o0_shape, o0_data) && is_logits(o1_shape, o1_data) {
+        (o0_data, o1_data)
+    } else if is_preds(o1_shape, o1_data) && is_logits(o0_shape, o0_data) {
+        (o1_data, o0_data)
+    } else {
+        return None;
+    };
+    if !logits.iter().all(|v| v.is_finite()) || !preds.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some((preds, logits))
+}
+
+fn validate_hand_outputs(
+    conf_data: &[f32],
+    crop_data: &[f32],
+    world_data: &[f32],
+    handedness_data: &[f32],
+) -> Option<(f32, f32)> {
+    if conf_data.len() != 1
+        || crop_data.len() != 63
+        || world_data.len() != 63
+        || handedness_data.len() != 1
+    {
+        return None;
+    }
+    let confidence = conf_data[0];
+    let handedness = handedness_data[0];
+    if !confidence.is_finite()
+        || !handedness.is_finite()
+        || !crop_data.iter().all(|v| v.is_finite())
+        || !world_data.iter().all(|v| v.is_finite())
+    {
+        return None;
+    }
+    Some((confidence, handedness.clamp(0.0, 1.0)))
+}
+
 struct PalmDetModel {
     session: Session,
     run_opts: Option<RunOptions<HasSelectedOutputs>>,
@@ -2345,18 +2397,10 @@ impl PalmDetModel {
             Ok(v) => v,
             Err(_) => return false,
         };
-        let (preds, logits) =
-            if o0_shape.last().copied() == Some(18) && o1_shape.last().copied() == Some(1) {
-                (o0_data, o1_data)
-            } else if o1_shape.last().copied() == Some(18) && o0_shape.last().copied() == Some(1) {
-                (o1_data, o0_data)
-            } else {
-                return false;
-            };
-
-        if logits.len() < PALM_ANCHOR_COUNT || preds.len() < PALM_ANCHOR_COUNT * 18 {
+        let Some((preds, logits)) = validate_palm_outputs(o0_shape, o0_data, o1_shape, o1_data)
+        else {
             return false;
-        }
+        };
 
         let rect = fit_letterbox(width, height, PALM_INPUT_SIZE, PALM_INPUT_SIZE);
         let inv_sx = width as f32 / rect.w.max(1) as f32;
@@ -2367,21 +2411,11 @@ impl PalmDetModel {
 
         self.candidates.clear();
         for i in 0..PALM_ANCHOR_COUNT {
-            if !logits[i].is_finite() {
-                out.clear();
-                self.candidates.clear();
-                return false;
-            }
             let score = sigmoid(logits[i].clamp(-40.0, 40.0));
             if score < PALM_SCORE_THRESHOLD {
                 continue;
             }
             let base = i * 18;
-            if !preds[base..base + 10].iter().all(|v| v.is_finite()) {
-                out.clear();
-                self.candidates.clear();
-                return false;
-            }
             let cx_m = preds[base] + self.anchors[i][0] * input_f;
             let cy_m = preds[base + 1] + self.anchors[i][1] * input_f;
             let bw_m = preds[base + 2];
@@ -2547,35 +2581,30 @@ impl HandPoseModel {
         }) else {
             return HandInferOutcome::Invalid;
         };
-        if outputs.len() < 4 {
+        if outputs.len() != 4 {
             return HandInferOutcome::Invalid;
         }
         let indices = self.out_indices.unwrap_or([0, 1, 2, 3]);
 
-        let conf_out = &outputs[indices[1]];
-        let Ok((_, conf_data)) = conf_out.try_extract_tensor::<f32>() else {
+        let Ok((_, conf_data)) = outputs[indices[1]].try_extract_tensor::<f32>() else {
             return HandInferOutcome::Invalid;
         };
-        let Some(&confidence) = conf_data.first() else {
+        let Ok((_, crop_data)) = outputs[indices[0]].try_extract_tensor::<f32>() else {
             return HandInferOutcome::Invalid;
         };
-        if !confidence.is_finite() {
+        let Ok((_, handedness_data)) = outputs[indices[2]].try_extract_tensor::<f32>() else {
             return HandInferOutcome::Invalid;
-        }
+        };
+        let Ok((_, world_data)) = outputs[indices[3]].try_extract_tensor::<f32>() else {
+            return HandInferOutcome::Invalid;
+        };
+        let Some((confidence, handedness)) =
+            validate_hand_outputs(conf_data, crop_data, world_data, handedness_data)
+        else {
+            return HandInferOutcome::Invalid;
+        };
         if confidence < HANDPOSE_CONF_THRESHOLD {
             return HandInferOutcome::NoHand;
-        }
-
-        let crop_out = &outputs[indices[0]];
-        let Ok((_, crop_data)) = crop_out.try_extract_tensor::<f32>() else {
-            return HandInferOutcome::Invalid;
-        };
-        let world_out = &outputs[indices[3]];
-        let Ok((_, world_data)) = world_out.try_extract_tensor::<f32>() else {
-            return HandInferOutcome::Invalid;
-        };
-        if crop_data.len() < 63 || world_data.len() < 63 {
-            return HandInferOutcome::Invalid;
         }
 
         let mut lm_crop = [[0.0f32; 3]; 21];
@@ -2595,17 +2624,14 @@ impl HandPoseModel {
             let v = (ly - half_in) * inv_scale;
             let ix = cx + cos_a * u - sin_a * v;
             let iy = cy + sin_a * u + cos_a * v;
-            lm_img_norm[k] = [ix * inv_w, iy * inv_h];
+            let nx = ix * inv_w;
+            let ny = iy * inv_h;
+            if !nx.is_finite() || !ny.is_finite() {
+                return HandInferOutcome::Invalid;
+            }
+            lm_img_norm[k] = [nx, ny];
             lm_world[k] = [world_data[b], world_data[b + 1], world_data[b + 2]];
         }
-
-        let handedness = outputs[indices[2]]
-            .try_extract_tensor::<f32>()
-            .ok()
-            .and_then(|(_, d)| d.first().copied())
-            .filter(|v| v.is_finite())
-            .map(|v| v.clamp(0.0, 1.0))
-            .unwrap_or(0.5);
 
         HandInferOutcome::Hand(HandKeypoints {
             lm_crop,
@@ -5710,5 +5736,37 @@ mod tests {
             seq_after >= seq_before + 3,
             "pipeline must keep accepting and processing frames after idle eviction: before={seq_before}, after={seq_after}"
         );
+    }
+
+    #[test]
+    fn model_boundary_validators_reject_oversized_and_non_finite_outputs() {
+        let p_shape = [1i64, PALM_ANCHOR_COUNT as i64, 18];
+        let l_shape = [1i64, PALM_ANCHOR_COUNT as i64, 1];
+        let mut preds = vec![0.0f32; PALM_ANCHOR_COUNT * 18];
+        let logits = vec![-10.0f32; PALM_ANCHOR_COUNT];
+        assert!(validate_palm_outputs(&p_shape, &preds, &l_shape, &logits).is_some());
+        // Oversized tensor rejected.
+        let big_logits = vec![-10.0f32; PALM_ANCHOR_COUNT + 1];
+        assert!(validate_palm_outputs(
+            &p_shape,
+            &preds,
+            &[1, PALM_ANCHOR_COUNT as i64 + 1, 1],
+            &big_logits
+        )
+        .is_none());
+        // Non-finite coord on a low-score anchor rejected before neutral classification.
+        preds[17] = f32::NAN;
+        assert!(validate_palm_outputs(&p_shape, &preds, &l_shape, &logits).is_none());
+
+        let conf = [0.1f32]; // below threshold, still must validate other tensors first!
+        let mut crop = [0.0f32; 63];
+        let world = [0.0f32; 63];
+        let hand = [0.5f32];
+        assert!(validate_hand_outputs(&conf, &crop, &world, &hand).is_some());
+        crop[42] = f32::INFINITY;
+        assert!(validate_hand_outputs(&conf, &crop, &world, &hand).is_none());
+        crop[42] = 0.0;
+        assert!(validate_hand_outputs(&conf, &crop, &world, &[f32::NAN]).is_none());
+        assert!(validate_hand_outputs(&[0.1, 0.2], &crop, &world, &hand).is_none());
     }
 }
