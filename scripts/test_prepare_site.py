@@ -19,6 +19,9 @@ class PagesTests(unittest.TestCase):
             self.assertNotIn("camwisp-preview.png", page)
         for page in (home, (SITE / "docs.html").read_text(encoding="utf-8"), (SITE / "llms.txt").read_text(encoding="utf-8")):
             self.assertNotIn("performance-1.8.md", page)
+        protocol = (SITE.parent / "docs/performance-1.8.1.md").read_text(encoding="utf-8")
+        for leaked in ("Estimated calibration allowance", "9.1", "9.3"):
+            self.assertNotIn(leaked, protocol)
         for screen in ("desktop", "android", "android-camera"):
             path = f"assets/camwisp-{screen}.png"
             self.assertIn(path, readme)
