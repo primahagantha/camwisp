@@ -76,7 +76,9 @@ class PagesTests(unittest.TestCase):
         for example in ("publish_bench", "vision_bench"):
             self.assertIn(f"--example {example}", pages["docs.html"])
         self.assertIn("CamWisp-Setup-1.6.6.exe", pages["docs.html"])
-        self.assertEqual(home.count("12.3 MB"), 11)
+        for asset in self.release["assets"]:
+            self.assertIn(f'/releases/download/v1.6.6/{asset["name"]}"', home)
+        self.assertRegex(home, r'id="dl-win-zip"[^>]+>Portable ZIP · 12\.3 MB</a>')
 
     def test_versioned_apk_asset_names(self):
         versioned = dict(tag_name="v1.9.0", draft=False, prerelease=False, assets=[

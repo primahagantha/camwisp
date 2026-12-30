@@ -27,13 +27,6 @@ async function run(browser, file, width) {
     return route.fulfill({path:resolve('assets',name)});
   });
   await page.goto(pathToFileURL(resolve('website',file)).href);
-  if (file === 'index.html') {
-    const chart = page.locator('#benchmarks .frame-budget');
-    assert.equal(await chart.locator('div').count(), 3);
-    assert(await chart.evaluate(el => el.scrollWidth <= el.clientWidth), 'frame budget overflow');
-    const widths = await chart.locator('i').evaluateAll(items => items.map(el => el.clientWidth));
-    assert(widths[2] > 0 && widths[0] > widths[1] && widths[1] > widths[2]);
-  }
   await page.evaluate(() => {
     window.activated = new Set();
     document.addEventListener('click', event => {
@@ -90,47 +83,56 @@ async function run(browser, file, width) {
     assert.equal(await mobile.getAttribute('aria-expanded'),'false');
   }
   if (file==='index.html') {
-    const menu=id('hero-download-toggle');
-    await menu.click();
-    assert(await id('hero-download-menu').isVisible());
-    await menu.press('ArrowDown');
-    const links = page.locator('#hero-download-menu a');
-    await audit(page,file+' downloads '+width);
-    for (const [key, index] of [['ArrowUp',-1],['Home',0],['End',-1],['ArrowDown',0]]) {
-      await page.keyboard.press(key);
-      assert(await links.nth(index).evaluate(el=>el===document.activeElement),key);
+    const preview = id('signal-preview');
+    for (const chapter of [0, 1, 2, 0]) {
+      await page.locator(`[data-story="${chapter}"]`).evaluate(el => el.scrollIntoView({block:'center'}));
+      await page.waitForFunction(step => document.getElementById('signal-preview').dataset.step === String(step), chapter);
+      assert(await preview.locator(`[data-shot="${chapter}"] img`).isVisible());
+      assert.equal(await preview.locator('[aria-current=step]').count(), 1);
     }
-    await page.keyboard.press('Escape');
-    assert(await menu.evaluate(el => el===document.activeElement));
-    for(const name of ['screen','grade']) {
-      for(const radio of await page.locator('input[name="'+name+'"]').all()){
-        await radio.locator('..').click();
-        assert(await radio.isChecked());
-      }
+
+    const screen = id('studio-screen');
+    const background = id('studio-background');
+    for (const mode of ['blur','solid','chroma','image','original']) {
+      await background.selectOption(mode);
+      assert.equal(await screen.getAttribute('data-background'), mode);
     }
-    await id('strength').press('ArrowLeft');
-    assert.equal(await id('strength').inputValue(),'99');
-    for (const action of ['lock','zoom','halo','pointer']){
-      const button=id('demo-'+action);
-      await button.press('Enter');
-      assert.equal(await button.getAttribute('aria-pressed'),'true');
-    }
-    await id('demo-reset').click();
-    assert.equal(await page.locator('#gesture-demo [aria-pressed=true]').count(),0);
-    for(const tab of await page.getByRole('tab').all()){
-      await tab.click();
-      assert.equal(await tab.getAttribute('aria-selected'),'true');
-      assert(await id(await tab.getAttribute('aria-controls')).isVisible());
-    }
-    await page.keyboard.press('Home');
-    assert.equal(await id('tab-luts').getAttribute('aria-selected'),'true');
-    for (const [key, name] of [['ArrowLeft','eco'],['ArrowRight','luts'],['End','eco'],['ArrowLeft','vision']]) {
-      await page.keyboard.press(key);
-      assert(await id('tab-'+name).evaluate(el => el === document.activeElement && el.getAttribute('aria-selected') === 'true'));
-    }
-    await id('performance').scrollIntoViewIfNeeded();
-    await page.locator('#performance img').evaluate(el=>el.decode());
-    if(process.env.CAMWISP_SHOTS) await id('performance').screenshot({path:'target/preview-'+width+'.png'});
+    await background.selectOption('blur');
+    await id('studio-blur').press('ArrowRight');
+    assert.equal(await screen.evaluate(el => el.style.getPropertyValue('--blur')), '11px');
+    await background.selectOption('image');
+    await id('studio-file').setInputFiles(resolve('website/media/studio-hero.webp'));
+    await page.waitForFunction(() => document.getElementById('custom-backdrop').style.backgroundImage.includes('blob:'));
+    await id('studio-file').setInputFiles({name:'invalid.png', mimeType:'image/png', buffer:Buffer.from('invalid')});
+    await page.waitForFunction(() => document.getElementById('studio-status').value.startsWith('Could not load'));
+    await id('studio-grade').selectOption('mono');
+    await id('studio-strength').press('ArrowLeft');
+    assert.equal(await screen.evaluate(el => el.style.getPropertyValue('--grade')), 'grayscale(0.99)');
+    await page.getByRole('button', {name:'Halo'}).press('Enter');
+    assert.equal(await screen.getAttribute('data-overlay'), 'halo');
+    await id('studio-framing').press('ArrowRight');
+    assert.equal(await screen.evaluate(el => el.style.getPropertyValue('--frame-x')), '1%');
+    await id('studio-lock').press('Enter');
+    assert.equal(await id('studio-lock').getAttribute('aria-pressed'), 'true');
+    assert(await id('studio-framing').isDisabled());
+    await id('studio-zoom').press('Enter');
+    assert.equal(await screen.getAttribute('data-zoom'), 'true');
+    await id('studio-reset').press('Enter');
+    assert.equal(await screen.getAttribute('data-zoom'), 'false');
+    assert.equal(await screen.evaluate(el => el.style.getPropertyValue('--frame-x')), '0%');
+    assert.equal(await id('studio-lock').getAttribute('aria-pressed'), 'false');
+    const pointer = page.getByRole('button', {name:'Pointer'});
+    await pointer.press('Enter');
+    assert.equal(await screen.getAttribute('data-overlay'), 'pointer');
+    assert(await id('studio-zoom').isDisabled());
+    await pointer.press('Enter');
+    assert(await id('studio-zoom').isEnabled());
+
+    const apk = page.locator('.apk-options summary');
+    await apk.press('Enter');
+    assert(await id('dl-android-arm64').isVisible());
+    await apk.press('Enter');
+    assert(!(await id('dl-android-arm64').isVisible()));
   } else {
     for(const summary of await page.locator('details > summary').all()){
       const open=await summary.evaluate(s=>s.parentElement.open);
@@ -151,11 +153,28 @@ async function run(browser, file, width) {
   await page.close();
 }
 
+async function checkShortViewport(browser) {
+  const page = await browser.newPage({viewport:{width:740,height:320}});
+  await page.goto(pathToFileURL(resolve('website/index.html')).href);
+  assert(!(await page.locator('#signal-preview').isVisible()));
+  assert(await page.getByRole('link', {name:'See the desktop preview'}).isVisible());
+  await page.goto(pathToFileURL(resolve('website/docs.html')).href);
+  await page.locator('#mobile-menu-toggle').press('Enter');
+  const lastLink = page.locator('#mobile-nav-drawer a').last();
+  await lastLink.focus();
+  assert(await lastLink.evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+  await page.close();
+}
+
 (async()=>{
-  const browser=await chromium.launch({channel:process.env.CAMWISP_BROWSER || 'chrome'});
+  const browser=await chromium.launch({
+    channel:process.env.CAMWISP_BROWSER || 'chrome',
+    args:['--allow-file-access-from-files']
+  });
   try{
     for(const width of [320,390,768,1440]) {
       for(const file of ['open.html','index.html','docs.html']) await run(browser,file,width);
     }
+    await checkShortViewport(browser);
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

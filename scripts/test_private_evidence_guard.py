@@ -1,8 +1,10 @@
 """Synthetic pre-push checks. Never attach a device or read local test output."""
+from hashlib import sha256
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from private_evidence_guard import outgoing, restricted
+from private_evidence_guard import PUBLIC_ARTWORK, outgoing, restricted, restricted_change
 
 
 class EvidenceGuard(unittest.TestCase):
@@ -20,20 +22,31 @@ class EvidenceGuard(unittest.TestCase):
     @patch("private_evidence_guard.git")
     def test_intermediate_commit_is_inspected(self, git):
         git.side_effect = [b"abc\ndef\n", b"src/main.rs\0", b"capture.mp4\0"]
-        names = outgoing("upstream", ["refs/heads/a abc refs/heads/a 123"])
-        self.assertTrue(any(map(restricted, names)))
+        changes = outgoing("upstream", ["refs/heads/a abc refs/heads/a 123"])
+        self.assertTrue(any(restricted_change(commit, name) for commit, name in changes))
+
+    @patch("private_evidence_guard.git")
+    def test_artwork_must_match_reviewed_bytes(self, git):
+        root = Path(__file__).resolve().parents[1]
+        for path, expected in PUBLIC_ARTWORK.items():
+            artwork = (root / path).read_bytes()
+            self.assertEqual(sha256(artwork).hexdigest(), expected)
+            git.return_value = artwork
+            self.assertFalse(restricted_change("abc", path))
+            git.assert_called_with("show", f"abc:{path}")
+            git.return_value = b"different content"
+            self.assertTrue(restricted_change("abc", path))
+            self.assertTrue(restricted_change("abc", f"target/{path}"))
 
     def test_branch_deletion(self):
         self.assertEqual(list(outgoing("upstream", ["(delete) 000 refs/heads/a 123"])), [])
 
     def test_ci_does_not_archive_test_reports(self):
-        from pathlib import Path
         ci = (Path(__file__).resolve().parents[1]/".github/workflows/ci.yml").read_text(encoding="utf8")
         self.assertNotIn("build/reports/tests/", ci)
         self.assertNotIn("android-test-reports", ci)
 
     def test_all_workflow_artifact_uploads_are_allowlisted(self):
-        from pathlib import Path
         import re
 
         allowed_artifact_paths = {

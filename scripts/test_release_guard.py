@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import unittest
 from unittest.mock import patch
 from release_guard import guard, validate, validate_channel, manifests
@@ -29,9 +30,13 @@ class ReleaseTests(unittest.TestCase):
                      "native/virtual-camera/phonecam_virtual_camera.hpp",
                      "native/directshow-camera/phonecam_dshow_camera.hpp"):
             self.assertIn('FriendlyName = L"CamWisp Camera"', read(path))
-        for page in ("README.md", "website/index.html"):
-            self.assertIn("Your phone. Your webcam. Effortlessly.", read(page))
-            self.assertIn(metadata["downloads"], read(page))
+        self.assertIn(metadata["downloads"], read("README.md"))
+        home = read("website/index.html")
+        structured = re.search(r'<script type="application/ld\+json">(.*?)</script>', home, re.S)
+        self.assertIsNotNone(structured)
+        software = json.loads(structured[1])
+        self.assertEqual(software["name"], metadata["product"])
+        self.assertEqual(software["downloadUrl"], metadata["downloads"])
         self.assertIn(f'repository = "{metadata["repository"]}"', read("Cargo.toml"))
         self.assertIn('id="vision-controls"', read("website/docs.html"))
 

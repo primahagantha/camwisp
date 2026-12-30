@@ -19,7 +19,7 @@
   <meta name="twitter:title" content="CamWisp | Android webcam for Windows over USB or Wi-Fi" />
   <meta name="twitter:description" content="Turn your Android phone into a 1080p60/4K30 Windows webcam over USB or Wi-Fi. TLS 1.3 encrypted, 3D .cube LUTs, local effects, zero telemetry." />
   <meta name="twitter:image" content="https://primahagantha.github.io/camwisp/assets/camwisp-desktop.png" />
-  <meta name="theme-color" content="#080B10" />
+  <meta name="theme-color" content="#15101d" />
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -54,489 +54,244 @@
   </script>
   <link rel="icon" href="assets/camwisp.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="assets/camwisp.png" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=1.8.1-1" />
-  <script src="app.js?v=1.8.0" defer></script>
+  <link rel="stylesheet" href="styles.css?v=studio" />
+  <script src="app.js?v=studio" defer></script>
 </head>
-<body>
+<body class="home">
   <a class="skip-link" href="#main-content">Skip to main content</a>
-
-  <header class="site-header" id="top">
+  <header class="site-header">
     <div class="container header-inner">
-      <a class="brand" href="index.html" aria-label="CamWisp Home">
-        <img src="assets/camwisp.svg" alt="" width="30" height="30" />
-        <span>CamWisp</span>
-      </a>
-
+      <a class="brand" href="#top"><img src="assets/camwisp.svg" alt="" width="32" height="32">CamWisp</a>
       <nav class="primary-nav" aria-label="Primary">
-        <a href="#features">Features</a>
-        <a href="#lab">Studio Lab</a>
-        <a href="#comparison">Compare</a>
-        <a href="#setup">Setup</a>
-        <a href="docs.html">Docs</a>
+        <a href="#features">How it works</a><a href="#lab">Studio</a><a href="#setup">Setup</a><a href="docs.html">Docs</a>
       </nav>
-
       <div class="header-actions">
-        <a href="#download" class="version-badge" id="nav-version-badge" title="Latest release">
-          <span class="mono" id="nav-version-text">v1.8.0</span>
-        </a>
-        <a class="btn btn-secondary btn-sm" href="https://github.com/primahagantha/camwisp" target="_blank" rel="noopener noreferrer">
-          GitHub
-        </a>
-        <button type="button" class="menu-toggle" id="mobile-menu-toggle" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="Navigation menu">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <line x1="3" y1="7" x2="21" y2="7"></line>
-            <line x1="3" y1="12" x2="21" y2="12"></line>
-            <line x1="3" y1="17" x2="21" y2="17"></line>
-          </svg>
-        </button>
+        <a class="nav-download" href="#download">Downloads <span class="mono" id="nav-version-text">v1.8.0</span></a>
+        <button class="menu-toggle" type="button" id="mobile-menu-toggle" aria-label="Navigation menu" aria-controls="mobile-nav-drawer" aria-expanded="false" hidden>Menu</button>
       </div>
     </div>
-
-    <div class="mobile-nav-drawer" id="mobile-nav-drawer" hidden>
-      <nav aria-label="Mobile navigation">
-        <a href="#features">Features</a>
-        <a href="#lab">Studio Lab</a>
-        <a href="#comparison">Compare</a>
-        <a href="#setup">Setup</a>
-        <a href="docs.html">Documentation</a>
-        <a href="#download">Download</a>
-        <a href="https://github.com/primahagantha/camwisp" target="_blank" rel="noopener noreferrer">GitHub</a>
-      </nav>
-    </div>
+    <nav class="mobile-nav-drawer container" id="mobile-nav-drawer" aria-label="Mobile navigation" hidden>
+      <a href="#features">How it works</a><a href="#lab">Studio</a><a href="#setup">Setup</a><a href="docs.html">Docs</a><a href="#download">Downloads</a>
+    </nav>
   </header>
 
   <main id="main-content">
-    <section class="hero-section">
-      <div class="container hero-grid">
-        <div>
-          <h1 class="hero-title">Your phone. Your webcam. Effortlessly.</h1>
-          <p class="hero-lead">
-            Turn your Android phone into a webcam for Windows over USB or Wi-Fi. Use CamWisp Camera in OBS, Zoom, Teams or Google Meet. Free and open source, with no watermark.
-          </p>
-          <div class="hero-ctas">
-            <div class="download-split" id="hero-download-split">
-              <a class="btn btn-primary download-split-main" id="hero-download-btn" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-Setup-1.8.0.exe" download>
-                <span class="os-icon" id="hero-os-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-                    <path d="M3 5.45L10.94 4.35V11.5H3V5.45ZM11.88 4.22L21 2.95V11.5H11.88V4.22ZM3 12.45H10.94V19.65L3 18.55V12.45ZM11.88 12.45H21V21.05L11.88 19.78V12.45Z"/>
-                  </svg>
-                </span>
-                <span id="hero-download-label">Download for Windows</span>
-              </a>
-              <button type="button" class="btn btn-primary download-split-toggle" id="hero-download-toggle" aria-expanded="false" aria-controls="hero-download-menu" aria-label="Choose platform and download format">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="6 9 12 15 18 9"></polyline>
-                </svg>
-              </button>
-              <div class="download-menu" id="hero-download-menu" role="group" aria-label="All downloads" hidden>
-                <div class="download-menu-group">
-                  <div class="download-menu-label">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M3 5.45L10.94 4.35V11.5H3V5.45ZM11.88 4.22L21 2.95V11.5H11.88V4.22ZM3 12.45H10.94V19.65L3 18.55V12.45ZM11.88 12.45H21V21.05L11.88 19.78V12.45Z"/></svg>
-                    <span>Windows 10 &amp; 11 (x64)</span>
-                  </div>
-                  <a id="menu-win-exe" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-Setup-1.8.0.exe" download>
-                    <span>Setup Installer (.exe)</span><span class="mono download-menu-meta">23.1 MB</span>
-                  </a>
-                  <a id="menu-win-zip" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-v1.8.0-windows-x64.zip" download>
-                    <span>Portable (.zip)</span><span class="mono download-menu-meta">23.4 MB</span>
-                  </a>
-                </div>
-                <div class="download-menu-group">
-                  <div class="download-menu-label">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M17.6 9.48l1.84-3.18c.16-.31.04-.69-.26-.85-.29-.15-.65-.06-.83.22l-1.88 3.24a11.43 11.43 0 00-8.94 0L5.65 5.67c-.19-.28-.54-.37-.83-.22-.3.16-.42.54-.26.85l1.84 3.18C3.65 11.03 1.78 13.79 1.5 17h21c-.28-3.21-2.15-5.97-4.9-7.52zM7 14c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm10 0c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/></svg>
-                    <span>Android 10+ · APK</span>
-                  </div>
-                  <a id="menu-android-universal" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp.apk" download>
-                    <span>Universal APK (all CPUs)</span><span class="mono download-menu-meta">4.0 MB</span>
-                  </a>
-                  <a id="menu-android-arm64" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-arm64-v8a.apk" download>
-                    <span>arm64-v8a (modern phones)</span><span class="mono download-menu-meta">2.7 MB</span>
-                  </a>
-                  <a id="menu-android-armv7" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-armeabi-v7a.apk" download>
-                    <span>armeabi-v7a (32-bit)</span><span class="mono download-menu-meta">2.5 MB</span>
-                  </a>
-                  <a id="menu-android-x86_64" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-x86_64.apk" download>
-                    <span>x86_64 (emulator/tablet)</span><span class="mono download-menu-meta">2.7 MB</span>
-                  </a>
-                  <a href="https://github.com/primahagantha/camwisp/blob/master/packaging/obtainium.json" target="_blank" rel="noopener noreferrer">
-                    <span>Obtainium config</span><span class="mono download-menu-meta">auto-update</span>
-                  </a>
-                </div>
-                <div class="download-menu-group">
-                  <div class="download-menu-label">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
-                    <span>Linux x64 (Experimental)</span>
-                  </div>
-                  <a id="menu-linux-tar" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-v1.8.0-linux-x64.tar.gz" download>
-                    <span>Linux x64 (.tar.gz)</span><span class="mono download-menu-meta">10.6 MB</span>
-                  </a>
-                </div>
-                <div class="download-menu-group download-menu-footer">
-                  <a id="menu-sha256" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/SHA256SUMS.txt">
-                    <span>SHA256SUMS.txt</span><span class="mono download-menu-meta">verify</span>
-                  </a>
-                  <a href="#download">
-                    <span>All downloads section</span><span class="mono download-menu-meta">↓</span>
-                  </a>
-                </div>
+    <section class="hero" id="top" aria-labelledby="hero-title">
+      <div class="container hero-layout">
+        <div class="hero-copy">
+          <p class="eyebrow hero-kicker"><span></span> Open-source camera software</p>
+          <h1 id="hero-title">Your phone.<br><em>Your webcam.</em></h1>
+          <p class="hero-lead">Put your Android camera to work in video calls and streams. Connect to Windows over USB or Wi-Fi, then make the shot yours in Studio.</p>
+          <div class="hero-actions">
+            <a class="button button-accent" id="hero-download-btn" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-Setup-1.8.0.exe"><span id="hero-download-label">Download for Windows</span> <span aria-hidden="true">↓</span></a>
+            <a class="text-link" href="#lab">Try Studio <span aria-hidden="true">↘</span></a>
+          </div>
+          <a class="hero-platforms" href="#download">Android APK, Windows portable and Linux builds</a>
+        </div>
+        <figure class="hero-shot">
+          <div class="hero-portrait">
+            <img src="media/studio-hero.webp" alt="Presenter in a purple-lit studio with a phone mounted on a tripod" width="960" height="1200" fetchpriority="high">
+            <span class="view-corners" aria-hidden="true"></span>
+          </div>
+          <figcaption><span>Illustration</span><span>Android camera <b>→</b> Windows webcam</span></figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <div class="signal-strip">
+      <ul class="container">
+        <li>USB or Wi-Fi</li><li>Local video processing</li><li>No watermark</li><li>MIT / Apache-2.0</li>
+      </ul>
+    </div>
+
+    <section class="story light-section" id="features" aria-labelledby="features-title">
+      <div class="container">
+        <header class="section-heading">
+          <p class="eyebrow">How it works</p>
+          <h2 id="features-title">From pocket<br>to picture.</h2>
+          <p>Follow the feed from your phone to the camera your meeting or recording app sees.</p>
+        </header>
+        <div class="story-layout">
+          <div class="story-preview" id="signal-preview" data-step="0">
+            <div class="story-frame">
+              <div class="story-frame-header">
+                <span class="eyebrow"><span class="signal-dot"></span> Video signal</span>
+                <span class="mono" id="signal-stage-label">Android input</span>
               </div>
+              <div class="story-screen">
+                <a class="story-image" data-shot="0" href="assets/camwisp-android.png"><img loading="lazy" src="assets/camwisp-android.png" width="515" height="755" alt="CamWisp Android pairing over USB or Wi-Fi"></a>
+                <a class="story-image" data-shot="1" href="assets/camwisp-android-camera.png"><img loading="lazy" src="assets/camwisp-android-camera.png" width="515" height="755" alt="Phone lens selection, exposure and autofocus controls"></a>
+                <a class="story-image" data-shot="2" href="assets/camwisp-desktop.png"><img loading="lazy" src="assets/camwisp-desktop.png" width="1080" height="720" alt="CamWisp desktop with its camera preview and controls"></a>
+              </div>
+              <ol class="signal-path" aria-label="Video path">
+                <li aria-current="step">Phone</li><li>Controls</li><li>Windows output</li>
+              </ol>
             </div>
-            <a class="btn btn-secondary" href="docs.html">Read Docs</a>
-            <a class="btn btn-secondary" href="https://github.com/primahagantha/camwisp" target="_blank" rel="noopener noreferrer" aria-label="View CamWisp on GitHub">
-              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
-                <path d="M12 1.27a11 11 0 00-3.48 21.46c.55.09.73-.24.73-.53v-1.85c-3.03.66-3.67-1.45-3.67-1.45-.5-1.26-1.21-1.6-1.21-1.6-.99-.68.07-.66.07-.66 1.09.08 1.67 1.12 1.67 1.12.97 1.66 2.54 1.18 3.16.9.1-.7.38-1.18.69-1.45-2.42-.27-4.96-1.21-4.96-5.38 0-1.19.42-2.16 1.12-2.92-.11-.28-.49-1.39.11-2.89 0 0 .92-.29 3 1.12a10.4 10.4 0 015.5 0c2.08-1.41 3-1.12 3-1.12.6 1.5.22 2.61.11 2.89.7.76 1.12 1.73 1.12 2.92 0 4.18-2.55 5.1-4.98 5.37.39.34.74 1.01.74 2.04v3.02c0 .29.19.63.74.52A11 11 0 0012 1.27z"/>
-              </svg>
-              <span>GitHub</span>
-            </a>
           </div>
-          <p class="hero-quick-links"><a href="docs.html#getting-started">Set up both devices</a><a href="#download">All downloads and checksums</a></p>
-          <div class="hero-trust">
-            <span>MIT / Apache-2.0</span>
-            <span>Windows 10/11 &amp; Android 10+ (TLS 1.3)</span>
+          <div class="story-steps">
+            <article class="story-step" data-story="0">
+              <p class="eyebrow"><span>01</span> Connect</p>
+              <h3>Bring your own lens.</h3>
+              <p>On the same Wi-Fi network, scan the desktop code inside CamWisp and approve pairing on your PC. For USB, use a data cable and authorize debugging on your own PC.</p>
+              <a class="text-link story-inline-link" href="assets/camwisp-android.png">See Android pairing ↗</a>
+            </article>
+            <article class="story-step" data-story="1">
+              <p class="eyebrow"><span>02</span> Compose</p>
+              <h3>Set the shot.</h3>
+              <p>Choose a lens and adjust focus, exposure and white balance as your phone allows. In Studio, try framing, color presets, blur or a replacement background.</p>
+              <a class="text-link story-inline-link" href="assets/camwisp-android-camera.png">See Android camera controls ↗</a>
+              <a class="text-link" href="#lab">Open the Studio demo <span aria-hidden="true">↘</span></a>
+            </article>
+            <article class="story-step" data-story="2">
+              <p class="eyebrow"><span>03</span> Go live</p>
+              <h3>Choose CamWisp Camera.</h3>
+              <p id="performance">Select CamWisp Camera in your calling or recording app. The Windows preview and virtual camera share a single video pipeline. Preview levels and select a microphone in Audio.</p>
+              <a class="text-link story-inline-link" href="assets/camwisp-desktop.png">See the desktop preview ↗</a>
+              <a class="text-link" href="docs.html#audio-input">Read the audio guide <span aria-hidden="true">↗</span></a>
+            </article>
           </div>
         </div>
-
-        <figure class="hero-media screens">
-          <div class="screen-options" role="group" aria-label="Select a screenshot">
-            <label><input type="radio" name="screen" value="desktop" checked><span>Windows</span></label>
-            <label><input type="radio" name="screen" value="android"><span>Android</span></label>
-            <label><input type="radio" name="screen" value="android-camera"><span>Camera</span></label>
-          </div>
-          <div class="screen-view">
-            <a href="assets/camwisp-desktop.png"><img src="assets/camwisp-desktop.png" alt="CamWisp on Windows with pairing, lens, resolution and frame rate controls" width="1080" height="720" /></a>
-            <a href="assets/camwisp-android.png"><img src="assets/camwisp-android.png" alt="CamWisp on Android with Wi-Fi pairing and USB connection options" width="515" height="755" /></a>
-            <a href="assets/camwisp-android-camera.png"><img src="assets/camwisp-android-camera.png" alt="Android camera selection with exposure and autofocus locks" width="515" height="755" /></a>
-          </div>
-          <figcaption>Windows desktop and Android 16 in BlueStacks. Select a screenshot to open it full size.</figcaption>
-        </figure>
       </div>
     </section>
 
-    <section class="section" id="features">
+    <section class="studio" id="lab" aria-labelledby="studio-title">
       <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">From your phone to a Windows call.</h2>
-          <p class="section-subtitle">
-            One native Rust desktop binary, an open-source C++17 virtual camera, and a Camera2 Android companion.
-          </p>
+        <header class="section-heading">
+          <p class="eyebrow">Studio</p>
+          <h2 id="studio-title">Work the frame.</h2>
+          <p>Try a look on the illustration. The desktop app applies effects locally to your camera feed.</p>
+        </header>
+        <div class="studio-console" id="studio-console">
+          <figure class="studio-display">
+            <div class="studio-screen" id="studio-screen" data-background="original" data-overlay="off" data-zoom="false">
+              <div class="sample-backdrop"></div>
+              <div class="custom-backdrop" id="custom-backdrop"></div>
+              <div class="studio-talent" id="studio-talent">
+                <img loading="lazy" src="media/studio-subject.webp" alt="Illustrated sample presenter for the effects demo" width="800" height="1000">
+                <span class="studio-halo" aria-hidden="true"></span>
+              </div>
+              <span class="studio-pointer" aria-hidden="true"></span>
+              <span class="view-corners" aria-hidden="true"></span>
+            </div>
+            <figcaption><span><i class="signal-dot"></i> Simulated preview</span><output id="studio-status" aria-live="polite">Original · 1×</output></figcaption>
+          </figure>
+          <form class="studio-controls" id="studio-controls">
+            <fieldset disabled id="studio-inputs">
+              <legend>Studio controls</legend>
+              <label class="control-label" for="studio-background">Background</label>
+              <select id="studio-background">
+                <option value="original">Original room</option><option value="blur">Portrait blur</option><option value="solid">Solid color</option>
+                <option value="chroma">Chroma green</option><option value="image">Custom image</option>
+              </select>
+              <label class="control-label background-option" for="studio-file" id="studio-file-label" hidden>Choose a local image
+                <input type="file" id="studio-file" accept="image/png,image/jpeg,image/webp,image/avif">
+                <small>PNG, JPEG, WebP or AVIF. The file stays in this tab.</small>
+              </label>
+              <label class="control-label background-option" for="studio-blur" id="studio-blur-label" hidden>Blur strength
+                <input type="range" id="studio-blur" min="1" max="18" value="10">
+              </label>
+              <label class="control-label" for="studio-grade">Color preset</label>
+              <select id="studio-grade">
+                <option value="natural">Natural</option><option value="warm">Warm Studio</option><option value="cool">Cool Corporate</option>
+                <option value="vibrant">Vibrant Streamer</option><option value="mono">Monochrome</option>
+              </select>
+              <label class="control-label" for="studio-strength" id="studio-strength-label" hidden>Color strength
+                <input type="range" id="studio-strength" min="0" max="100" value="100">
+              </label>
+              <p class="control-label" id="overlay-label">AR overlay</p>
+              <div class="control-pair" role="group" aria-labelledby="overlay-label">
+                <button type="button" data-overlay="halo" aria-pressed="false">Halo</button>
+                <button type="button" data-overlay="pointer" aria-pressed="false">Pointer</button>
+              </div>
+              <p class="control-label" id="gesture-label">Simulate hand gestures</p>
+              <div class="control-pair" role="group" aria-labelledby="gesture-label">
+                <button type="button" id="studio-lock" aria-pressed="false">Palm · Lock</button>
+                <button type="button" id="studio-zoom" aria-pressed="false">Peace · Zoom</button>
+              </div>
+              <label class="control-label" for="studio-framing">Framing target
+                <input type="range" id="studio-framing" min="-18" max="18" value="0">
+              </label>
+              <button class="control-reset" type="button" id="studio-reset">Shaka · Reset framing</button>
+            </fieldset>
+            <p class="studio-static-note">Enable JavaScript to try the effects on the sample portrait.</p>
+          </form>
         </div>
-
-        <div class="grid-3">
-          <article class="card">
-            <h3 class="card-title">Up to 1080p60 &amp; 4K30</h3>
-            <p class="card-body">Start at 720p30. Higher resolutions and frame rates depend on the camera, PC and calling app.</p>
-          </article>
-          <article class="card">
-            <h3 class="card-title">USB &amp; Wi-Fi over TLS 1.3</h3>
-            <p class="card-body">Use USB ADB for a wired connection or scan a QR code on your local Wi-Fi. Every frame is encrypted with TLS 1.3.</p>
-          </article>
-          <article class="card">
-            <h3 class="card-title">User-Mode Virtual Camera</h3>
-            <p class="card-body">Open-source C++17 virtual camera drivers for Windows 11 (Media Foundation) and Windows 10 (DirectShow). No kernel drivers.</p>
-          </article>
-          <article class="card">
-            <h3 class="card-title">Manual Camera2 Pro Controls</h3>
-            <p class="card-body">Switch lenses (0.5x, 1.0x, 3.0x, Front) and tune Exposure EV, White Balance Kelvin, Focus, and 50/60Hz Anti-Flicker live.</p>
-          </article>
-          <article class="card">
-            <h3 class="card-title">3D .cube LUTs &amp; OLED Blackout</h3>
-            <p class="card-body">Apply built-in color presets or custom DaVinci Resolve .cube LUTs. Turn your phone screen pure #000000 black to save battery and prevent burn-in.</p>
-          </article>
-          <article class="card">
-            <h3 class="card-title">Audio Monitor &amp; VB-Cable</h3>
-            <p class="card-body">Stream 48 kHz PCM audio with a 16-segment LED VU meter and route it to VB-Audio Virtual Cable or Windows playback devices.</p>
-          </article>
-        </div>
+        <p class="studio-note">Background replacement and gesture controls are experimental. Gesture buttons here simulate commands. <a href="docs.html#vision-controls">Studio guide ↗</a></p>
       </div>
     </section>
 
-    <section class="section" id="performance" aria-labelledby="performance-title">
-      <div class="container performance-preview">
+    <section class="setup light-section" id="setup" aria-labelledby="setup-title">
+      <div class="container setup-layout">
+        <header class="section-heading">
+          <p class="eyebrow">Setup</p>
+          <h2 id="setup-title">Ready for<br>your next call.</h2>
+          <a class="text-link" href="docs.html#getting-started">Read the full setup guide <span aria-hidden="true">↗</span></a>
+        </header>
+        <ol class="setup-list">
+          <li><h3>Install on both devices</h3><p>Get the Windows desktop app and Android APK from the same release.</p></li>
+          <li><h3>Connect your phone</h3><p>Use a trusted Wi-Fi network or a USB data cable. Approve pairing when prompted.</p></li>
+          <li><h3>Check the receiving app</h3><p>Choose CamWisp Camera and check that its preview follows your movement.</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="compatibility" id="comparison" aria-labelledby="compatibility-title">
+      <div class="container compatibility-layout">
+        <h2 id="compatibility-title">Know what your<br>setup supports.</h2>
         <div>
-          <p class="preview-version">Introduced in CamWisp 1.8.0</p>
-          <h2 class="section-title" id="performance-title">Use your phone for video and your PC mic for sound.</h2>
-          <p>Switch between phone audio and the Windows communications microphone in Audio. Check levels before your call, reduce background noise or choose a voice preset. Windows echo cancellation is optional for the PC mic.</p>
-          <p>Studio brings color and background controls together. On supported Windows PCs, you can also try hardware H.264 decoding.</p>
-          <p class="preview-limit">To send processed audio to a calling app, use a virtual audio cable.</p>
-          <a href="docs.html#audio-input">See the audio and Studio setup guide</a>
+          <dl id="timing">
+            <div><dt>Windows 10 x64</dt><dd>DirectShow · up to 1080p60</dd></div>
+            <div><dt>Windows 11 x64</dt><dd>Media Foundation · up to 4K30 or 1080p60</dd></div>
+            <div><dt>Android</dt><dd>Android 10+ recommended · TLS 1.3 required</dd></div>
+          </dl>
+          <p id="benchmarks">Available modes depend on your phone, host and receiving app. <a href="docs.html#benchmarks">Calculated targets and benchmark procedure ↗</a></p>
         </div>
-        <figure>
-          <a href="assets/camwisp-audio-preview.png">
-            <img loading="lazy" src="assets/camwisp-audio-preview.png" width="1096" height="759" alt="Open full screenshot of the Audio tab with PC microphone selected, the level meter and five voice presets">
-          </a>
-          <figcaption>Windows desktop preview with microphone capture off.</figcaption>
-        </figure>
       </div>
     </section>
 
-    <section class="section" id="timing" aria-labelledby="timing-title">
-      <div class="container timing-grid">
-        <div>
-          <h2 class="section-title" id="timing-title">How quickly does the preview catch up?</h2>
-          <p class="section-subtitle">Try Auto first. If your phone uses software video encoding, a lower resolution can help it keep up. Switching lenses can pause the picture. Choose your lens before a call if you need uninterrupted video.</p>
-          <a href="https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md">Read the method and limits</a>
-        </div>
-        <figure>
-          <figcaption>Where to start for a responsive preview</figcaption>
-          <table>
-            <thead><tr><th scope="col">Link</th><th scope="col">Try first</th><th scope="col">If it stalls</th></tr></thead>
-            <tbody>
-              <tr><th scope="row">USB</th><td>Auto</td><td>Check the data cable</td></tr>
-              <tr><th scope="row">Wi-Fi</th><td>Auto</td><td>Move closer to the router</td></tr>
-            </tbody>
-          </table>
-          <p>Compare both links at 720p and 30 fps before raising the resolution.</p>
-        </figure>
-      </div>
-    </section>
-
-    <section class="section" id="lab">
+    <section class="downloads" id="download" aria-labelledby="download-title">
       <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">Try the camera presets</h2>
-          <p class="section-subtitle">
-            Choose a look and adjust its strength. Color, framing and background effects run locally on your PC.
-          </p>
-        </div>
-
-        <figure class="grade" id="grade">
-          <div class="grade-stage"><img loading="lazy" src="assets/camwisp-sample.png" alt="Sample video portrait for trying the five color presets" width="1672" height="941"></div>
-          <fieldset>
-            <legend>Color preset</legend>
-            <label><input type="radio" name="grade" value="natural" checked>Natural</label>
-            <label><input type="radio" name="grade" value="warm">Warm Studio</label>
-            <label><input type="radio" name="grade" value="cool">Cool Corporate</label>
-            <label><input type="radio" name="grade" value="vivid">Vibrant Streamer</label>
-            <label><input type="radio" name="grade" value="mono">Monochrome</label>
-            <label class="strength">Strength <input type="range" min="0" max="100" value="100" id="strength"><output for="strength">100%</output></label>
-          </fieldset>
-          <figcaption>Browser color demo using a generated sample photo. The desktop app applies a 3D LUT to your video.</figcaption>
-        </figure>
-
-        <figure class="gesture-demo" id="gesture-demo">
-          <figcaption><strong>Try the framing controls</strong> · Interactive illustration, no camera access</figcaption>
-          <svg viewBox="0 0 480 240" role="img" aria-label="Illustrated presenter showing how digital framing works">
-            <rect width="480" height="240" fill="#162c3d"/>
-            <g id="demo-scene">
-              <rect x="305" y="23" width="142" height="130" rx="4" fill="#d3e3ee"/>
-              <path d="M323 122L359 79L384 95L427 47" fill="none" stroke="#136658" stroke-width="6"/>
-              <path d="M36 240Q40 160 142 160T248 240" fill="#51e5c2"/>
-              <rect x="125" y="126" width="35" height="53" rx="14" fill="#e5a47c"/>
-              <rect x="99" y="58" width="86" height="97" rx="38" fill="#f3b991"/>
-              <path d="M97 117Q73 35 140 35T188 110L162 69Q150 92 106 92Z" fill="#07131d"/>
-              <path d="M131 129Q143 139 155 129M121 106h6M157 106h6" fill="none" stroke="#172637" stroke-linecap="round" stroke-width="4"/>
-              <ellipse id="demo-halo-mark" cx="142" cy="24" rx="42" ry="10" stroke="#ffe389" stroke-width="4" fill="none" visibility="hidden"/>
-              <circle id="demo-tip" cx="382" cy="95" r="14" stroke="#07131d" stroke-width="6" fill="none" visibility="hidden"/>
-              <circle id="demo-tip-ring" cx="382" cy="95" r="14" stroke="#61ffba" stroke-width="3" fill="none" visibility="hidden"/>
-            </g>
-            <rect x="9" y="9" width="462" height="222" fill="none" stroke="#fff" stroke-opacity=".35"/>
-          </svg>
-          <div class="hero-ctas">
-            <button type="button" class="btn btn-secondary" id="demo-lock" aria-pressed="false">Palm · Lock framing</button>
-            <button type="button" class="btn btn-secondary" id="demo-zoom" aria-pressed="false">V · Zoom</button>
-            <button type="button" class="btn btn-secondary" id="demo-halo" aria-pressed="false">Halo</button>
-            <button type="button" class="btn btn-secondary" id="demo-pointer" aria-pressed="false">Finger pointer</button>
-            <button type="button" class="btn btn-secondary" id="demo-reset">Shaka · Reset</button>
-          </div>
-          <output id="demo-state" aria-live="polite">Following presenter · 1×</output>
-          <p>In the desktop app, enable hand gestures and auto-framing. Hold one pose for half a second, then lower your hand. The pointer pauses gesture commands. <a href="docs.html#vision-controls">Explore experimental controls</a></p>
-        </figure>
-
-        <div class="lab-tabs" role="tablist" aria-label="Studio Lab capabilities">
-          <button class="lab-tab" role="tab" aria-selected="true" aria-controls="panel-luts" id="tab-luts">3D Color LUTs</button>
-          <button class="lab-tab" role="tab" aria-selected="false" aria-controls="panel-vision" id="tab-vision">Auto-Framing &amp; Backgrounds</button>
-          <button class="lab-tab" role="tab" aria-selected="false" aria-controls="panel-eco" id="tab-eco">Eco Mode &amp; Gestures</button>
-        </div>
-
-        <div class="lab-panel" id="panel-luts" role="tabpanel" aria-labelledby="tab-luts">
-          <h3 class="card-title">17×17×17 Tetrahedral 3D LUT Engine</h3>
-          <p class="card-body">
-            Choose from 5 built-in presets (Natural, Warm Studio, Cool Corporate, Vibrant Streamer, Monochrome) or load any standard <code>.cube</code> file with 0–100% strength blending and optional Studio Vignette.
-          </p>
-        </div>
-
-        <div class="lab-panel" id="panel-vision" role="tabpanel" aria-labelledby="tab-vision" hidden>
-          <h3 class="card-title">One-Euro Auto-Framing &amp; Local Backgrounds</h3>
-          <p class="card-body">
-            Smooth PTZ face tracking keeps you centered. Enable Blur, Studio Dark, Green Key (<code>#00B140</code>), or custom image backdrops locally via optional ONNX Runtime (CPU or DirectML).
-          </p>
-        </div>
-
-        <div class="lab-panel" id="panel-eco" role="tabpanel" aria-labelledby="tab-eco" hidden>
-          <h3 class="card-title">Eco Preview &amp; Opt-In Hand Gestures</h3>
-          <p class="card-body">
-            Toggle Eco Preview to cap the desktop preview window at 960p30 while keeping your virtual camera at full native resolution. Open Studio to enable experimental hand gestures. Practice zoom and reset before a call.
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="benchmarks">
-      <div class="container">
-        <div class="section-header">
-          <div class="section-kicker">1.8.1 &middot; Performance</div>
-          <h2 class="section-title">How much time does each frame get?</h2>
-          <p class="section-subtitle">At 30 fps, a new frame is due every 33.33 ms. At 60 fps, your PC has half that time to keep up. Run the CPU benchmarks on your PC to see what each effect costs.</p>
-        </div>
-        <figure class="frame-budget">
-          <figcaption>Time between frames <span>Calculated targets, not measured latency</span></figcaption>
-          <div><strong>15 fps</strong><i aria-hidden="true"></i><span>66.67 ms</span></div>
-          <div><strong>30 fps</strong><i aria-hidden="true"></i><span>33.33 ms</span></div>
-          <div><strong>60 fps</strong><i aria-hidden="true"></i><span>16.67 ms</span></div>
-        </figure>
-        <a class="btn btn-secondary" href="docs.html#benchmarks">Run the benchmarks locally</a>
-      </div>
-    </section>
-
-    <section class="section" id="comparison">
-      <div class="container">
-        <div class="section-header">
-          <div class="section-kicker">Honest Comparison</div>
-          <h2 class="section-title">How CamWisp compares.</h2>
-          <p class="section-subtitle">
-            No hidden paywalls, no ads, and no forced accounts.
-          </p>
-        </div>
-
-        <div class="table-wrap" tabindex="0" role="region" aria-label="Webcam feature comparison">
-          <table>
-            <thead>
-              <tr>
-                <th>Capability</th>
-                <th class="col-highlight">CamWisp</th>
-                <th>DroidCam</th>
-                <th>Iriun</th>
-                <th>Camo</th>
-                <th>Phone Link</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>100% Open Source (incl. VCam)</td>
-                <td class="col-highlight">Yes (MIT / Apache-2.0)</td>
-                <td>Partial</td>
-                <td>No</td>
-                <td>No</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>1080p60 &amp; 4K30 Free</td>
-                <td class="col-highlight">Always free, no watermark</td>
-                <td>480p free; HD paid</td>
-                <td>Paid for unwatermarked HD</td>
-                <td>720p free; 1080p/4K paid</td>
-                <td>Auto quality only</td>
-              </tr>
-              <tr>
-                <td>Manual Camera2 &amp; .cube LUTs</td>
-                <td class="col-highlight">EV, WB, Focus, .cube LUTs</td>
-                <td>Pro tier / limited</td>
-                <td>Limited</td>
-                <td>Pro tier</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Offline / Air-Gapped Mode</td>
-                <td class="col-highlight">Yes (USB ADB or LAN)</td>
-                <td>Yes</td>
-                <td>Yes</td>
-                <td>Account / telemetry</td>
-                <td>Requires Microsoft account</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="setup">
-      <div class="container">
-        <div class="section-header">
-          <h2 class="section-title">Three steps to live video.</h2>
-        </div>
-
-        <div class="grid-3">
-          <article class="card">
-            <div class="step-num">1</div>
-            <h3 class="card-title">Install Desktop App</h3>
-            <p class="card-body">Run the CamWisp installer on Windows 10 (1809+) or Windows 11. It registers the virtual camera automatically.</p>
+        <header class="section-heading">
+          <p class="eyebrow">Stable release · <span id="download-version-text">v1.8.0</span></p>
+          <h2 id="download-title">Get CamWisp.</h2>
+          <p>Install both apps from the same release. CamWisp was previously called PhoneCam.</p>
+        </header>
+        <div class="download-list">
+          <article>
+            <h3>Windows</h3>
+            <p>Windows 10 or 11 · x64</p>
+            <a class="button button-accent" id="dl-win-exe" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-Setup-1.8.0.exe">Installer <span>↓</span></a>
+            <a class="text-link" id="dl-win-zip" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-v1.8.0-windows-x64.zip">Portable ZIP · 23.4 MB</a>
           </article>
-          <article class="card">
-            <div class="step-num">2</div>
-            <h3 class="card-title">Install Android App</h3>
-            <p class="card-body">On Android 10 or newer, install the CamWisp APK from the same release as the Windows app. Keep the existing app if you see a signing warning.</p>
+          <article>
+            <h3>Android</h3>
+            <p>Android 10+ recommended</p>
+            <a class="button button-accent" id="dl-android-apk" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp.apk">Universal APK <span>↓</span></a>
+            <details class="apk-options">
+              <summary>Architecture-specific APKs</summary>
+              <a id="dl-android-arm64" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-arm64-v8a.apk">arm64-v8a</a>
+              <a id="dl-android-armv7" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-armeabi-v7a.apk">armeabi-v7a</a>
+              <a id="dl-android-x86_64" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-x86_64.apk">x86_64</a>
+            </details>
+            <a class="text-link" href="https://github.com/primahagantha/camwisp/blob/master/packaging/obtainium.json">Obtainium ↗</a>
           </article>
-          <article class="card">
-            <div class="step-num">3</div>
-            <h3 class="card-title">Connect &amp; Select Camera</h3>
-            <p class="card-body">Use a data cable, enable USB debugging and authorize this PC. On Wi-Fi, scan the QR and approve the matching code on your PC. Check for motion after choosing <strong>CamWisp Camera</strong> in OBS, Zoom, Discord, or Teams.</p>
+          <article>
+            <h3>Linux</h3>
+            <p>Experimental · x64</p>
+            <a class="button button-outline" id="dl-linux-tar" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-v1.8.0-linux-x64.tar.gz">Tarball <span>↓</span></a>
+            <a class="text-link" href="docs.html#getting-started">Setup guide ↗</a>
           </article>
         </div>
-      </div>
-    </section>
-
-    <section class="section" id="download">
-      <div class="container">
-        <div class="section-header">
-          <div class="section-kicker">Download</div>
-          <p>CamWisp was previously called PhoneCam. Install both apps from the same release.</p>
-          <h2 class="section-title">Get the apps <span class="mono" id="download-version-text">v1.8.0</span></h2>
-          <p class="section-subtitle">
-            Dual-licensed under MIT and Apache-2.0. Windows builds are currently unsigned on GitHub Releases and verified via SHA256SUMS.txt.
-          </p>
-        </div>
-
-        <div class="grid-3">
-          <article class="card">
-            <h3 class="card-title">Windows 10 &amp; 11 (x64)</h3>
-            <p class="card-body" style="margin-bottom: 16px;">Native Rust + GPUI desktop app, open-source Win11 Media Foundation and Win10 DirectShow virtual cameras, and ADB.</p>
-            <div class="hero-ctas" style="margin-bottom: 10px;">
-              <a class="btn btn-primary btn-sm" id="dl-win-exe" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-Setup-1.8.0.exe" download>Installer (.exe · 23.1 MB)</a>
-              <a class="btn btn-secondary btn-sm" id="dl-win-zip" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-v1.8.0-windows-x64.zip" download>Portable (.zip · 23.4 MB)</a>
-            </div>
-            <p class="card-body" style="font-size: 0.85rem;">
-              <a id="dl-sha256" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/SHA256SUMS.txt" style="color: var(--accent-cyan); text-decoration: underline;">Verify SHA256SUMS.txt</a>
-            </p>
-          </article>
-
-          <article class="card">
-            <h3 class="card-title">Android 10+ (TLS 1.3)</h3>
-            <p class="card-body" style="margin-bottom: 16px;">Pick Universal for any phone, or choose your exact CPU architecture for a smaller APK.</p>
-            <div class="hero-ctas" style="margin-bottom: 10px;">
-              <a class="btn btn-primary btn-sm" id="dl-android-apk" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp.apk" download>Universal APK (4.0 MB)</a>
-              <a class="btn btn-secondary btn-sm" href="https://github.com/primahagantha/camwisp/blob/master/packaging/obtainium.json" target="_blank" rel="noopener noreferrer">Obtainium</a>
-            </div>
-            <div class="hero-ctas" style="margin-bottom: 0; gap: 8px;">
-              <a class="btn btn-secondary btn-sm" id="dl-android-arm64" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-arm64-v8a.apk" download>arm64-v8a</a>
-              <a class="btn btn-secondary btn-sm" id="dl-android-armv7" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-armeabi-v7a.apk" download>armeabi-v7a</a>
-              <a class="btn btn-secondary btn-sm" id="dl-android-x86_64" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-x86_64.apk" download>x86_64</a>
-            </div>
-          </article>
-
-          <article class="card">
-            <h3 class="card-title">Linux (Experimental)</h3>
-            <p class="card-body" style="margin-bottom: 16px;">Tarball build with experimental <code>v4l2loopback</code> NV12 output. Audio output and tray parity are still in progress.</p>
-            <div class="hero-ctas" style="margin-bottom: 0;">
-              <a class="btn btn-secondary btn-sm" id="dl-linux-tar" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/CamWisp-v1.8.0-linux-x64.tar.gz" download>Linux x64 (.tar.gz · 10.6 MB)</a>
-              <a class="btn btn-secondary btn-sm" href="docs.html#getting-started">Setup Guide</a>
-            </div>
-          </article>
-        </div>
+        <p class="download-note">Windows builds are unsigned. <a id="dl-sha256" href="https://github.com/primahagantha/camwisp/releases/download/v1.8.0/SHA256SUMS.txt">Verify downloads with SHA256SUMS.txt ↗</a></p>
       </div>
     </section>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <div>CamWisp · Open-Source Android Webcam · MIT / Apache-2.0</div>
-      <div class="footer-links">
-        <a href="docs.html">Documentation</a>
-        <a href="https://github.com/primahagantha/camwisp" target="_blank" rel="noopener noreferrer">GitHub</a>
-        <a href="https://github.com/primahagantha/camwisp/releases" target="_blank" rel="noopener noreferrer">Releases</a>
-      </div>
+      <a class="brand" href="#top"><img src="assets/camwisp.svg" alt="" width="32" height="32">CamWisp</a>
+      <p>MIT / Apache-2.0</p>
+      <nav class="footer-links" aria-label="Footer"><a href="docs.html">Docs</a><a href="https://github.com/primahagantha/camwisp">Source ↗</a><a href="https://github.com/primahagantha/camwisp/releases">Releases ↗</a></nav>
     </div>
   </footer>
 </body>
