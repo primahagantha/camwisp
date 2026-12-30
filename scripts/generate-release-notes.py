@@ -125,10 +125,30 @@ def generate_markdown(version, commits):
         categorized[ctype].append(entry)
 
     md = []
-    title = "CamWisp v1.6.5 — Live Score" if version.lstrip("v") == "1.6.5" else f"CamWisp {version}"
+    raw_ver = version.lstrip("v")
+    titles = {
+        "1.6.5": "CamWisp v1.6.5 — Live Score",
+        "1.9.0": "CamWisp v1.9.0: One Studio for Phone and Webcam",
+    }
+    title = titles.get(raw_ver, f"CamWisp {version}")
     md.append(f"## {title}\n")
     md.append("Your phone. Your webcam. Effortlessly.\n")
-    if version.lstrip("v") == "1.6.5":
+    if raw_ver == "1.9.0":
+        md.append("### Highlights")
+        md.append("- **Unified Phone & Webcam Studio**: Preview Android phones, physical Windows webcams, and compatible virtual sources privately before clicking **Turn output on**. Mirror preview and output independently, crop digitally, save views per camera, and press **F11** for full screen.")
+        md.append("- **Full webcam output parity**: Virtual camera registration status, **Register Virtual Camera** repair, tray status parity, independent error reporting, aspect-preserving NV12 scaling, and live mirror/rotation updates on open writers.")
+        md.append("- **Resilient capture & recovery**: Cancellable Media Foundation async capture avoids hangs on stalled drivers. A video-only DirectShow fallback handles compatible virtual sources when Media Foundation denies access, and format rollbacks preserve manual driver controls.")
+        md.append("- **Clearer Studio UI & readable HUD**: Full-width non-truncated status card with short AI badges (`ONNX DirectML`, `ONNX CPU`, `Pure-Rust`), unwrapped custom `.cube` LUT filenames, dual-tone rule-of-thirds grid, and high-contrast video overlay chips.")
+        md.append("- **Lighter local AI & safer gestures**: Idle vision sessions and Studio buffers release after 10 seconds idle. Strict ONNX tensor validation and fingertip-contact checks reduce false `Pinch / OK` triggers. **Practice only** blocks all Studio 16 commands in both modes.")
+        md.append("- **Reliable Android streaming & alerts**: SPS/PPS-only codec config caching, inline Annex-B IDR startup checks, monotonic framebus staleness watchdogs, and low-battery warnings at **20%, 15%, 10%, and 5%** with one-time Windows tray alerts.")
+        md.append("- **Hardened upgrades & supply chain**: In-place NSIS upgrades fail loudly on extraction or camera-registration errors. Releases include SPDX SBOM, `SHA256SUMS.txt`, provenance attestations, experimental Linux `.deb`, and versioned Android APK filenames.")
+        md.append("")
+        md.append("### Known limits")
+        md.append("- Windows 10 DirectShow live VM validation is deferred until reports arrive. Linux hardware camera sessions remain untested.")
+        md.append("- Released packages include the upstream MediaPipe selfie segmentation model. Hand gestures, face tracking, 2D AR, and background replacement remain experimental and off by default; Studio 16 can still mistake a swipe for a held palm.")
+        md.append("- Windows binaries are unsigned unless signing secrets are configured. Start at **Auto** or **720p30** if software AVC lags at 1080p.")
+        md.append("")
+    if raw_ver == "1.6.5":
         md.append("PhoneCam is now CamWisp. Download filenames now start with CamWisp. The Android package ID and signing identity are unchanged. If the old update checker no longer finds releases after the move, download manually from https://github.com/primahagantha/camwisp/releases/latest. Select CamWisp Camera in your calling app.\n")
         md.append("This build separates face focus from framing and adds gesture practice, Finger pointer and new face overlays. New profiles cover the video on mask loss. Vision is experimental. Hardware quality, multi-session behavior and application compatibility still require validation.\n")
     

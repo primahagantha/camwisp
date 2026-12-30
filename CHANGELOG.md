@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.9.0] - 2026-12-30: One Studio for Phone and Webcam
+
+CamWisp 1.9.0 unifies Android phones, physical Windows webcams, and compatible virtual sources in a single local camera desk, hardens capture and reconnect recovery, sharpens live-video readability, and tightens CI/CD supply-chain verification.
+
+### Desktop & Webcam Mode
+- Added private Windows webcam preview (**Start preview** before **Turn output on**), independent **Mirror preview** and **Mirror output** controls, aspect-ratio digital crop/pan, **Save view for this camera**, **Undo view**, and **Fit / Fill preview**.
+- Brought full output parity to webcam mode: live virtual camera registration status, **Register Virtual Camera** repair action, tray status parity, independent output error alerts, preserved webcam state across runtime updates, live mirror/rotation updates on open framebus writers, and aspect-preserving NV12 letterbox/pillarbox scaling.
+- Switched Media Foundation capture to cancellable async callbacks (`IMFSourceReaderCallback`) so stopping or retrying stalled drivers exits cleanly.
+- Added a device-matched, video-only DirectShow compatibility fallback for compatible virtual sources (such as DroidCam) when Media Foundation denies access, and preserved manual driver values across graph rebuilds and rejected format rollbacks.
+- Announced camera connection state changes cleanly; webcams count as connected once the first frame arrives. Added **Eco preview** and lighter vision pacing options for lower-spec PCs.
+
+### Studio, Local AI & Overlay Readability
+- Replaced truncated fallback pills with a full-width Studio status card displaying short AI badges (`ONNX DirectML`, `ONNX CPU`, `Pure-Rust`) and readable fallback status text without em-dash clutter. Unwrapped custom `.cube` LUT filenames in the Studio panel.
+- Raised live-video overlay chips, gesture HUD scrims, and guidance badges to high-contrast WCAG AAA scrims; added a dual-tone rule-of-thirds grid visible over bright and dark scenes; unified full-screen HUD overlays and removed duplicate toasts.
+- Aligned custom virtual background images upright across display rotations, reduced edge bleed and shoulder halo, and required current face support inside fresh cutouts when strict privacy cover is enabled.
+- Reclaimed idle vision sessions and Studio buffers after 10 seconds idle, shared bounded worker threads for LUT/background composition, and added strict ONNX tensor shape and finiteness validation.
+- Added fingertip-contact verification for `Pinch / OK` gestures to reject crossed-hand false activations while preserving single-hand sensitivity. Extended the **Practice only** rehearsal guard to block all Studio 16 commands (including focus, zoom, and framing) in both phone and webcam modes.
+
+### Android, Streaming & Recovery
+- Cached only SPS/PPS parameter sets from codec config buffers and required inline Annex-B IDR data before treating codec packets as live video progress.
+- Added a monotonic, lock-checked framebus staleness watchdog across both direct NV12 and Studio FX publish paths, improved frame pacing and stalled-video recovery, and kept phone selection retryable when listener startup fails.
+- Added Android battery discharge warnings at **20%, 15%, 10%, and 5%** with one-time Windows tray notifications (paused while charging, never shown in shared video).
+- Offered Android microphone permission separately before starting a session and kept notification permission optional.
+
+### Virtual Camera, Installer & CLI
+- Hardened in-place NSIS upgrades to preserve existing install locations, keep legacy `%APPDATA%\PhoneCam` profiles for upgrades (fresh installs use `%APPDATA%\CamWisp`), and stop with an error before writing install metadata if core extraction or virtual camera registration fails.
+- Enforced local 3.0 s staleness slates in Media Foundation and DirectShow when publishers exit abruptly, and kept DirectShow format negotiation consistent across graph rebuilds.
+- Added `CAMWISP_*` environment variable aliases (retaining `PHONECAM_*`) and read-only JSON CLI contracts (`camwisp.exe --version --json`, `--status --json`, `phonecam-vcam-register.exe --status --json`).
+
+### Website, CI/CD & Supply Chain
+- Redesigned the public CamWisp site with a scroll-driven walkthrough (320 px to 1920 px, static step screenshots on small viewports), interactive Studio demo, updated setup docs, and Android opening page.
+- Pinned GitHub Actions to commit SHAs, scoped permissions to least privilege, fixed Android `sdkmanager` resolution, deduplicated versioned Android APK asset names, and added SPDX SBOM, `SHA256SUMS.txt`, provenance attestations, and experimental Linux `.deb` packaging.
+
+### Known Limits
+- Windows 10 DirectShow live VM verification is deferred until reports arrive; Windows 11 Media Foundation and DirectShow DLL loading/recovery were exercised with synthetic frames on Windows 11.
+- Linux hardware camera sessions, physical USB-cable and third-party virtual camera combinations, and commercial Windows Authenticode signing remain unverified.
+- Released packages use the upstream MediaPipe selfie segmentation model. Hand gestures, face tracking, 2D AR, and background replacement remain experimental; gestures stay off by default. Studio 16 can mistake a swipe for a held palm.
+
 ## [1.8.1] — Camera stability
 
 - Skip outdated preview transforms and accelerate quarter turns on supported CPUs.

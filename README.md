@@ -1,147 +1,149 @@
 <img src="assets/camwisp.svg" width="72" height="72" alt="CamWisp" />
 
-# CamWisp · Android webcam for Windows
+# CamWisp
 
-**Your phone. Your webcam. Effortlessly.**
+**One local camera studio for your Android phone and PC webcam.**
 
-**CamWisp** turns your Android phone into a free, open-source webcam for Windows 10 and 11. Connect over USB or Wi-Fi and select **CamWisp Camera** in OBS Studio, Zoom, Microsoft Teams or Google Meet. No watermark or cloud account.
+**CamWisp** turns your Android phone or existing Windows webcam into a clean, customizable **CamWisp Camera** feed for OBS Studio, Zoom, Microsoft Teams, Discord, and Google Meet. Every effect, frame conversion, and detection model runs locally on your machine with no watermark and no cloud account.
 
-Mount your phone once. Change focus, switch lenses and frame your shot from the PC. Your video stays on your devices until you share it through a calling or streaming app.
+Preview your shot privately before going live, frame your angle with digital crop and separate preview/output mirroring, drop in virtual backgrounds or 3D `.cube` LUTs, and recover automatically when a link or driver stalls.
 
-[Get both apps](https://github.com/primahagantha/camwisp/releases/latest) · [Setup and recovery](https://primahagantha.github.io/camwisp/docs.html) · [Build from source](#building-from-source)
+[Download 1.9.0](https://github.com/primahagantha/camwisp/releases/latest) · [Interactive walkthrough](https://primahagantha.github.io/camwisp/) · [Setup and recovery](https://primahagantha.github.io/camwisp/docs.html) · [Build from source](#building-from-source)
 
-**1.8.1** · Formerly PhoneCam. See the [changes and known limits](CHANGELOG.md).
+**1.9.0** · Windows 10/11 x64, Android 10+, experimental Linux x64 · Formerly PhoneCam · [Changelog and known limits](CHANGELOG.md)
 
 <p align="center">
-  <a href="assets/camwisp-desktop.png"><img src="assets/camwisp-desktop.png" width="66%" alt="CamWisp Windows camera settings and pairing controls"></a>
+  <a href="assets/camwisp-desktop.png"><img src="assets/camwisp-desktop.png" width="66%" alt="CamWisp Windows desktop studio controls and pairing panel"></a>
   <a href="assets/camwisp-android.png"><img src="assets/camwisp-android.png" width="30%" alt="CamWisp Android pairing over Wi-Fi or USB"></a>
 </p>
 
 Windows desktop UI in offline mode and Android 16 in BlueStacks. [View Android camera controls](assets/camwisp-android-camera.png).
 
-### Webcam input · 1.9.0 preview
+## What is new in 1.9.0
 
-On Windows, open **Webcam list** and select **Start preview** to check your framing privately. Choose **Turn output on** before selecting **CamWisp Camera** in a call. The two mirror controls let you keep text readable for viewers. Use **F11** to enter full screen and **Esc** to leave. See [Webcam controls and troubleshooting](docs/windows-camera.md).
+| Area | What you get |
+| --- | --- |
+| **Unified Phone & Webcam Studio** | Open an Android phone, physical webcam, or compatible virtual camera in one desk. Check framing privately with **Start preview**, then click **Turn output on** when ready. |
+| **True webcam output parity** | Virtual camera registration status, **Register Virtual Camera** repair, persistent output error alerts, tray status, aspect-preserving scaling, and live mirror/rotation updates now work in webcam mode too. |
+| **Resilient capture & recovery** | Cancellable Media Foundation capture prevents hangs on stalled drivers. DirectShow compatibility fallback handles compatible virtual sources (such as DroidCam). Format rollbacks preserve manual driver values. |
+| **Sharper Studio & readable HUD** | Full-width Studio status card with short AI badges (`ONNX DirectML`, `ONNX CPU`, `Pure-Rust`), unwrapped custom `.cube` LUT filenames, dual-tone rule-of-thirds grid, and high-contrast video overlay chips that stay legible over bright footage. |
+| **Lighter local AI & safer gestures** | Idle vision sessions and Studio buffers release after 10 seconds idle. Strict tensor validation and fingertip-contact checks cut false `Pinch / OK` triggers. **Practice only** blocks live commands in both phone and webcam modes. |
+| **Reliable Android streaming & alerts** | SPS/PPS-only codec config caching stops stale IDR replay, watchdog checks guard direct NV12 and FX output, and low-battery warnings fire at **20%, 15%, 10%, and 5%** with one-time Windows tray alerts. |
+| **Interactive web walkthrough** | Redesigned [CamWisp website](https://primahagantha.github.io/camwisp/) with scroll-driven setup steps from 320 px to 1920 px and an interactive Studio demo. |
+| **Hardened installer & supply chain** | In-place Windows upgrades preserve existing paths and fail loudly on file or camera-registration errors. Releases ship SPDX SBOM, `SHA256SUMS.txt`, provenance attestations, `.deb` (experimental Linux), and versioned APK names. |
 
-CamWisp shows connection changes for phones and webcams. A webcam counts as connected once its first frame arrives.
+### Webcam input on Windows
 
-When using an Android phone as the source, the desktop preview warns you at **20%, 15%, 10% and 5%** battery. Windows also shows a tray notification when system settings allow it. Alerts pause while the phone reports charging and stay out of the shared video.
+Open **Webcam list** and choose **Start preview** beside a webcam or compatible virtual camera such as NVIDIA Broadcast or DroidCam. Use **Mirror preview** for yourself and **Mirror output** independently for viewers. Crop digitally, pan inside the sensor frame, pick an aspect ratio, save the view per camera, and press **F11** for full screen (**Esc** to exit). Select **Turn output on** before picking **CamWisp Camera** in your calling app. Webcam inputs are video-only; pair them with **Audio (Ctrl+5)** for your PC microphone. See [Webcam controls and troubleshooting](docs/windows-camera.md).
 
-### 1.8.1 · Camera stability
+CamWisp requests NV12 first, then YUY2, with an automatic video-only DirectShow fallback for compatible virtual sources when Media Foundation denies access. Physical webcam and NVIDIA Broadcast hardware compatibility vary by driver and still benefit from live testing on your setup. Never feed **CamWisp Camera** back into the selected source.
 
-If your picture trails your movements, try **Auto** or start at 720p30. Manual resolution remains available. Software encoding at 1080p can add delay. A 30 fps setting does not guarantee continuous delivery during lens changes. Physical camera switches may take longer than 500 ms. Studio 16 can mistake a swipe for a held palm. [Compare USB and Wi-Fi locally](docs/performance-1.8.1.md).
+### Android battery, camera & pairing
 
-The pairing screen now offers **Use phone camera** to open CamWisp or find it on GitHub. Return to **Back to pairing** and scan inside CamWisp to connect. The public QR carries no pairing data. The private QR works offline.
+When streaming from Android, the desktop preview warns at **20%, 15%, 10%, and 5%** battery and sends a one-time Windows tray notification when system settings allow it. Alerts pause while the phone reports charging and stay out of shared video. Optional microphone permission is requested separately before a session, and a phone counts as connected to live output only after decoded video arrives.
+
+On the pairing screen, **Use phone camera** displays a public QR that opens CamWisp or its GitHub page without embedding pairing secrets. Return to **Back to pairing** and scan inside the CamWisp app to link offline.
+
+### Studio effects & local vision
+
+Open **Studio (Ctrl+6)** to control color, framing, backgrounds, overlays, and gestures on both phone and webcam feeds:
+
+- **Virtual Backgrounds**: **Blur**, **Studio Dark**, **Green Key**, and **Custom Image** stay upright across display rotations with reduced shoulder halo and edge bleed. Enable **Cover video if face or cutout is lost** for stricter privacy coverage when a face disappears from a fresh cutout. Release packages use the standard upstream segmentation model; check hair edges before joining a call.
+- **Color & Framing**: Built-in LUT presets plus custom `.cube` files, studio vignette, auto-framing, dual-tone rule-of-thirds grid, and high-contrast HUD chips that render consistently in normal and full-screen views.
+- **Local AI engines**: Automatic **ONNX DirectML** (Windows GPU), **ONNX CPU**, or pure-Rust fallback. Unused vision models and buffers reclaim memory automatically after 10 seconds idle; reactivation reloads them on demand.
+- **Known limits**: Start at **Auto** or **720p30** if your picture trails movement; software AVC at 1080p can add delay, and physical lens switches can pause video briefly. Hand gestures, face tracking, 2D AR, and background replacement remain experimental.
 
 ## First call
 
-1. Install the Windows x64 desktop app and register the virtual camera. Install the companion APK on Android 10 or later. TLS 1.3 is required.
-2. On Wi-Fi, scan the desktop QR and approve the matching code on your PC. For USB, use a data cable, enable USB debugging and authorize only your own computer. Choose **Connect via USB**, then tap **Connect** on the phone. If the prompt is missing, update both apps and choose **Retry USB**.
-3. Select **Start Streaming** once. If the desktop says **Preview only**, enable the virtual camera under **Output**. Select **CamWisp Camera** in the receiving app. Move your hand and verify that the picture changes there.
+1. Install the Windows x64 desktop app (**CamWisp-Setup-1.9.0.exe**) and register **CamWisp Camera**. For Android mode, install **CamWisp-v1.9.0-android-universal.apk** (or your CPU ABI split) on Android 10 or later. TLS 1.3 is required.
+2. **Android Wi-Fi**: Scan the desktop QR inside CamWisp and approve the matching code on your PC. **Android USB**: Use a data cable, enable USB debugging, authorize only your own computer, click **Connect via USB**, then tap **Connect** on the phone. **PC Webcam**: Pick a device in **Webcam list** and click **Start preview**.
+3. Click **Start Streaming** (or **Turn output on** for webcam input). If the toolbar shows **Preview only**, **Driver missing**, or **Output error**, open **Output** or click **Register Virtual Camera**. Select **CamWisp Camera** in your calling app and verify the picture updates.
 
-Start at 720p30. Higher frame rates depend on the encoder, Windows camera backend and receiving app. For phone audio in a call use a separate route such as VB-Cable. Linux support, hand gestures, face tracking and background replacement are experimental.
+For phone audio or processed PC microphone audio in a call, route **Audio (Ctrl+5)** through a virtual cable such as VB-Cable.
 
 > [!NOTE]
-> **Linux needs real-world testing.** CI builds and tests the code, but we haven't tested a full camera session on Linux hardware yet. Please [report your results](https://github.com/primahagantha/camwisp/issues/new) with your distribution, CPU architecture, connection type and video app. Leave out pairing codes, logs with secrets and personal footage.
+> **Windows 10 & Linux validation status.** Windows 11 Media Foundation and DirectShow DLL loading/recovery were tested with synthetic frames on Windows 11. Live Windows 10 DirectShow VM verification is deferred until user reports arrive. Linux CI builds and tests pass, but full Linux hardware camera sessions still need community testing: [report results](https://github.com/primahagantha/camwisp/issues/new) without pairing codes, secret logs, or personal footage.
 >
-> **Desktop ARM support is coming soon.** Native ARM desktop builds are planned. Android ARM devices already have an APK.
+> **Desktop ARM builds are planned.** Android ARM APKs ship today.
 
-### Webcam input · 1.8.1 (experimental)
+### Audio (Ctrl+5)
 
-In the **1.8.1 release**, open the Windows desktop app and choose **Start camera** beside a webcam or a virtual camera such as NVIDIA Broadcast. Select **CamWisp Camera** in the receiving app. **Stop camera** returns to the input list. To use Android, choose **Connect phone**. When switching from Android, disconnect the phone and select **Switch input**. Webcam inputs are video-only and require a compatible Media Foundation source.
-
-Use **Ctrl+B** to hide the panel and **F11** for full-screen video. **Esc** returns to the studio. **Appearance** previews an accent color and interface font before saving.
-
- CamWisp requests NV12 first, then YUY2. MJPEG webcams need a Windows Media Foundation decoder that can supply one of these formats. Saved desktop effects apply. Physical webcam and NVIDIA Broadcast compatibility still need live testing. Avoid routing CamWisp Camera back into the selected source.
-
-### Introduced in 1.8.0 · Performance
-
-**Use your phone for video and your PC microphone for audio.** Open **Audio** (Ctrl+5), choose Phone or PC microphone and check the level before your call. On Windows, try echo cancellation for the PC mic. Select a voice preset or adjust noise reduction, room tails, bass, presence and gain. Processed audio still requires a virtual cable for calling apps.
+Use your phone for video and your PC microphone for audio, or stream the phone mic over TLS 1.3. Open **Audio (Ctrl+5)**, pick Phone or PC microphone, check the 16-segment LED level meter, and press **Start microphone**. On Windows, PC microphone mode offers echo cancellation, five voice presets, noise reduction, room-tail reduction, bass, presence, and gain controls. Processed audio still needs a virtual audio cable for calling apps.
 
 [![Audio tab with PC microphone, five presets and a level meter](assets/camwisp-audio-preview.png)](assets/camwisp-audio-preview.png)
 
-**Studio** (Ctrl+6) groups color and vision controls. CamWisp also includes optional D3D11 H.264 decoding, parallel LUT processing and an updated speech detector. [Setup, benchmarks and test limits](docs/performance-1.8.md).
+## Keyboard & view controls
 
-### Vision Studio (experimental)
-
-Select **Studio 16** in the hand gesture controls. It keeps the ten poses below and adds six commands with the local hand landmark models. Start moving before the static pose triggers, then hold the end position for confirmation. Move at least 14% of the source width or height. Directions use the unmirrored source. Lower both hands out of view between commands.
-
-| Action | Gesture |
+| Control | Action |
 | --- | --- |
-| Wider / closer | Swipe a V left / right for the previous / next zoom level. |
-| Adjust zoom | Slide an OK pinch up or down. Distance sets the size of one adjustment. |
-| Group framing | Hold both palms open and apart with face tracking on. |
-| Follow a presenter | With face tracking and YuNet, raise four fingers with the thumb folded next to one face. Similar distances cancel selection. |
-| Object focus | Enable Android person focus in Auto. Point horizontally just short of the object. CamWisp requests a focus region beyond the tip for three seconds, then returns to face metering. |
+| **Ctrl+B** | Hide or show the side panel |
+| **Ctrl+5** / **Ctrl+6** | Jump to **Audio** / **Studio** |
+| **F11** / **Esc** | Toggle or leave full-screen video |
+| **Reset view** | Center framing, clear tracking lock, and request 1x phone zoom |
+| **Appearance** | Preview accent colors and interface fonts before saving |
 
-Presenter tracking uses position and overlap. After about 1.1 seconds without a match, automatic selection resumes. The camera decides whether it can focus at the requested point. A Windows webcam uses its driver for focus.
+## Hand gestures (experimental, off by default)
 
-### Recover the full picture
+Enable **Hand gestures** in **Studio** to trigger framing hands-free. Hold a pose beside your face for at least half a second, then lower your hand. **Practice only** mode lets you rehearse any pose, including Studio 16 commands, without altering zoom, framing, or phone focus. On Windows webcams, your driver controls optical zoom and focus.
 
-After a zoom gesture, check the confirmation above the preview. **Reset view** centers the frame, clears the tracking lock and requests 1× phone zoom. If your hand is outside the shot, use the button instead of stepping back. In full screen, move the pointer to the upper right. With gestures enabled, hold **Shaka** (thumb and pinky extended) for a hands-free reset. Tracking can follow you again afterwards. Mirror and rotation stay as selected.
-
-**Auto-rotate with phone** follows portrait and landscape on new profiles. Picking a manual angle locks the orientation. Turn auto-rotate back on to resume following the phone. [Measure preview performance locally](docs/performance-1.8.1.md).
-
-### Studio 10 gesture guide
-
-Turn on **Hand gestures** to use the default Studio 10 set. Hold a pose beside your face for at least half a second, then lower your hand. In Studio 16 allow a full second on startup. A palm near the frame edge needs an additional 200 ms. The illustrated guide shows each finger position. On Windows webcam input, the source app controls optical zoom and focus.
+### Studio 10 (default gesture set)
 
 | Pose | Action |
 | --- | --- |
 | Open palm | Lock or unlock face tracking when enabled |
-| V sign or thumbs up | Toggle 1× and 2× |
+| V sign or thumbs up | Toggle 1x and 2x |
 | Shaka | Reset framing |
-| Index | 1.5× |
-| OK | 2.2× detail |
-| Fist | Return to 1× and unlock |
-| Three fingers | 1.25× |
-| Thumb, index and little finger | 1.75× |
+| Index | 1.5x |
+| OK / Pinch | 2.2x detail (fingertip-contact checked to reduce crossed-hand false triggers) |
+| Fist | Return to 1x and unlock |
+| Three fingers | 1.25x |
+| Thumb, index, and little finger | 1.75x |
 | Index and little finger | Request Android autofocus |
 
-The last four poses require the local hand landmark models. Studio 10 reads the full incoming frame before zoom. You can signal outside the visible crop if your hand is still inside the source camera view. Lower the source camera zoom first if necessary. The pointer effect pauses commands. Existing profiles retain their chosen set.
+The last four poses require local hand landmark models. Studio 10 inspects the full incoming frame before digital zoom. Existing profiles keep their saved gesture set.
+
+### Vision Studio 16 (experimental)
+
+Select **Studio 16** to add six motion and landmark commands to Studio 10. Start moving before the static pose triggers, move at least 14% of the source width or height, and hold the end position to confirm. Directions use the unmirrored source. Lower both hands between commands. Studio 16 can mistake a swipe for a held palm, so disable gestures whenever an accidental command would interrupt a call.
+
+| Action | Gesture |
+| --- | --- |
+| Wider / closer | Swipe a V left or right for the previous or next zoom level. |
+| Adjust zoom | Slide an OK pinch up or down. |
+| Group framing | Hold both palms open and apart with face tracking on. |
+| Follow a presenter | With face tracking and YuNet, raise four fingers with the thumb folded beside one face. |
+| Object focus | Enable Android person focus in Auto and point horizontally just short of the object. |
 
 ### Setup and updates
 
-Wi-Fi and Windows cameras work without ADB. For a USB phone, select **Android USB tools** during installation or use your installed platform tools. **Check USB** starts a manual check. Automatic USB monitoring is off by default, including after upgrading from 1.6.6. Re-enable it in Setup if desired.
+Wi-Fi and Windows webcams work without ADB. For USB phone mode, select **Android USB tools** during setup or use your own platform tools, then press **Check USB**. Automatic USB monitoring stays off by default.
 
-Open **About** to see the installed version, project repository and release notes. A GitHub check runs on request or once per launch if you opt in. On Windows, stop video before choosing **Download and run setup**. CamWisp checks the release asset size and SHA-256 against GitHub metadata before opening the installer. Approve the Windows prompt, then quit CamWisp from the tray before continuing Setup. This check does not authenticate a publisher signature.
+Open **About** to view your installed version, repository, and release notes. Update checks run on request or once per launch if enabled. On Windows, stop video before running **Download and run setup**; CamWisp checks asset size and SHA-256 against GitHub metadata before launching Setup. Quit CamWisp from the tray before upgrading. Checksums and build provenance verify integrity and CI origin rather than a commercial Authenticode signature.
 
 ## Benchmark CamWisp on your PC
 
-The **1.8.1** benchmark suite measures CPU conversion and Studio effects separately from the live camera. At 30 fps a new frame is due every **33.33 ms**. At 60 fps the interval is **16.67 ms**. These are frame budgets, not measured latency.
-
-From the repository root, run the synthetic benchmarks locally with Rust installed.
+CPU conversion and Studio effect benchmarks run independently of live cameras. At 30 fps the frame interval target is **33.33 ms**; at 60 fps it is **16.67 ms**. These are interval budgets rather than measured latency.
 
 ```sh
 cargo run --locked --release -p phonecam-media --example publish_bench
 cargo run --locked --release -p phonecam-media --example vision_bench
 ```
 
-Compare the same resolution and effect across three runs. For live video, measure first preview, steady FPS and lens-switch gaps separately on USB and Wi-Fi. Keep all results private.
+Compare identical resolutions and effects across three runs. For live video, measure first preview, steady frame rate, and lens-switch pauses separately on USB and Wi-Fi, and keep personal results local.
 
 [How to read the benchmark](https://primahagantha.github.io/camwisp/docs.html#benchmarks) · [Camera measurement protocol](docs/performance-1.8.1.md) · [Microphone setup](https://primahagantha.github.io/camwisp/docs.html#audio-input)
 
-## Local controls
-
-These features are experimental. Availability depends on the camera, models and installed version.
+## Local controls & caveats
 
 | Task | Desktop control | What to expect |
 | --- | --- | --- |
-| Keep a tripod shot steady | Turn off Face Tracking and enable Focus on person | Supported lenses meter the primary face. Manual focus takes priority. |
-| Present a product | Turn off Meter face exposure | The camera can focus on you without using your face for exposure. |
-| Point at a detail | 2D AR Overlays → Finger pointer | Raise one index finger and fold the others. The ring is visible in the call. Gesture commands pause. |
-| Replace the room | Virtual Background → Image or Green Key | Enable full cover on mask loss. Check hair and fast movement before going live. |
-| Follow a presenter | Face Tracking | Hold an open palm for 0.5 seconds to lock the crop. Lower your hand before repeating. |
+| Keep a tripod shot steady | Turn off Face Tracking, enable Focus on person | Supported lenses meter the primary face. Manual focus takes priority. |
+| Present a product | Turn off Meter face exposure | Focus can track you without shifting exposure to your face. |
+| Point at a detail | 2D AR Overlays -> Finger pointer | Raise one index finger and fold the others. Visible in the call; pauses gesture commands. |
+| Replace the room | Virtual Background -> Image or Green Key | Enable cover-on-loss for stricter privacy. Check edges and motion before going live. |
+| Follow a presenter | Face Tracking | Hold an open palm for 0.5 seconds to lock the crop. |
 
-Practice a pose with one hand. The existing profile stays active until five samples register. Use **Cancel practice** or hold a fist for half a second with hand landmarks enabled to discard an incomplete session.
-
-Face accessories and the pointer need the corresponding local landmark models. Visors are decorative. Neither the visor nor a virtual background guarantees privacy.
-
-
-- Switch lenses, adjust exposure and set white balance on supported devices.
-- Development builds also support two-hand zoom with All Six and unlocked Face Tracking. With one face in view, point both index fingers up and thumbs inward for half a second. Move your hands apart to zoom in or together to zoom out. Lower both hands before the next command. This needs face and hand models and has only been tested on synthetic landmarks.
-- Gestures start off. Use V for zoom and shaka to reset. All Six adds index for 1.5×, pinch for 2.2× and thumbs up for zoom.
-- Use a colour LUT or background effect and check the result in the receiving app before joining a meeting. Background masking can miss details.
+Face accessories and the pointer need the corresponding local landmark models. Visors and virtual backgrounds do not guarantee privacy.
 
 [Migration checklist](docs/camwisp-migration.md) · [Vision guide](https://primahagantha.github.io/camwisp/docs.html#vision-controls) · [Try the gesture demo](https://primahagantha.github.io/camwisp/#gesture-demo) · [Gesture evaluation](docs/gesture-evaluation.md) · [Measurement methods](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Compatibility](docs/platform-support.md)
 

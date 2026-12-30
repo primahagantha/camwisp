@@ -1,6 +1,6 @@
 # Webcam input
 
-These instructions cover the 1.9.0 development build on Windows.
+These instructions cover Windows webcam input in CamWisp 1.9.0.
 
 1. Start the source application first if you use a virtual input. In **Webcam list**, choose **Start preview** beside the source. A source can appear in the list even if its driver cannot deliver frames.
 2. In **Camera settings**, compare the requested capture format with the negotiated reader format. Windows may decode compressed video to NV12 or YUY2. The negotiated rate describes the format. It does not measure unique frames delivered.
