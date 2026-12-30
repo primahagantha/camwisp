@@ -151,8 +151,13 @@ fn ensure_isolated_data_dir() -> std::path::PathBuf {
 /// the first fail on a bind error that has nothing to do with what it checks.
 fn runtime() -> (Arc<Runtime>, u16) {
     let _ = ensure_isolated_data_dir();
-    let runtime = Runtime::new(&Settings::default());
-    let port = runtime.start_on(0).expect("the app must listen");
+    let runtime = Runtime::new(&Settings {
+        vcam_enabled: false,
+        ..Settings::default()
+    });
+    let port = runtime
+        .start_loopback_for_test()
+        .expect("the app must listen on loopback");
     runtime.broadcast_state();
     (runtime, port)
 }
@@ -405,28 +410,189 @@ fn a_video_channel_with_garbage_does_not_crash_the_app() {
     drop(runtime);
 }
 
+#[cfg(windows)]
 #[test]
-fn the_app_writes_the_frame_bus_at_the_output_size() {
-    let _ = ensure_isolated_data_dir();
-    // The buffer is the contract with the C++ DLL, so it must exist at the
-    // configured size as soon as a stream starts.
-    let runtime = Runtime::new(&Settings::default());
-    runtime.broadcast_state();
+fn a_new_tls_video_session_replaces_the_framebus_picture_at_pts_zero() {
+    use phonecam_framebus::{FrameReader, FrameSnapshot, FrameState, FrameWriter};
+    use phonecam_protocol::StreamPhase;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
 
-    let writer = phonecam_framebus::FrameWriter::open(1920, 1080);
-    match writer {
-        Ok(writer) => {
-            assert_eq!(writer.width(), 1920);
-            assert_eq!(writer.height(), 1080);
-            assert_eq!(writer.capacity(), 1920 * 1080 * 3 / 2);
-            // The path and layout are the DLL's contract.
-            assert!(std::path::Path::new(phonecam_framebus::BUFFER_PATH).exists());
+    struct RuntimeGuard(Arc<Runtime>);
+
+    impl Drop for RuntimeGuard {
+        fn drop(&mut self) {
+            self.0.running.store(false, Ordering::Release);
+            self.0.vcam_enabled.store(false, Ordering::Release);
+            self.0.writer.lock().take();
         }
-        Err(error) => {
-            // A CI box without ProgramData write access is not a failure of the
-            // code; say so rather than skipping silently.
-            eprintln!("frame bus unavailable in this environment: {error}");
+    }
+
+    // Two 32x32, 30 fps YUV420p solid-color sequences encoded with x264
+    // baseline, no B-frames, 60-frame GOP. Encoder SEI is omitted.
+    const SPS_PPS: &[u8] = b"\0\0\0\x01\x67\x42\xc0\x0a\xd9\x09\x6c\x04\x40\0\0\x03\0\x40\0\0\x0f\x23\xc4\x89\x92\0\0\0\x01\x68\xcb\x83\xcb\x20";
+    const RED_IDR: &[u8] = b"\0\0\0\x01\x65\x88\x84\x04\xbc\x46\x28\0\x0a\x8b\xc7\0\x01\x28\xd8\xe0\0\x2f\xad\x27\x5d\x78";
+    const BLUE_IDR: &[u8] = b"\0\0\0\x01\x65\x88\x84\x04\xbc\x46\x28\0\x0c\xc4\xc7\0\x01\x7d\x68\xe0\0\x22\x43\x27\x5d\x78";
+    const DELTA: &[u8] = b"\0\0\0\x01\x41\x9a\x38\x09\x79\x60";
+
+    fn send_frame(phone: &mut Phone, frame_id: u32, pts: i64, flags: VideoFlags, bytes: &[u8]) {
+        phone.send_raw(
+            &write_video_packet(
+                &VideoPacketHeader {
+                    frame_id,
+                    pts_us: pts,
+                    flags,
+                    codec: VideoCodec::H264,
+                    payload_len: bytes.len() as u32,
+                },
+                bytes,
+            )
+            .unwrap(),
+        );
+    }
+
+    fn wait_picture(reader: &mut FrameReader, after: u64, pts: u64, yuv: [u8; 3]) -> FrameSnapshot {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pixels = Vec::new();
+        loop {
+            let sample = reader.read(&mut pixels);
+            if let Some(sample) =
+                sample.filter(|s| s.frame_index > after && s.state == FrameState::Live)
+            {
+                assert_eq!((sample.width, sample.height, sample.pts_us), (64, 48, pts));
+                assert_eq!(pixels.len(), 64 * 48 * 3 / 2);
+                let center_uv = 64 * 48 + 12 * 64 + 32;
+                let observed = [
+                    pixels[24 * 64 + 32],
+                    pixels[center_uv],
+                    pixels[center_uv + 1],
+                ];
+                assert!(
+                    observed
+                        .into_iter()
+                        .zip(yuv)
+                        .all(|(actual, expected)| actual.abs_diff(expected) <= 3),
+                    "new decoded picture has NV12 {observed:?}; expected {yuv:?}"
+                );
+                return sample;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no new live frame after index {after} at PTS {pts}; last snapshot {sample:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    fn report_encoder_state(runtime: &Runtime, control: &mut Phone, battery: i32) {
+        control.send_raw(b"\0\0\0\x04{bad");
+        control.send_raw(
+            &write_control_frame(&serde_json::json!({
+                "t": "state", "streaming": true, "camera": "back",
+                "resolution": "32x32", "fps": 30, "actualResolution": "32x32", "actualFps": 30,
+                "bitrate": 1_500_000, "mirror": false, "rotation": 0, "torch": false, "zoom": 1.0,
+                "battery": battery, "charging": true, "thermal": "none"
+            }))
+            .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if runtime
+                .session
+                .phone_state
+                .lock()
+                .as_ref()
+                .is_some_and(|s| s.battery == battery)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "valid phone state did not follow malformed control JSON"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_ne!(runtime.session.phase(), StreamPhase::Streaming);
+    }
+
+    let _ = ensure_isolated_data_dir();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("reconnect-framebuffer.bin");
+    let path = path.to_str().unwrap();
+    let writer = FrameWriter::open_at(path, 64, 48).unwrap();
+    let mut reader = FrameReader::open(path).unwrap();
+    let runtime = Runtime::new(&Settings {
+        vcam_enabled: true,
+        output_follows_stream: false,
+        output_width: 64,
+        output_height: 48,
+        ..Settings::default()
+    });
+    let _guard = RuntimeGuard(Arc::clone(&runtime));
+    *runtime.writer.lock() = Some(writer);
+    let port = runtime.start_loopback_for_test().unwrap();
+    let pin = runtime.tls_cert_sha256();
+    assert_eq!(pin.len(), 64);
+    assert!(pin
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    let qr: serde_json::Value = serde_json::from_str(&runtime.arm_pairing()[0]).unwrap();
+    let mut control = Phone::dial(port, pin);
+    control.read_greeting();
+    control.approve_qr(&runtime, port, 1, qr["token"].as_str().unwrap());
+    let paired = control.read_response();
+    assert_eq!(paired.status, HandshakeStatus::Ok);
+    assert_eq!(control.read_control().unwrap()["t"], "welcome");
+    let device = paired.json["deviceId"].as_str().unwrap();
+    let secret = paired.json["deviceSecret"].as_str().unwrap();
+    let authenticate = |role, nonce| {
+        let mut phone = Phone::dial(port, pin);
+        let greeting = phone.read_greeting();
+        let auth =
+            phonecam_protocol::device_secret_auth(device, secret, &greeting.server_nonce, nonce)
+                .unwrap();
+        phone.handshake(role, AuthMode::DeviceSecret, nonce, &auth);
+        assert_eq!(phone.read_response().status, HandshakeStatus::Ok);
+        phone
+    };
+
+    runtime.start_stream();
+    report_encoder_state(&runtime, &mut control, 85);
+    let mut video = authenticate(ChannelRole::Video, 2);
+    assert_ne!(runtime.session.phase(), StreamPhase::Streaming);
+    send_frame(&mut video, 0, 0, VideoFlags::CODEC_CONFIG, SPS_PPS);
+    send_frame(&mut video, 1, 900_000, VideoFlags::KEYFRAME, RED_IDR);
+    let red = wait_picture(&mut reader, 0, 900_000, [81, 90, 240]);
+    send_frame(&mut video, 2, 933_333, VideoFlags::NONE, DELTA);
+    let red_delta = wait_picture(&mut reader, red.frame_index, 933_333, [81, 90, 240]);
+    drop(video);
+    drop(control);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runtime.session.phase() != StreamPhase::Reconnecting {
+        assert!(
+            Instant::now() < deadline,
+            "closed sockets did not enter Reconnecting"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let mut control = authenticate(ChannelRole::Control, 3);
+    assert_eq!(control.read_control().unwrap()["t"], "welcome");
+    report_encoder_state(&runtime, &mut control, 84);
+    let mut video = authenticate(ChannelRole::Video, 4);
+    assert_ne!(runtime.session.phase(), StreamPhase::Streaming);
+    send_frame(&mut video, 0, 0, VideoFlags::CODEC_CONFIG, SPS_PPS);
+    send_frame(&mut video, 1, 0, VideoFlags::KEYFRAME, BLUE_IDR);
+    let blue = wait_picture(&mut reader, red_delta.frame_index, 0, [41, 240, 110]);
+    send_frame(&mut video, 2, 33_333, VideoFlags::NONE, DELTA);
+    wait_picture(&mut reader, blue.frame_index, 33_333, [41, 240, 110]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while runtime.session.phase() != StreamPhase::Streaming {
+        assert!(
+            Instant::now() < deadline,
+            "new decoded picture did not restore Streaming"
+        );
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
@@ -920,10 +1086,13 @@ fn auto_start_stream_and_auto_rotate_wire_end_to_end() {
     let settings = Settings {
         auto_start_stream: true,
         auto_rotate: true,
+        vcam_enabled: false,
         ..Default::default()
     };
     let runtime = Runtime::new(&settings);
-    let port = runtime.start_on(0).expect("the app must listen");
+    let port = runtime
+        .start_loopback_for_test()
+        .expect("the app must listen on loopback");
     runtime.broadcast_state();
 
     let payloads = runtime.arm_pairing();

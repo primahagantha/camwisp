@@ -223,6 +223,39 @@ fn a_replayed_token_is_refused() {
 }
 
 #[test]
+fn busy_pairing_can_retry_the_same_token_but_expired_pairing_cannot() {
+    let server = Server::start();
+    let now_ms = 1_000_000;
+    let expired = server
+        .pairing
+        .lock()
+        .arm_for_device("android-expired", 50, now_ms - 50)
+        .unwrap();
+    let live = server
+        .pairing
+        .lock()
+        .arm_for_device("android-next", 50, now_ms)
+        .unwrap();
+    *server.session.device_id.lock() = "android-active".into();
+
+    let dial = |token: &str, nonce| {
+        let mut phone = PhoneClient::connect(server.port);
+        phone.read_greeting();
+        phone.send_handshake(ChannelRole::Control, AuthMode::PairingToken, nonce, token);
+        phone.read_response()
+    };
+
+    assert_eq!(dial(&expired, 1).status, HandshakeStatus::TokenExpired);
+    assert_eq!(dial(&live, 2).status, HandshakeStatus::Busy);
+    assert!(server.registry.lock().is_empty());
+    server.session.device_id.lock().clear();
+    let approved = dial(&live, 2);
+    assert_eq!(approved.status, HandshakeStatus::Ok);
+    assert_eq!(approved.json["deviceId"], "android-next");
+    assert_eq!(dial(&live, 3).status, HandshakeStatus::TokenExpired);
+}
+
+#[test]
 fn a_reconnect_with_the_device_secret_works_and_a_replay_does_not() {
     let server = Server::start();
     let token = server
@@ -304,7 +337,7 @@ fn a_wrong_device_secret_is_refused() {
     first.send_handshake(ChannelRole::Control, AuthMode::PairingToken, 1, &token);
     let paired = first.read_response();
     let device_id = paired.json["deviceId"].as_str().unwrap().to_string();
-    drop(first);
+    let secret = paired.json["deviceSecret"].as_str().unwrap();
 
     let mut second = PhoneClient::connect(server.port);
     let greeting = second.read_greeting();
@@ -314,6 +347,24 @@ fn a_wrong_device_secret_is_refused() {
             .unwrap();
     second.send_handshake(ChannelRole::Control, AuthMode::DeviceSecret, 50, &auth);
     assert_eq!(second.read_response().status, HandshakeStatus::Denied);
+
+    // An invalid MAC with a high nonce must not advance the device's replay floor.
+    let dial_with_nonce = |nonce| {
+        let mut phone = PhoneClient::connect(server.port);
+        let greeting = phone.read_greeting();
+        let auth = phonecam_protocol::device_secret_auth(
+            &device_id,
+            secret,
+            &greeting.server_nonce,
+            nonce,
+        )
+        .unwrap();
+        phone.send_handshake(ChannelRole::Control, AuthMode::DeviceSecret, nonce, &auth);
+        phone.read_response().status
+    };
+    assert_eq!(dial_with_nonce(40), HandshakeStatus::Ok);
+    assert_eq!(dial_with_nonce(39), HandshakeStatus::Denied);
+    assert_eq!(dial_with_nonce(40), HandshakeStatus::Denied);
 }
 
 #[test]
@@ -444,6 +495,58 @@ fn the_control_channel_round_trips_a_framed_message() {
     let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(value["t"], "welcome");
     assert_eq!(value["protocol"], PROTOCOL_VERSION);
+}
+
+#[test]
+fn control_reader_rejects_invalid_lengths_and_keeps_alignment_after_bad_json() {
+    use phonecam_core::session::{parse_phone_message, read_control_frame, FramedRead};
+    use phonecam_core::Connection;
+    use phonecam_protocol::{PhoneToDesktop, MAX_CONTROL_JSON};
+
+    let connect = || {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let server = Connection::new(listener.accept().unwrap().0).unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        (client, server)
+    };
+
+    for invalid_len in [0, MAX_CONTROL_JSON as u32 + 1, u32::MAX] {
+        let (mut client, server) = connect();
+        client.write_all(&invalid_len.to_be_bytes()).unwrap();
+        assert!(
+            matches!(read_control_frame(&server), FramedRead::Closed),
+            "length {invalid_len} should be refused without consuming a body"
+        );
+    }
+
+    let (mut client, server) = connect();
+    client.write_all(b"\0\0\0\x04{bad").unwrap();
+    let mut pong = br#"{"t":"pong","clientNonce":42,"padding":""#.to_vec();
+    pong.resize(MAX_CONTROL_JSON - 2, b'x');
+    pong.extend(b"\"}");
+    let sender = std::thread::spawn(move || {
+        client
+            .write_all(&(pong.len() as u32).to_be_bytes())
+            .unwrap();
+        client.write_all(&pong).unwrap();
+    });
+    let FramedRead::Frame(malformed) = read_control_frame(&server) else {
+        panic!("malformed JSON must still be read as one complete frame");
+    };
+    assert_eq!(malformed, b"{bad");
+    assert!(parse_phone_message(&malformed).is_none());
+    let FramedRead::Frame(valid) = read_control_frame(&server) else {
+        panic!("a maximum-length frame must still be aligned after malformed JSON");
+    };
+    assert_eq!(valid.len(), MAX_CONTROL_JSON);
+    assert!(matches!(
+        parse_phone_message(&valid),
+        Some(PhoneToDesktop::Pong { client_nonce: 42 })
+    ));
+    sender.join().unwrap();
 }
 
 #[test]

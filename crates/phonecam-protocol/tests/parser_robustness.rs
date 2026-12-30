@@ -150,3 +150,74 @@ fn oversized_length_headers_are_rejected_without_allocation() {
     let huge = serde_json::json!({"k": "a".repeat(phonecam_protocol::MAX_CONTROL_JSON + 1)});
     assert!(write_control_frame(&huge).is_err());
 }
+
+#[test]
+fn pcm_audio_accepts_both_length_limits_and_rejects_invalid_wire_fields() {
+    use phonecam_protocol::ProtocolError;
+
+    let mut wire = [0u8; AUDIO_HEADER_SIZE];
+    wire[..4].copy_from_slice(b"PCMA");
+    wire[5] = 1;
+    let pts = 0x0123_4567_89AB_CDEFu64;
+    wire[8..16].copy_from_slice(&pts.to_be_bytes());
+    for length in [0, MAX_AUDIO_PAYLOAD] {
+        wire[16..20].copy_from_slice(&(length as u32).to_be_bytes());
+        let mut packet = wire.to_vec();
+        packet.extend([0x81, 0x7F].into_iter().cycle().take(length));
+        let (header, pcm) = AudioPacketHeader::parse(&packet).unwrap();
+        assert_eq!(header.pts_us, pts);
+        assert_eq!(header.channels, 1);
+        assert_eq!(header.payload_len as usize, length);
+        assert_eq!(pcm, &packet[AUDIO_HEADER_SIZE..]);
+        assert!(matches!(
+            AudioPacketHeader::parse(&packet[..packet.len() - 1]),
+            Err(ProtocolError::TooShort { .. })
+        ));
+    }
+
+    wire[16..20].copy_from_slice(&(MAX_AUDIO_PAYLOAD as u32 + 1).to_be_bytes());
+    assert!(matches!(
+        AudioPacketHeader::parse_header(&wire),
+        Err(ProtocolError::Oversized { .. })
+    ));
+    wire[16..20].copy_from_slice(&1u32.to_be_bytes());
+    assert!(matches!(
+        AudioPacketHeader::parse_header(&wire),
+        Err(ProtocolError::MalformedAuth)
+    ));
+    wire[16..20].fill(0);
+    for i in [5, 6, 7] {
+        let mut invalid = wire;
+        invalid[i] ^= 1;
+        assert!(matches!(
+            AudioPacketHeader::parse_header(&invalid),
+            Err(ProtocolError::MalformedAuth)
+        ));
+    }
+    wire[0] = b'X';
+    assert!(matches!(
+        AudioPacketHeader::parse_header(&wire),
+        Err(ProtocolError::BadMagic)
+    ));
+}
+
+#[test]
+fn control_json_length_prefix_counts_serialized_bytes_at_the_limit() {
+    use phonecam_protocol::{ProtocolError, MAX_CONTROL_JSON};
+
+    // One two-byte UTF-8 character and two JSON quotes consume four bytes.
+    let mut message = "é".to_owned();
+    message.push_str(&"x".repeat(MAX_CONTROL_JSON - 4));
+    let frame = write_control_frame(&message).unwrap();
+    assert_eq!(&frame[..4], &(MAX_CONTROL_JSON as u32).to_be_bytes());
+    assert_eq!(frame.len(), MAX_CONTROL_JSON + 4);
+    assert_eq!(
+        serde_json::from_slice::<String>(&frame[4..]).unwrap(),
+        message
+    );
+    message.push('x');
+    assert!(matches!(
+        write_control_frame(&message),
+        Err(ProtocolError::Oversized { .. })
+    ));
+}

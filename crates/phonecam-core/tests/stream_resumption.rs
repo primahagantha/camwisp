@@ -6,6 +6,86 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 #[test]
+fn adaptive_quality_walks_the_nine_rungs_and_waits_for_the_exact_confirmation() {
+    use phonecam_core::{AdaptiveQuality, QualityAction, QualityRung, QualitySample};
+    use phonecam_protocol::ThermalState;
+    use QualityRung::*;
+
+    let rungs = [
+        P480_30, P480_60, P720_30, P720_60, P1080_30, P1080_60, P1440_30, P1440_60, P2160_30,
+    ];
+    assert_eq!(QualityRung::ALL, rungs);
+    let mut controller = AdaptiveQuality::new();
+    let mut sample = QualitySample {
+        current: P480_30,
+        max_rung: P1440_60,
+        dropped_percent: 0.0,
+        rtt_us: 20_000,
+        thermal: ThermalState::None,
+        decode_struggling: false,
+    };
+
+    let mut now = 0;
+    for pair in rungs[..8].windows(2) {
+        let [current, target] = [pair[0], pair[1]];
+        sample.current = current;
+        assert_eq!(controller.observe(&sample, now).action, QualityAction::Hold);
+        assert_eq!(
+            controller.observe(&sample, now + 29_999).action,
+            QualityAction::Hold
+        );
+        assert_eq!(
+            controller.observe(&sample, now + 30_000).action,
+            QualityAction::StepUp(target)
+        );
+        controller.confirm(current);
+        assert_eq!(controller.pending(), Some(target));
+        sample.thermal = ThermalState::Critical;
+        assert_eq!(
+            controller.observe(&sample, now + 30_001).action,
+            QualityAction::Hold
+        );
+        controller.confirm(target);
+        assert_eq!(controller.pending(), None);
+        sample.thermal = ThermalState::None;
+        now += 30_002;
+    }
+
+    sample.current = P1440_60;
+    assert_eq!(controller.observe(&sample, now).action, QualityAction::Hold);
+    assert_eq!(
+        controller.observe(&sample, now + 60_000).action,
+        QualityAction::Hold
+    );
+    sample.max_rung = P2160_30;
+    assert_eq!(
+        controller.observe(&sample, now + 60_001).action,
+        QualityAction::StepUp(P2160_30)
+    );
+    controller.confirm(P2160_30);
+
+    sample.current = P2160_30;
+    sample.dropped_percent = 8.0;
+    controller.set_enabled(false);
+    assert_eq!(
+        controller.observe(&sample, now + 70_000).action,
+        QualityAction::Hold
+    );
+    assert_eq!(
+        controller.observe(&sample, now + 90_000).action,
+        QualityAction::Hold
+    );
+    controller.set_enabled(true);
+    controller.reset_pending_and_streaks();
+    sample.dropped_percent = 0.0;
+    sample.thermal = ThermalState::Critical;
+    assert_eq!(
+        controller.observe(&sample, now + 90_001).action,
+        QualityAction::StepDown(P1440_60)
+    );
+}
+
+#[test]
 fn test_stream_wanted_lifecycle() {
     let session = SessionState::default();
     assert!(!session.stream_wanted.load(Ordering::Relaxed));

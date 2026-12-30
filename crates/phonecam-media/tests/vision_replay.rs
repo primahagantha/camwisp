@@ -14,6 +14,191 @@ use phonecam_media::{
     VisionConfig,
 };
 
+// Synthetic wrist, knuckles and joints in meters. Each finger can extend or
+// curl into the palm. Index-to-thumb contact represents an OK pinch.
+fn synthetic_keypoints(extended: u8, pinch: bool) -> phonecam_media::HandKeypoints {
+    let mut world = [[0.0f32; 3]; 21];
+    for (finger, (x, y, slope)) in [
+        (-0.032, -0.080, -0.28),
+        (-0.010, -0.085, -0.08),
+        (0.012, -0.082, 0.12),
+        (0.034, -0.075, 0.30),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = 5 + 4 * finger;
+        world[base] = [x, y, 0.0];
+        let joints = if extended & (2 << finger) != 0 {
+            [0.030, 0.052, 0.072].map(|len| [x + len * slope, y - len, 0.0])
+        } else {
+            [
+                [x, y - 0.024, -0.012],
+                [x, y + 0.005, -0.025],
+                [x, y + 0.030, -0.015],
+            ]
+        };
+        world[base + 1..base + 4].copy_from_slice(&joints);
+    }
+    let thumb = if pinch {
+        world[6..9].copy_from_slice(&[
+            [-0.042, -0.105, -0.010],
+            [-0.055, -0.100, -0.015],
+            [-0.058, -0.082, -0.010],
+        ]);
+        [
+            [-0.028, -0.020, 0.0],
+            [-0.045, -0.045, -0.005],
+            [-0.055, -0.068, -0.008],
+            world[8],
+        ]
+    } else if extended & 1 != 0 {
+        [
+            [-0.025, -0.020, 0.0],
+            [-0.046, -0.042, 0.0],
+            [-0.068, -0.066, 0.0],
+            [-0.088, -0.090, 0.0],
+        ]
+    } else {
+        [
+            [-0.022, -0.022, 0.0],
+            [-0.028, -0.048, -0.010],
+            [-0.015, -0.065, -0.018],
+            [0.002, -0.068, -0.020],
+        ]
+    };
+    world[1..5].copy_from_slice(&thumb);
+    phonecam_media::HandKeypoints {
+        lm_crop: world.map(|[x, y, z]| [112.0 + x * 700.0, 140.0 + y * 700.0, z * 700.0]),
+        lm_img_norm: world.map(|[x, y, _]| [0.58 + x * 1.5, 0.65 + y * 1.5]),
+        img_aspect: 16.0 / 9.0,
+        lm_world: world,
+        confidence: 0.95,
+        handedness: 0.5,
+    }
+}
+
+#[test]
+fn extended_poses_are_silent_in_core_three_and_fire_once_in_all_six() {
+    for (hand, expected) in [
+        (synthetic_keypoints(2, false), HandGesture::IndexPoint),
+        (synthetic_keypoints(28, true), HandGesture::PinchOk),
+    ] {
+        for mode in [GestureMode::CoreThree, GestureMode::AllSix] {
+            let mut detector = GestureDetector::with_mode(mode);
+            let hits: Vec<_> = (1..=30)
+                .filter_map(|frame| {
+                    let event = detector.detect_from_keypoints_dt(&[hand], None, None, 50);
+                    event.triggered.then_some((frame, event.gesture))
+                })
+                .collect();
+            if mode == GestureMode::CoreThree {
+                assert!(
+                    hits.is_empty(),
+                    "{expected:?} generated a command in {mode:?}: {hits:?}"
+                );
+            } else {
+                assert_eq!(
+                    hits,
+                    [(10, expected)],
+                    "unexpected debounce or duplicate command for {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn thumbs_up_pixel_classifier_is_gated_by_gesture_mode() {
+    let (w, h) = (320, 240);
+    let mut frame = solid_bgra(w, h, 50, 50, 50);
+    fill_rect(&mut frame, w, 130, 190, 120, 175, 120, 150, 210);
+    fill_rect(&mut frame, w, 130, 145, 90, 120, 120, 150, 210);
+    for mode in [GestureMode::CoreThree, GestureMode::AllSix] {
+        let mut detector = GestureDetector::with_mode(mode);
+        let hits: Vec<_> = (1..=30)
+            .filter_map(|frame_num| {
+                let event = detector.detect_with_dt(&frame, w, h, None, 50);
+                event.triggered.then_some((frame_num, event.gesture))
+            })
+            .collect();
+        if mode == GestureMode::CoreThree {
+            assert!(
+                hits.is_empty(),
+                "thumb pose generated a CoreThree command: {hits:?}"
+            );
+        } else {
+            assert_eq!(hits, [(10, HandGesture::ThumbsUp)]);
+        }
+    }
+}
+
+#[test]
+fn studio_gesture_requires_release_and_cooldown_after_invalid_keypoints() {
+    let palm = synthetic_keypoints(31, false);
+    let mut detector = GestureDetector::with_mode(GestureMode::StudioSixteen);
+    let mut sample = |hands: &[phonecam_media::HandKeypoints]| {
+        detector.detect_from_keypoints_dt(hands, None, None, 50)
+    };
+    for _ in 0..20 {
+        assert!(!sample(&[]).triggered);
+    }
+    for _ in 0..9 {
+        assert!(!sample(&[palm]).triggered);
+    }
+    let first = sample(&[palm]);
+    assert!(first.triggered);
+    assert_eq!(first.gesture, HandGesture::OpenPalm);
+
+    // Genuine release clears the held pose, but a new hold cannot fire in the
+    // 1.5 second cooldown, even when exposure to the pose exceeds 500 ms.
+    for _ in 0..4 {
+        assert!(!sample(&[]).triggered);
+    }
+    for _ in 0..25 {
+        assert!(!sample(&[palm]).triggered);
+    }
+    for _ in 0..9 {
+        assert!(!sample(&[palm]).triggered);
+    }
+    let second = sample(&[palm]);
+    assert!(second.triggered);
+    assert_eq!(second.gesture, HandGesture::OpenPalm);
+
+    let mut invalid_world = palm;
+    invalid_world.lm_world[9][0] = f32::NAN;
+    let mut invalid_location = palm;
+    invalid_location.lm_img_norm[9][0] = 1.25;
+    for (invalid, label) in [
+        (
+            phonecam_media::HandKeypoints {
+                confidence: f32::NAN,
+                ..palm
+            },
+            "non-finite confidence",
+        ),
+        (invalid_location, "out-of-range palm center"),
+        (invalid_world, "non-finite world coordinate"),
+    ] {
+        for _ in 0..40 {
+            assert!(!sample(&[invalid]).triggered);
+        }
+        for _ in 0..25 {
+            assert!(!sample(&[palm]).triggered, "{label} rearmed a held pose");
+        }
+    }
+    for _ in 0..4 {
+        assert!(!sample(&[]).triggered);
+    }
+    for _ in 0..9 {
+        assert!(!sample(&[palm]).triggered);
+    }
+    assert!(
+        sample(&[palm]).triggered,
+        "a release followed by a fresh hold should rearm"
+    );
+}
+
 fn solid_bgra(w: usize, h: usize, b: u8, g: u8, r: u8) -> Vec<u8> {
     let mut buf = vec![0u8; w * h * 4];
     for px in buf.as_chunks_mut::<4>().0 {
