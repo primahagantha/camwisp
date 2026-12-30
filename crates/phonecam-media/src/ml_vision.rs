@@ -2303,16 +2303,23 @@ fn validate_palm_outputs<'a>(
     Some((preds, logits))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_hand_outputs(
+    conf_shape: &[i64],
     conf_data: &[f32],
+    crop_shape: &[i64],
     crop_data: &[f32],
+    world_shape: &[i64],
     world_data: &[f32],
+    handedness_shape: &[i64],
     handedness_data: &[f32],
 ) -> Option<(f32, f32)> {
-    if conf_data.len() != 1
-        || crop_data.len() != 63
-        || world_data.len() != 63
-        || handedness_data.len() != 1
+    let is_scalar = |s: &[i64], d: &[f32]| (s == [1, 1] || s == [1]) && d.len() == 1;
+    let is_landmarks = |s: &[i64], d: &[f32]| (s == [1, 63] || s == [1, 21, 3]) && d.len() == 63;
+    if !is_scalar(conf_shape, conf_data)
+        || !is_landmarks(crop_shape, crop_data)
+        || !is_landmarks(world_shape, world_data)
+        || !is_scalar(handedness_shape, handedness_data)
     {
         return None;
     }
@@ -2384,7 +2391,7 @@ impl PalmDetModel {
         }) else {
             return false;
         };
-        if outputs.len() < 2 {
+        if outputs.len() != 2 {
             return false;
         }
 
@@ -2586,21 +2593,30 @@ impl HandPoseModel {
         }
         let indices = self.out_indices.unwrap_or([0, 1, 2, 3]);
 
-        let Ok((_, conf_data)) = outputs[indices[1]].try_extract_tensor::<f32>() else {
+        let Ok((conf_shape, conf_data)) = outputs[indices[1]].try_extract_tensor::<f32>() else {
             return HandInferOutcome::Invalid;
         };
-        let Ok((_, crop_data)) = outputs[indices[0]].try_extract_tensor::<f32>() else {
+        let Ok((crop_shape, crop_data)) = outputs[indices[0]].try_extract_tensor::<f32>() else {
             return HandInferOutcome::Invalid;
         };
-        let Ok((_, handedness_data)) = outputs[indices[2]].try_extract_tensor::<f32>() else {
-            return HandInferOutcome::Invalid;
-        };
-        let Ok((_, world_data)) = outputs[indices[3]].try_extract_tensor::<f32>() else {
-            return HandInferOutcome::Invalid;
-        };
-        let Some((confidence, handedness)) =
-            validate_hand_outputs(conf_data, crop_data, world_data, handedness_data)
+        let Ok((handedness_shape, handedness_data)) =
+            outputs[indices[2]].try_extract_tensor::<f32>()
         else {
+            return HandInferOutcome::Invalid;
+        };
+        let Ok((world_shape, world_data)) = outputs[indices[3]].try_extract_tensor::<f32>() else {
+            return HandInferOutcome::Invalid;
+        };
+        let Some((confidence, handedness)) = validate_hand_outputs(
+            conf_shape,
+            conf_data,
+            crop_shape,
+            crop_data,
+            world_shape,
+            world_data,
+            handedness_shape,
+            handedness_data,
+        ) else {
             return HandInferOutcome::Invalid;
         };
         if confidence < HANDPOSE_CONF_THRESHOLD {
@@ -5762,11 +5778,96 @@ mod tests {
         let mut crop = [0.0f32; 63];
         let world = [0.0f32; 63];
         let hand = [0.5f32];
-        assert!(validate_hand_outputs(&conf, &crop, &world, &hand).is_some());
+        assert!(validate_hand_outputs(
+            &[1, 1],
+            &conf,
+            &[1, 63],
+            &crop,
+            &[1, 63],
+            &world,
+            &[1, 1],
+            &hand
+        )
+        .is_some());
+        assert!(validate_hand_outputs(
+            &[1],
+            &conf,
+            &[1, 21, 3],
+            &crop,
+            &[1, 21, 3],
+            &world,
+            &[1],
+            &hand
+        )
+        .is_some());
+        // Equal-length tensors with invalid layouts must be rejected.
+        assert!(validate_hand_outputs(
+            &[1, 1],
+            &conf,
+            &[63, 1],
+            &crop,
+            &[1, 63],
+            &world,
+            &[1, 1],
+            &hand
+        )
+        .is_none());
+        assert!(validate_hand_outputs(
+            &[1, 1],
+            &conf,
+            &[1, 63],
+            &crop,
+            &[1, 9, 7],
+            &world,
+            &[1, 1],
+            &hand
+        )
+        .is_none());
+        assert!(validate_hand_outputs(
+            &[1, 1, 1],
+            &conf,
+            &[1, 63],
+            &crop,
+            &[1, 63],
+            &world,
+            &[1, 1],
+            &hand
+        )
+        .is_none());
         crop[42] = f32::INFINITY;
-        assert!(validate_hand_outputs(&conf, &crop, &world, &hand).is_none());
+        assert!(validate_hand_outputs(
+            &[1, 1],
+            &conf,
+            &[1, 63],
+            &crop,
+            &[1, 63],
+            &world,
+            &[1, 1],
+            &hand
+        )
+        .is_none());
         crop[42] = 0.0;
-        assert!(validate_hand_outputs(&conf, &crop, &world, &[f32::NAN]).is_none());
-        assert!(validate_hand_outputs(&[0.1, 0.2], &crop, &world, &hand).is_none());
+        assert!(validate_hand_outputs(
+            &[1, 1],
+            &conf,
+            &[1, 63],
+            &crop,
+            &[1, 63],
+            &world,
+            &[1, 1],
+            &[f32::NAN]
+        )
+        .is_none());
+        assert!(validate_hand_outputs(
+            &[1, 2],
+            &[0.1, 0.2],
+            &[1, 63],
+            &crop,
+            &[1, 63],
+            &world,
+            &[1, 1],
+            &hand
+        )
+        .is_none());
     }
 }
