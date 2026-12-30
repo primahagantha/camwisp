@@ -464,7 +464,7 @@ HRESULT PhoneCamMediaStream::DeliverFrame(IUnknown* pToken) {
           readOk && snap.state == phonecam::shm::FrameState::kLive &&
           snap.width > 0 && snap.height > 0 &&
           snap.width <= 7680u && snap.height <= 4320u;
-      const bool withinFreshnessWindow = stalenessTracker_.Update(
+      const bool withinFreshnessWindow = readOk && stalenessTracker_.Update(
           stateLive, snap.frameIndex, snap.ptsUs, GetTickCount64());
       if (readOk && !(stateLive && withinFreshnessWindow)) {
         // Track non-live/disconnected frame index so HasNewFrame() returns false

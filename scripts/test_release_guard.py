@@ -81,13 +81,25 @@ class ReleaseTests(unittest.TestCase):
 
     def test_setup_preserves_native_install_path_and_reviews_inputs(self):
         script = Path("scripts/installer.nsi").read_text(encoding="utf-8")
+        lookup = script.split("Function FindExistingInstall", 1)[1].split("FunctionEnd", 1)[0]
         init = script.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
-        self.assertLess(init.index("SetRegView 64"), init.index("ReadRegStr"))
-        self.assertIn(r'ReadRegStr $0 HKLM "Software\PhoneCam" "Install_Dir"', init)
-        self.assertIn(r'IfFileExists "$0\camwisp.exe" found', init)
-        self.assertIn('StrCpy $INSTDIR "$0"', init)
+        self.assertLess(lookup.index("SetRegView 64"), lookup.index("ReadRegStr"))
+        self.assertIn("SetRegView 32", lookup)
+        self.assertIn(r'ReadRegStr $0 HKLM "Software\PhoneCam" "Install_Dir"', lookup)
+        self.assertIn(r'IfFileExists "$0\camwisp.exe" found', lookup)
+        self.assertIn('StrCpy $INSTDIR "$ExistingInstallDir"', init)
         self.assertLess(script.index("Page custom ReviewSetup"), script.index("MUI_PAGE_INSTFILES"))
         self.assertIn("${SectionIsSelected} ${SecUsb}", script)
+
+    def test_setup_stops_before_install_metadata_on_camera_failure(self):
+        script = Path("scripts/installer.nsi").read_text(encoding="utf-8")
+        core = script.split('Section "CamWisp Core (required)"', 1)[1].split("SectionEnd", 1)[0]
+        self.assertLess(core.index("$INSTDIR != $ExistingInstallDir"), core.index("SetOutPath"))
+        self.assertNotIn("framebuffer-v2.bin", core)
+        metadata = core.index("; Write installation path into registry")
+        for operation, check in (("File ", "${If} ${Errors}"), (" --register", "${If} $0 != 0")):
+            failure = core.index(check, core.index(operation))
+            self.assertLess(core.index("Abort", failure), metadata)
 
     def test_setup_keeps_usb_optional(self):
         script = Path("scripts/installer.nsi").read_text(encoding="utf-8")

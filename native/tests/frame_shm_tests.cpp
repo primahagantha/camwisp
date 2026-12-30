@@ -202,6 +202,16 @@ bool TestFrameReaderSeqlockAndSddl() {
 bool TestStalenessFallback3000Ms() {
   StalenessTracker tracker(3000);
 
+  // A newly opened reader cannot know when an existing live frame was written.
+  CHECK(!tracker.Update(true, 9, 32000, 1));
+  CHECK(!tracker.Update(true, 9, 32000, 4000));
+  CHECK(tracker.Update(true, 10, 50000, 4001));
+  tracker.Reset();
+  CHECK(!tracker.Update(true, 10, 50000, 4002));
+  CHECK(!tracker.Update(true, 10, 50000, 8000));
+
+  tracker.Reset();
+
   // Initial non-live state.
   CHECK(!tracker.Update(false, 0, 0, 1000));
   CHECK(!tracker.IsStale());

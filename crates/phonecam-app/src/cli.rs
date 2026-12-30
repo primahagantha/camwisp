@@ -156,7 +156,7 @@ pub fn collect_status() -> Value {
         .ok()
         .and_then(|p| p.parent().map(PathBuf::from));
     let data_dir = settings::data_dir();
-    let settings_present = data_dir.join("settings.json").is_file();
+    let settings_present = settings::settings_path().is_file();
     let adb_path = adb::Adb::locate(exe_dir.as_deref())
         .ok()
         .map(|a| a.path().display().to_string());
@@ -371,6 +371,13 @@ mod tests {
         assert_eq!(status_json["product"], "CamWisp");
         assert!(status_json["adb_available"].is_boolean());
         assert!(status_json["vcam_registrar_available"].is_boolean());
+    }
+
+    #[test]
+    fn status_checks_the_same_desktop_settings_as_the_app() {
+        assert_eq!(collect_status()["settings_present"], false);
+        std::fs::write(settings::settings_path(), b"{}").expect("write desktop settings");
+        assert_eq!(collect_status()["settings_present"], true);
     }
 
     #[test]

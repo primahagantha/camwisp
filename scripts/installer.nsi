@@ -13,8 +13,8 @@ BrandingText "CamWisp  /  Windows x64"
 Name "CamWisp"
 OutFile "..\dist\installer\PhoneCam-Setup-1.9.0.exe"
 InstallDir "$PROGRAMFILES64\CamWisp"
-InstallDirRegKey HKLM "Software\PhoneCam" "Install_Dir"
 RequestExecutionLevel admin
+Var ExistingInstallDir
 
 ; UI Configuration
 !define MUI_ABORTWARNING
@@ -36,6 +36,7 @@ RequestExecutionLevel admin
 ; Pages
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipUpgradeDirectoryPage
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom ReviewSetup
 !insertmacro MUI_PAGE_INSTFILES
@@ -48,24 +49,50 @@ Page custom ReviewSetup
 
 !insertmacro MUI_LANGUAGE "English"
 
-; NSIS reads InstallDirRegKey in its 32-bit view before .onInit.
-; Preserve a legacy 32-bit install or explicit /D override, then look up
-; the native key written by the x64 installer before showing Directory.
-Function .onInit
+Function FindExistingInstall
+  StrCpy $ExistingInstallDir ""
   SetRegView 64
-  StrCmp $INSTDIR "$PROGRAMFILES64\CamWisp" 0 done
   ReadRegStr $0 HKLM "Software\PhoneCam" "Install_Dir"
-  StrCmp $0 "" done
+  StrCmp $0 "" legacy
+  IfFileExists "$0\camwisp.exe" found
+  IfFileExists "$0\phonecam.exe" found
+  legacy:
+    SetRegView 32
+    ReadRegStr $0 HKLM "Software\PhoneCam" "Install_Dir"
+    SetRegView 64
+    StrCmp $0 "" done
   IfFileExists "$0\camwisp.exe" found
   IfFileExists "$0\phonecam.exe" found done
   found:
-    StrCpy $INSTDIR "$0"
+    StrCpy $ExistingInstallDir "$0"
   done:
+FunctionEnd
+
+Function .onInit
+  Call FindExistingInstall
+  StrCmp $ExistingInstallDir "" done
+  StrCmp $INSTDIR "$PROGRAMFILES64\CamWisp" 0 done
+  StrCpy $INSTDIR "$ExistingInstallDir"
+  done:
+FunctionEnd
+
+Function SkipUpgradeDirectoryPage
+  ${If} $ExistingInstallDir != ""
+    Abort
+  ${EndIf}
 FunctionEnd
 
 Section "CamWisp Core (required)" SecCore
   SectionIn RO
   SetRegView 64
+
+  ; Older uninstallers still own the shared registry entry and camera registration.
+  ${If} $ExistingInstallDir != ""
+  ${AndIf} $INSTDIR != $ExistingInstallDir
+    MessageBox MB_ICONSTOP|MB_OK "Choose the existing CamWisp folder to upgrade in place: $ExistingInstallDir" /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
 
   DetailPrint "Phone input requires Android 10 or later. Windows webcam input works without a phone."
   ; Preserve the user's live session if either version is running.
@@ -73,12 +100,12 @@ Section "CamWisp Core (required)" SecCore
   FindWindow $0 "PhoneCamTrayWindow"
   ${If} $0 != 0
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Quit CamWisp from the system tray, then choose Retry. Setup will leave your current session running until you quit." /SD IDCANCEL IDRETRY check_running
+    SetErrorLevel 1
     Abort
   ${EndIf}
 
-  ; Remove any pre-v1.6.4 shared-memory file/ACL so the unelevated publisher creates the owner-only mapping
-  Delete "$COMMONPROGRAMDATA\PhoneCam\framebuffer-v2.bin"
-
+  ClearErrors
+  SetOverwrite on
   SetOutPath "$INSTDIR"
 
   ; Install unpacked binaries and resources (Windows 10 1809+ DirectShow & Windows 11 Media Foundation)
@@ -95,13 +122,21 @@ Section "CamWisp Core (required)" SecCore
   SetOutPath "$INSTDIR\models"
   File /nonfatal "..\dist\unpacked\models\*.*"
   SetOutPath "$INSTDIR"
+  ${If} ${Errors}
+    MessageBox MB_ICONSTOP|MB_OK "CamWisp files could not all be replaced. Close CamWisp and apps that use its camera, then rerun Setup in this folder." /SD IDOK
+    SetErrorLevel 3
+    Abort
+  ${EndIf}
 
   ; Register Virtual Camera (auto-selects Media Foundation on Win11, DirectShow on Win10 1809+)
   DetailPrint "Registering CamWisp virtual camera..."
   nsExec::ExecToLog '"$INSTDIR\phonecam-vcam-register.exe" --register'
   Pop $0
   ${If} $0 != 0
-    DetailPrint "Warning: virtual camera registration exited with code $0. You can retry with phonecam-vcam-register.exe --register."
+    DetailPrint "Virtual camera registration failed (exit $0)."
+    MessageBox MB_ICONSTOP|MB_OK "CamWisp Camera could not be registered. Close apps using the camera and rerun Setup in this folder." /SD IDOK
+    SetErrorLevel 4
+    Abort
   ${EndIf}
 
   ; Configure Windows Defender Firewall rules for Wi-Fi pairing & streaming

@@ -350,7 +350,7 @@ bool MfDeviceIsEnumerable() {
   return found;
 }
 
-bool DirectShowDeviceIsEnumerable() {
+bool DirectShowDeviceIsEnumerable(bool requireActivation = false) {
   const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   const bool needUninit = SUCCEEDED(comHr);
   if (FAILED(comHr) && comHr != RPC_E_CHANGED_MODE) {
@@ -375,7 +375,14 @@ bool DirectShowDeviceIsEnumerable() {
           if (SUCCEEDED(propBag->Read(L"CLSID", &varClsid, nullptr)) &&
               varClsid.vt == VT_BSTR && varClsid.bstrVal != nullptr) {
             if (_wcsicmp(varClsid.bstrVal, kClsidDirectShowCameraString) == 0) {
-              found = true;
+              if (requireActivation) {
+                IBaseFilter* filter = nullptr;
+                found = SUCCEEDED(moniker->BindToObject(nullptr, nullptr, IID_PPV_ARGS(&filter))) &&
+                        filter != nullptr;
+                if (filter) filter->Release();
+              } else {
+                found = true;
+              }
             }
           }
           VariantClear(&varClsid);
@@ -430,13 +437,13 @@ int RegisterDirectShow() {
     return 1;
   }
 
-  if (DirectShowDeviceIsEnumerable()) {
+  if (DirectShowDeviceIsEnumerable(true)) {
     std::wcout << L"Successfully registered '" << kVirtualCameraFriendlyName
                << L"' via DirectShow (backend: directshow, device is enumerable).\n";
     return 0;
   }
   std::wcerr << L"Registered '" << kVirtualCameraFriendlyName
-             << L"' via DirectShow, but device was not yet enumerated.\n";
+             << L"' via DirectShow, but it could not be found and activated.\n";
   return 1;
 }
 
@@ -586,25 +593,21 @@ int DoUnregister() {
   const bool dshowWasRegistered =
       CheckComServerRegistered(kClsidDirectShowCameraString) || DirectShowDeviceIsEnumerable();
   const std::wstring dshowDllPath = GetDirectShowDllPath();
-  if (dshowWasRegistered && FileExists(dshowDllPath)) {
-    HMODULE mod = LoadLibraryW(dshowDllPath.c_str());
-    if (mod != nullptr) {
-      auto unregFn =
+  if (dshowWasRegistered) {
+    HMODULE mod = FileExists(dshowDllPath) ? LoadLibraryW(dshowDllPath.c_str()) : nullptr;
+    HRESULT unregResult = E_FAIL;
+    if (mod) {
+      const auto unregFn =
           reinterpret_cast<PFN_DllUnregisterServer>(GetProcAddress(mod, "DllUnregisterServer"));
-      if (unregFn != nullptr) {
-        const HRESULT hr = unregFn();
-        if (FAILED(hr)) {
-          if (hr == E_ACCESSDENIED || hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
-            std::wcerr << L"ERROR: DirectShow unregistration failed: Access is denied. "
-                          L"Re-run as administrator.\n";
-            exitCode = 1;
-          } else {
-            std::wcerr << L"WARNING: DirectShow DllUnregisterServer returned 0x"
-                       << std::hex << static_cast<unsigned long>(hr) << std::dec << L"\n";
-          }
-        }
-      }
+      if (unregFn) unregResult = unregFn();
       FreeLibrary(mod);
+    }
+    if (FAILED(unregResult) || CheckComServerRegistered(kClsidDirectShowCameraString) ||
+        DirectShowDeviceIsEnumerable()) {
+      std::wcerr << L"ERROR: DirectShow registration could not be removed. Restore the driver DLL "
+                    L"and retry as administrator (0x"
+                 << std::hex << static_cast<unsigned long>(unregResult) << std::dec << L").\n";
+      exitCode = 1;
     }
   }
 
@@ -623,7 +626,7 @@ int DoStatus(bool jsonOutput) {
 
   const bool dshowAvailable = FileExists(GetDirectShowDllPath());
   const bool dshowComOk = CheckComServerRegistered(kClsidDirectShowCameraString);
-  const bool dshowEnumerable = DirectShowDeviceIsEnumerable();
+  const bool dshowEnumerable = DirectShowDeviceIsEnumerable(true);
   const bool elevated = IsProcessElevated();
 
   const bool anyEnumerable = mfEnumerable || dshowEnumerable;

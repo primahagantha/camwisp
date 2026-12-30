@@ -12,3 +12,8 @@ target_link_libraries(phonecam-native-tests PRIVATE
 )
 
 add_test(NAME PhoneCamNativeTests COMMAND phonecam-native-tests)
+
+add_executable(phonecam-dshow-format-tests dshow_format_tests.cpp)
+target_link_libraries(phonecam-dshow-format-tests PRIVATE ole32 strmiids uuid)
+add_test(NAME PhoneCamDirectShowFormatTests
+    COMMAND phonecam-dshow-format-tests $<TARGET_FILE:PhoneCamDirectShowCam>)

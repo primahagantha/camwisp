@@ -1,10 +1,12 @@
 #include "phonecam_dshow_camera.hpp"
+#include "phonecam/staleness_tracker.hpp"
 
 #include "phonecam/nv12.hpp"
 #include "placeholder_generator.hpp"
 #include "vcam_log.hpp"
 
 #include <vfwmsgs.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <array>
@@ -820,53 +822,57 @@ STDMETHODIMP PhoneCamDShowPin::NewSegment(REFERENCE_TIME, REFERENCE_TIME, double
 // ---- IAMStreamConfig ----
 
 STDMETHODIMP PhoneCamDShowPin::SetFormat(AM_MEDIA_TYPE* pmt) {
-  IFilterGraph* graphToReconnect = nullptr;
+  Microsoft::WRL::ComPtr<IFilterGraph> graph;
+  Microsoft::WRL::ComPtr<IPin> sink;
+  VideoFormatDesc requested = kSupportedFormats[0];
+  bool rgbTopDown = false;
+  AM_MEDIA_TYPE oldType{};
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (filter_->CurrentState() != State_Stopped) return VFW_E_NOT_STOPPED;
+    if (pmt && !MatchMediaType(pmt, &requested, &rgbTopDown)) return VFW_E_INVALIDMEDIATYPE;
 
-    if (pmt == nullptr) {
-      activeFormat_ = kSupportedFormats[0];
-      activeRgbTopDown_ = false;
-      formatExplicitlySet_ = false;
+    if (!connectedPin_) {
+      activeFormat_ = requested;
+      activeRgbTopDown_ = rgbTopDown;
+      formatExplicitlySet_ = pmt != nullptr;
       return S_OK;
     }
-
-    VideoFormatDesc matched{};
-    bool rgbTopDown = false;
-    if (!MatchMediaType(pmt, &matched, &rgbTopDown)) {
-      return VFW_E_INVALIDMEDIATYPE;
-    }
-
-    if (connectedPin_ != nullptr) {
-      AM_MEDIA_TYPE newMt{};
-      HRESULT hr = FillMediaType(matched, rgbTopDown, &newMt);
-      if (FAILED(hr)) return hr;
-      const HRESULT acceptHr = connectedPin_->QueryAccept(&newMt);
-      FreeMediaTypeContents(newMt);
-      if (acceptHr != S_OK) {
-        return VFW_E_INVALIDMEDIATYPE;
-      }
-      graphToReconnect = filter_->FilterGraph();
-      if (graphToReconnect != nullptr) {
-        graphToReconnect->AddRef();
-      }
-    }
-
-    activeFormat_ = matched;
-    activeRgbTopDown_ = rgbTopDown;
-    formatExplicitlySet_ = true;
+    graph = filter_->FilterGraph();
+    if (!graph) return VFW_E_NOT_IN_GRAPH;
+    sink = connectedPin_;
+    const HRESULT hr = CopyMediaType(&oldType, &connectedMt_);
+    if (FAILED(hr)) return hr;
   }
 
-  if (graphToReconnect != nullptr) {
-    // Reconnect outside mutex_ so Disconnect()/Connect() can renegotiate the
-    // downstream allocator buffer size cleanly without deadlocking.
-    const HRESULT hr = graphToReconnect->Reconnect(static_cast<IPin*>(this));
-    graphToReconnect->Release();
-    return hr;
+  // The graph can call Disconnect and Connect on this pin. Keep the lock free
+  // and let a successful Connect commit the format alongside its allocator.
+  AM_MEDIA_TYPE requestedType{};
+  HRESULT hr = FillMediaType(requested, rgbTopDown, &requestedType);
+  if (SUCCEEDED(hr)) {
+    hr = VFW_E_INVALIDMEDIATYPE;
+    if (sink->QueryAccept(&requestedType) == S_OK) {
+      Microsoft::WRL::ComPtr<IFilterGraph2> graph2;
+      hr = graph.As(&graph2);
+      if (SUCCEEDED(hr)) {
+        hr = graph2->ReconnectEx(static_cast<IPin*>(this), &requestedType);
+        if (hr == S_OK) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          formatExplicitlySet_ = pmt != nullptr;
+        } else {
+          Microsoft::WRL::ComPtr<IPin> connected;
+          if (ConnectedTo(&connected) == VFW_E_NOT_CONNECTED) {
+            const HRESULT restoreHr = graph->ConnectDirect(static_cast<IPin*>(this), sink.Get(), &oldType);
+            if (FAILED(restoreHr)) hr = restoreHr;
+          }
+          if (hr == S_FALSE) hr = VFW_E_NOT_CONNECTED;
+        }
+      }
+    }
   }
-
-  return S_OK;
+  FreeMediaTypeContents(requestedType);
+  FreeMediaTypeContents(oldType);
+  return hr;
 }
 
 STDMETHODIMP PhoneCamDShowPin::GetFormat(AM_MEDIA_TYPE** ppmt) {
@@ -1096,6 +1102,8 @@ void PhoneCamDShowPin::WorkerLoop() {
   LONGLONG lastDeliver100ns = 0;
   REFERENCE_TIME sampleTime = 0;
   uint64_t lastDeliveredFrameIndex = 0;
+  uint64_t lastDeliveredPtsUs = 0;
+  phonecam::shm::StalenessTracker stalenessTracker(kFailSafeHoldMs);
   bool lastDeliveredLive = false;
   bool firstSample = true;
 
@@ -1162,20 +1170,25 @@ void PhoneCamDShowPin::WorkerLoop() {
             readOk && snap.state == phonecam::shm::FrameState::kLive &&
             snap.width > 0 && snap.height > 0 &&
             snap.width <= 7680u && snap.height <= 4320u;
-        if (readOk && !stateLive) {
+        const bool withinFreshnessWindow = readOk && stalenessTracker.Update(
+            stateLive, snap.frameIndex, snap.ptsUs, nowMs);
+        if (readOk && !withinFreshnessWindow) {
           // Track non-live/disconnected frame index so HasNewFrame() returns false
           // on repeated disconnect reads instead of busy-spinning.
           lastDeliveredFrameIndex = snap.frameIndex;
+          lastDeliveredPtsUs = snap.ptsUs;
         }
-        if (stateLive) {
+        if (withinFreshnessWindow) {
           const uint64_t srcBytes = phonecam::shm::Nv12Size64(snap.width, snap.height);
           if (srcBytes > 0 && srcBytes <= shmBuffer_.size()) {
             // Only a genuinely new frame counts as live for the fail-safe
             // hold below. Re-reading the same frameIndex on every paced
             // delivery must not refresh `lastLiveTickMs_`, or the 3s hold
             // would never expire while the stale frame stays in the buffer.
-            const bool isNewFrame = snap.frameIndex != lastDeliveredFrameIndex;
+            const bool isNewFrame = snap.frameIndex != lastDeliveredFrameIndex ||
+                                    snap.ptsUs != lastDeliveredPtsUs;
             lastDeliveredFrameIndex = snap.frameIndex;
+            lastDeliveredPtsUs = snap.ptsUs;
             if (!isNewFrame) {
               // Duplicate of the last live frame: leave `nv12Ptr` null so
               // the fail-safe slate replays `lastLiveNv12_` (identical

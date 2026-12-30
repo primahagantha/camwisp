@@ -20,7 +20,9 @@ class StalenessTracker {
       : holdMs_(holdMs) {}
 
   void Reset() {
-    haveLive_ = false;
+    observed_ = false;
+    previouslyLive_ = false;
+    haveProgress_ = false;
     lastFrameIndex_ = 0;
     lastPtsUs_ = 0;
     lastProgressMs_ = 0;
@@ -33,20 +35,27 @@ class StalenessTracker {
    * the `holdMs_` grace window), or false if not live / stalled past `holdMs_`.
    */
   bool Update(bool stateIsLive, uint64_t frameIndex, uint64_t ptsUs, uint64_t nowMs) {
+    const bool progressed = observed_ &&
+        (!previouslyLive_ || frameIndex != lastFrameIndex_ || ptsUs != lastPtsUs_);
+    observed_ = true;
+    previouslyLive_ = stateIsLive;
+    lastFrameIndex_ = frameIndex;
+    lastPtsUs_ = ptsUs;
     if (!stateIsLive) {
-      Reset();
+      haveProgress_ = false;
+      stale_ = false;
       return false;
     }
 
-    if (!haveLive_ || frameIndex != lastFrameIndex_ || ptsUs != lastPtsUs_) {
-      haveLive_ = true;
-      lastFrameIndex_ = frameIndex;
-      lastPtsUs_ = ptsUs;
+    if (progressed) {
+      haveProgress_ = true;
       lastProgressMs_ = nowMs;
       stale_ = false;
       return true;
     }
 
+    // The first live snapshot can be left over from a terminated producer.
+    if (!haveProgress_) return false;
     if ((nowMs - lastProgressMs_) >= holdMs_) {
       stale_ = true;
       return false;
@@ -59,7 +68,9 @@ class StalenessTracker {
 
  private:
   uint64_t holdMs_;
-  bool haveLive_{false};
+  bool observed_{false};
+  bool previouslyLive_{false};
+  bool haveProgress_{false};
   uint64_t lastFrameIndex_{0};
   uint64_t lastPtsUs_{0};
   uint64_t lastProgressMs_{0};
