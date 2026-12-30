@@ -10,6 +10,61 @@
 
 const MAX_LUT_WIDTH: usize = 4096;
 
+/// Scales an NV12 frame from `sw x sh` into `tw x th` while preserving the source
+/// aspect ratio (centered letterbox/pillarbox with black fill when aspects differ).
+/// Uses `scratch` on the letterbox path so steady-state frames allocate nothing.
+pub fn scale_fit(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    dst: &mut [u8],
+    tw: u32,
+    th: u32,
+    scratch: &mut Vec<u8>,
+) {
+    if sw == 0 || sh == 0 || tw == 0 || th == 0 {
+        return;
+    }
+    let expected = tw as usize * th as usize * 3 / 2;
+    if dst.len() < expected || src.len() < sw as usize * sh as usize * 3 / 2 {
+        return;
+    }
+    if u64::from(sw) * u64::from(th) == u64::from(sh) * u64::from(tw) {
+        scale(src, sw, sh, dst, tw, th);
+        return;
+    }
+    let (fit_w, fit_h) = if u64::from(sw) * u64::from(th) > u64::from(sh) * u64::from(tw) {
+        let w = tw & !1;
+        let h = (((u64::from(tw) * u64::from(sh)) / u64::from(sw)) as u32 & !1).clamp(2, th & !1);
+        (w.max(2), h)
+    } else {
+        let h = th & !1;
+        let w = (((u64::from(th) * u64::from(sw)) / u64::from(sh)) as u32 & !1).clamp(2, tw & !1);
+        (w, h.max(2))
+    };
+    let off_x = ((tw - fit_w) / 2) & !1;
+    let off_y = ((th - fit_h) / 2) & !1;
+    let fit_len = fit_w as usize * fit_h as usize * 3 / 2;
+    scratch.resize(fit_len, 0);
+    scale(src, sw, sh, scratch, fit_w, fit_h);
+    fill_black(dst, tw, th);
+
+    let (tw_u, th_u, fw_u, fh_u) = (tw as usize, th as usize, fit_w as usize, fit_h as usize);
+    let (ox, oy) = (off_x as usize, off_y as usize);
+    for y in 0..fh_u {
+        let src_off = y * fw_u;
+        let dst_off = (oy + y) * tw_u + ox;
+        dst[dst_off..dst_off + fw_u].copy_from_slice(&scratch[src_off..src_off + fw_u]);
+    }
+    let src_uv_base = fw_u * fh_u;
+    let dst_uv_base = tw_u * th_u;
+    for y in 0..(fh_u / 2) {
+        let src_off = src_uv_base + y * fw_u;
+        let dst_off = dst_uv_base + (oy / 2 + y) * tw_u + ox;
+        dst[dst_off..dst_off + fw_u].copy_from_slice(&scratch[src_off..src_off + fw_u]);
+    }
+}
+
 /// Scales an NV12 frame from `sw x sh` to `tw x th` using box downscaling when
 /// shrinking (`tw < sw && th < sh`) and bilinear interpolation otherwise.
 pub fn scale(src: &[u8], sw: u32, sh: u32, dst: &mut [u8], tw: u32, th: u32) {
@@ -477,6 +532,47 @@ mod tests {
             v[chroma + i] = if i % 2 == 0 { 40 } else { 210 };
         }
         v
+    }
+
+    #[test]
+    fn scale_fit_preserves_aspect_with_black_bars_and_chroma() {
+        // Portrait 16x32 source inside landscape 32x16 target -> 8x16 centered at x=12.
+        let (sw, sh, tw, th) = (16usize, 32usize, 32usize, 16usize);
+        let mut src = vec![0u8; sw * sh * 3 / 2];
+        src[..sw * sh].fill(200);
+        for i in 0..(sw * sh / 2) {
+            src[sw * sh + i] = if i % 2 == 0 { 40 } else { 210 };
+        }
+        let mut dst = vec![0u8; tw * th * 3 / 2];
+        let mut scratch = Vec::new();
+        scale_fit(
+            &src,
+            sw as u32,
+            sh as u32,
+            &mut dst,
+            tw as u32,
+            th as u32,
+            &mut scratch,
+        );
+
+        // Left & right pillarbox bars are black (Y=16, U=128, V=128); center preserves source.
+        assert_eq!(dst[0], 16);
+        assert_eq!(dst[11], 16);
+        assert_eq!(dst[12], 200);
+        assert_eq!(dst[19], 200);
+        assert_eq!(dst[20], 16);
+        let uv = tw * th;
+        assert_eq!((dst[uv], dst[uv + 1]), (128, 128));
+        assert_eq!((dst[uv + 12], dst[uv + 13]), (40, 210));
+        assert_eq!((dst[uv + 20], dst[uv + 21]), (128, 128));
+
+        // Same aspect matches `scale` byte-for-byte.
+        let mut direct = vec![0u8; tw * th * 3 / 2];
+        let mut fitted = vec![0u8; tw * th * 3 / 2];
+        let same_src = pattern(16, 8);
+        scale(&same_src, 16, 8, &mut direct, 32, 16);
+        scale_fit(&same_src, 16, 8, &mut fitted, 32, 16, &mut scratch);
+        assert_eq!(fitted, direct);
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub struct FrameWriter {
     frame_index: u64,
     last_mean_luma: Option<u8>,
     flicker_reported: bool,
+    last_transform: Option<(bool, u32)>,
     placeholder_buf: Vec<u8>,
 }
 
@@ -80,6 +81,7 @@ impl FrameWriter {
             frame_index,
             last_mean_luma: None,
             flicker_reported: false,
+            last_transform: None,
             placeholder_buf,
         })
     }
@@ -251,7 +253,12 @@ impl FrameWriter {
     /// rotation before mirror, so a mirrored quarter turn reads left-to-right
     /// the way a mirror does.
     pub fn set_transform(&mut self, mirror: bool, rotation: u32) {
-        self.inner.set_transform(mirror, rotation % 360);
+        let next = (mirror, rotation % 360);
+        if self.last_transform == Some(next) {
+            return;
+        }
+        self.last_transform = Some(next);
+        self.inner.set_transform(next.0, next.1);
     }
 
     /// Resizes the active frame dimensions in-place under the seqlock without
@@ -1683,36 +1690,60 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
+        struct DirGuard(std::path::PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
         std::fs::create_dir_all(&dir).unwrap();
+        let _guard = DirGuard(dir.clone());
         let path = dir.join("framebuffer-v2.bin");
         let path_str = path.to_string_lossy().to_string();
         std::fs::write(&path, b"stale").unwrap();
 
-        // Lock the file down to Everyone Read-only (no BA/SY/OW/IU write) so even an
-        // elevated test runner gets ERROR_ACCESS_DENIED on CreateFileW(..., GENERIC_WRITE).
-        let sddl: Vec<u16> = "D:P(A;;GR;;;WD)\0".encode_utf16().collect();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        // SAFETY: `sddl` is NUL-terminated UTF-16 and `sd` is freed below with `LocalFree`.
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(sddl.as_ptr()),
-                SDDL_REVISION_1,
-                &mut sd,
-                None,
-            )
-            .unwrap();
+        // Grant delete-child on the test directory even when TEMP only inherits Modify.
+        // Keep the child read-only so opening it for write requires replacement.
+        for (target, descriptor) in [
+            (&dir, "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)"),
+            (&path, "D:P(A;;GR;;;WD)"),
+        ] {
+            let sddl: Vec<u16> = descriptor
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            // SAFETY: `sddl` is NUL-terminated UTF-16. `sd` is freed below with `LocalFree`.
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(sddl.as_ptr()),
+                    SDDL_REVISION_1,
+                    &mut sd,
+                    None,
+                )
+                .unwrap();
+            }
+            let target_w: Vec<u16> = target
+                .to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            // SAFETY: `target_w` is NUL-terminated UTF-16 and `sd` is valid.
+            let ok = unsafe {
+                SetFileSecurityW(PCWSTR(target_w.as_ptr()), DACL_SECURITY_INFORMATION, sd)
+            };
+            // SAFETY: `sd` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(sd.0)));
+            }
+            assert!(ok.as_bool(), "SetFileSecurityW must apply the test DACL");
         }
-        let path_w: Vec<u16> = path_str.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: `path_w` is NUL-terminated UTF-16 and `sd` is valid.
-        let ok =
-            unsafe { SetFileSecurityW(PCWSTR(path_w.as_ptr()), DACL_SECURITY_INFORMATION, sd) };
-        // SAFETY: `sd` was allocated by `ConvertStringSecurityDescriptorToSecurityDescriptorW`.
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(sd.0)));
-        }
+
+        // Confirm an ordinary write open is denied so the recovery path is genuinely exercised.
+        let denied = std::fs::OpenOptions::new().write(true).open(&path);
         assert!(
-            ok.as_bool(),
-            "SetFileSecurityW must apply test read-only DACL"
+            matches!(denied, Err(ref e) if e.kind() == std::io::ErrorKind::PermissionDenied),
+            "expected PermissionDenied on read-only file before recovery, got {denied:?}"
         );
 
         // Recovery should delete the stale read-only file and recreate it writable.
@@ -1727,9 +1758,5 @@ mod tests {
         let snap = reader.read(&mut out).expect("read recovered frame");
         assert_eq!(snap.state, FrameState::Live);
         assert_eq!(out.len(), cap);
-
-        drop(reader);
-        drop(writer);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
