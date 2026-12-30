@@ -794,11 +794,12 @@ mod imp {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-        DestroyWindow, GetCursorPos, GetSystemMetrics, LoadIconW, LoadImageW, RegisterClassW,
-        SetForegroundWindow, ShowWindow, TrackPopupMenu, HICON, IDI_APPLICATION, IMAGE_ICON,
-        LR_LOADFROMFILE, LR_SHARED, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, SM_CXSMICON,
-        SM_CYSMICON, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+        DestroyWindow, GetCursorPos, GetSystemMetrics, IsIconic, LoadIconW, LoadImageW,
+        RegisterClassW, SetForegroundWindow, ShowWindow, TrackPopupMenu, HICON, IDI_APPLICATION,
+        IMAGE_ICON, LR_LOADFROMFILE, LR_SHARED, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+        SM_CXSMICON, SM_CYSMICON, SW_RESTORE, SW_SHOW, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_RBUTTONUP,
+        WNDCLASSW,
     };
 
     /// The message the tray posts when its icon is clicked.
@@ -1025,11 +1026,14 @@ mod imp {
             std::mem::take(&mut *commands)
         }
 
-        /// Brings the GPUI window back after a close hid it.
+        /// Brings the GPUI window back after a close hid it or a minimize collapsed it.
         pub fn show_target(&self) {
             set_window_icon(self.target.0 as isize);
             // SAFETY: `self.target` is the non-null GPUI window handle stored during `install`.
             unsafe {
+                if IsIconic(self.target).as_bool() {
+                    let _ = ShowWindow(self.target, SW_RESTORE);
+                }
                 let _ = ShowWindow(self.target, SW_SHOW);
                 let _ = SetForegroundWindow(self.target);
             }
@@ -1381,6 +1385,11 @@ mod tests {
     #[test]
     fn set_window_icon_handles_null_hwnd_safely() {
         set_window_icon(0);
+    }
+
+    #[test]
+    fn is_window_visible_treats_null_hwnd_as_visible() {
+        assert!(is_window_visible(0));
     }
 
     #[test]

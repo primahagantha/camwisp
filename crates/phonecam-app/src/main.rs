@@ -458,6 +458,139 @@ fn connection_alerts_ignore_setup_and_stream_toggles() {
     assert_eq!(alerts.change(Idle, false), None);
 }
 
+/// Bounded, throttled diagnostics state for `CAMWISP_PREVIEW_STATS`.
+///
+/// Resets per-video-session counters when the device disconnects or
+/// `video_generation` advances so fast reconnects never emit cross-session
+/// intervals or miss first-frame latency.
+struct PreviewDiagnostics {
+    interval: Instant,
+    video_started_at: Option<Instant>,
+    last_submission_at: Option<Instant>,
+    last_discard_log: Option<Instant>,
+    submissions: u64,
+    total_submissions: u64,
+    video_gen: u64,
+    first_frame_logged: bool,
+    last_visible: Option<bool>,
+    last_preview_enabled: Option<bool>,
+}
+
+impl PreviewDiagnostics {
+    fn new(now: Instant, video_gen: u64) -> Self {
+        Self {
+            interval: now,
+            video_started_at: (video_gen > 0).then_some(now),
+            last_submission_at: None,
+            last_discard_log: None,
+            submissions: 0,
+            total_submissions: 0,
+            video_gen,
+            first_frame_logged: false,
+            last_visible: None,
+            last_preview_enabled: None,
+        }
+    }
+
+    /// Returns `true` when per-video-session counters were reset.
+    fn sync_session(&mut self, now: Instant, video_gen: u64, connected: bool) -> bool {
+        if !connected {
+            if self.video_started_at.is_some()
+                || self.submissions > 0
+                || self.total_submissions > 0
+                || self.first_frame_logged
+                || self.last_submission_at.is_some()
+            {
+                self.interval = now;
+                self.video_started_at = None;
+                self.last_submission_at = None;
+                self.submissions = 0;
+                self.total_submissions = 0;
+                self.first_frame_logged = false;
+                self.video_gen = video_gen;
+                return true;
+            }
+            self.video_gen = video_gen;
+            return false;
+        }
+
+        if video_gen != self.video_gen || self.video_started_at.is_none() {
+            self.video_gen = video_gen;
+            self.interval = now;
+            self.video_started_at = Some(now);
+            self.last_submission_at = None;
+            self.submissions = 0;
+            self.total_submissions = 0;
+            self.first_frame_logged = false;
+            return true;
+        }
+        false
+    }
+
+    fn note_visibility(&mut self, visible: bool, preview_enabled: bool) -> bool {
+        let changed = self.last_visible != Some(visible)
+            || self.last_preview_enabled != Some(preview_enabled);
+        self.last_visible = Some(visible);
+        self.last_preview_enabled = Some(preview_enabled);
+        changed
+    }
+
+    fn record_submission(&mut self, now: Instant) -> SubmissionLog {
+        let first_frame_ms = if !self.first_frame_logged {
+            self.first_frame_logged = true;
+            Some(self.video_started_at.map_or(0, |started| {
+                now.saturating_duration_since(started).as_millis() as u64
+            }))
+        } else {
+            None
+        };
+
+        let gap_ms = self
+            .last_submission_at
+            .map(|prev| now.saturating_duration_since(prev).as_millis() as u64)
+            .filter(|&ms| ms >= 4_000);
+        let prior_submissions = self.submissions;
+        self.last_submission_at = Some(now);
+        self.submissions += 1;
+        self.total_submissions += 1;
+
+        let elapsed_ms = now.saturating_duration_since(self.interval).as_millis() as u64;
+        let window = if elapsed_ms >= 2_000 {
+            let count = self.submissions;
+            self.interval = now;
+            self.submissions = 0;
+            Some((count, elapsed_ms))
+        } else {
+            None
+        };
+
+        SubmissionLog {
+            first_frame_ms,
+            gap_ms,
+            prior_submissions,
+            window,
+        }
+    }
+
+    fn should_log_discard(&mut self, now: Instant) -> bool {
+        match self.last_discard_log {
+            Some(last) if now.saturating_duration_since(last) < Duration::from_secs(2) => false,
+            _ => {
+                self.last_discard_log = Some(now);
+                true
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct SubmissionLog {
+    first_frame_ms: Option<u64>,
+    gap_ms: Option<u64>,
+    prior_submissions: u64,
+    window: Option<(u64, u64)>,
+}
+
 /// The pump updates the visible preview and app state when
 /// the runtime signals a change, instead of polling on a fixed timer.
 fn start_ui_pump(
@@ -471,24 +604,28 @@ fn start_ui_pump(
     let watching = spawn_ui_wake_watcher(runtime.clone(), wake.clone());
     let measure = std::env::var_os("CAMWISP_PREVIEW_STATS").is_some();
     cx.spawn(async move |cx| {
-        let mut interval = std::time::Instant::now();
-        let mut submissions = 0u64;
+        let mut diag = PreviewDiagnostics::new(
+            Instant::now(),
+            runtime.video_generation.load(Ordering::Acquire),
+        );
         let mut last_state_version = 0u64;
         let mut connection = ConnectionAlerts::default();
         let (mut last_title, mut last_tooltip) = {
             let state = runtime.state.lock();
             (title_for(&state), tray::tooltip(&state))
         };
-        let mut last_visible = None;
         let mut last_geometry_persist = Instant::now();
         loop {
             let visible = hwnd.map(tray::is_window_visible).unwrap_or(true);
             // Tray and close callbacks can change runtime visibility between ticks.
             runtime.set_window_visible(visible);
-            if last_visible != Some(visible) {
-                last_visible = Some(visible);
-                if measure {
-                    tracing::info!("preview window visible={visible}");
+            let current_video_gen = runtime.video_generation.load(Ordering::Acquire);
+            if measure {
+                let preview_enabled = runtime.preview_enabled.load(Ordering::Acquire);
+                if diag.note_visibility(visible, preview_enabled) {
+                    tracing::info!(
+                        "preview window visible={visible} preview_enabled={preview_enabled} video_gen={current_video_gen}"
+                    );
                 }
             }
 
@@ -509,8 +646,22 @@ fn start_ui_pump(
                 runtime.bump_state_version();
             }
 
-            let current_version = runtime.state_version.load(Ordering::Relaxed);
+            let current_version = runtime.state_version.load(Ordering::Acquire);
             let state_changed = current_version != last_state_version;
+            if measure {
+                let connected = runtime
+                    .state
+                    .lock()
+                    .core
+                    .as_ref()
+                    .is_some_and(|core| core.device.is_some());
+                if diag.sync_session(Instant::now(), current_video_gen, connected) && connected {
+                    tracing::info!(
+                        "preview stats reset video_gen={current_video_gen} window_visible={visible} preview_enabled={}",
+                        runtime.preview_enabled.load(Ordering::Acquire)
+                    );
+                }
+            }
             let frame = if visible {
                 runtime.take_preview()
             } else {
@@ -540,15 +691,6 @@ fn start_ui_pump(
                     }
                     (state.clone(), alert, link)
                 };
-                if measure
-                    && snapshot
-                        .core
-                        .as_ref()
-                        .is_none_or(|core| core.device.is_none())
-                {
-                    interval = Instant::now();
-                    submissions = 0;
-                }
                 if let Some((message, warning)) = phone_notification(alert, link) {
                     // The link toast was created after the last cached state update.
                     if link.is_some() {
@@ -600,28 +742,41 @@ fn start_ui_pump(
                             rt.return_buffer(recycled);
                         }
                         if measure {
-                            if interval.elapsed().as_secs() >= 4 {
+                            let entry = diag.record_submission(Instant::now());
+                            if let Some(first_frame_ms) = entry.first_frame_ms {
                                 tracing::info!(
-                                    "preview gap_ms={} prior_submissions={}",
-                                    interval.elapsed().as_millis(),
-                                    submissions
+                                    "preview first frame video_gen={} first_frame_ms={first_frame_ms} size={}x{} window_visible={visible} preview_enabled={}",
+                                    diag.video_gen,
+                                    frame.width,
+                                    frame.height,
+                                    app.state.settings.preview_enabled
                                 );
                             }
-                            submissions += 1;
-                            let elapsed = interval.elapsed();
-                            if elapsed.as_secs() >= 2 {
+                            if let Some(gap_ms) = entry.gap_ms {
                                 tracing::info!(
-                                    "preview submissions={} interval_ms={} size={}x{}",
-                                    submissions,
-                                    elapsed.as_millis(),
-                                    frame.width,
-                                    frame.height
+                                    "preview gap_ms={gap_ms} prior_submissions={} video_gen={}",
+                                    entry.prior_submissions,
+                                    diag.video_gen
                                 );
-                                interval = std::time::Instant::now();
-                                submissions = 0;
+                            }
+                            if let Some((count, interval_ms)) = entry.window {
+                                tracing::info!(
+                                    "preview submissions={count} interval_ms={interval_ms} size={}x{} video_gen={}",
+                                    frame.width,
+                                    frame.height,
+                                    diag.video_gen
+                                );
                             }
                         }
                     } else {
+                        if measure && diag.should_log_discard(Instant::now()) {
+                            tracing::info!(
+                                "preview frame discarded video_gen={} inputs_active={} preview_enabled={} window_visible={visible}",
+                                diag.video_gen,
+                                app.inputs.is_some(),
+                                app.state.settings.preview_enabled
+                            );
+                        }
                         rt.return_buffer(frame.bgra);
                     }
                 }
@@ -1597,6 +1752,49 @@ mod tests {
     #[test]
     fn the_title_names_the_phone_when_there_is_one() {
         assert_eq!(title_for(&AppState::default()), "CamWisp");
+    }
+
+    #[test]
+    fn preview_diagnostics_resets_across_reconnect_and_reports_first_frame_and_gaps() {
+        let t0 = Instant::now();
+        let mut diag = PreviewDiagnostics::new(t0, 0);
+
+        // First session starts when video_gen advances to 1 and stays active.
+        assert!(diag.sync_session(t0, 1, true));
+        assert!(!diag.sync_session(t0, 1, true));
+        let first = diag.record_submission(t0 + Duration::from_millis(120));
+        assert_eq!(first.first_frame_ms, Some(120));
+        assert_eq!(first.gap_ms, None);
+        assert_eq!(first.window, None);
+
+        let window = diag.record_submission(t0 + Duration::from_millis(2_100));
+        assert_eq!(window.first_frame_ms, None);
+        assert_eq!(window.window, Some((2, 2_100)));
+
+        // Fast reconnect where video_gen bumps without observing disconnect must reset
+        // counters so no bogus cross-session interval or gap is emitted.
+        let reconnect_at = t0 + Duration::from_secs(794);
+        assert!(diag.sync_session(reconnect_at, 2, true));
+        let second_first = diag.record_submission(reconnect_at + Duration::from_millis(85));
+        assert_eq!(second_first.first_frame_ms, Some(85));
+        assert_eq!(second_first.gap_ms, None);
+        assert_eq!(second_first.prior_submissions, 0);
+        assert_eq!(second_first.window, None);
+
+        // A stall inside the same video session reports gap_ms.
+        let after_gap = diag.record_submission(reconnect_at + Duration::from_millis(5_085));
+        assert_eq!(after_gap.gap_ms, Some(5_000));
+        assert_eq!(after_gap.prior_submissions, 1);
+
+        // Disconnect clears session state cleanly.
+        assert!(diag.sync_session(reconnect_at + Duration::from_secs(6), 2, false));
+        assert!(!diag.sync_session(reconnect_at + Duration::from_secs(7), 2, false));
+
+        // Discard logging is throttled to once per 2s.
+        let d0 = reconnect_at + Duration::from_secs(10);
+        assert!(diag.should_log_discard(d0));
+        assert!(!diag.should_log_discard(d0 + Duration::from_millis(500)));
+        assert!(diag.should_log_discard(d0 + Duration::from_secs(2)));
     }
 
     #[test]

@@ -549,6 +549,7 @@ class StreamSession(
         ) : SessionCommand()
         data class CommitSelection(val generation: Long, val ticket: Long) : SessionCommand()
         data class LocalVideo(val resolution: String, val fps: Int?) : SessionCommand()
+        data class VideoLost(val generation: Long, val connection: PeerConnection) : SessionCommand()
     }
 
     /**
@@ -995,6 +996,14 @@ class StreamSession(
         when (result) {
             is DialResult.Ok -> {
                 val connection = result.connection
+                // A fresh control handshake supersedes any lingering video/encoder
+                // state from a previous session so StartStream always opens cleanly.
+                if (video != null || videoChannel != null || encoder != null ||
+                    _state.value.isStreaming || streamingJob?.isActive == true
+                ) {
+                    Log.i("clearing stale stream state after fresh control handshake")
+                    stopStreaming(notifyPeer = false, keepVideoChannel = false)
+                }
                 control = connection
                 reconnectAttempts = 0
                 // A desktop is connected: the beacon has nobody left to inform,
@@ -1365,6 +1374,17 @@ class StreamSession(
                         runCatching { requestVideo(cmd.resolution, cmd.fps, null) }
                             .onFailure { Log.w("local video change failed: ${it.javaClass.simpleName}") }
                     }
+                    is SessionCommand.VideoLost -> {
+                        if (cmd.generation != controlGeneration || video !== cmd.connection) continue
+                        video = null
+                        videoChannel = null
+                        if ((_state.value.isStreaming || _state.value.preparingCapture) && control?.isOpen == true) {
+                            Log.i("video channel lost during capture/streaming; restarting video stream")
+                            startStreaming(force = true)
+                        } else if (control?.isOpen != true) {
+                            onConnectionLost()
+                        }
+                    }
                 }
             }
         }
@@ -1524,7 +1544,17 @@ class StreamSession(
                 h = message.h,
                 autoAe = message.autoAe,
             )
-            DesktopMessage.RequestKeyframe -> encoder?.requestKeyframe()
+            DesktopMessage.RequestKeyframe -> {
+                val active = encoder
+                if (active != null) {
+                    active.requestKeyframe()
+                } else {
+                    Log.w(
+                        "request_keyframe received with no active encoder " +
+                            "(phase=${_state.value.phase}, streamingJobActive=${streamingJob?.isActive == true})",
+                    )
+                }
+            }
             is DesktopMessage.SetAntiFlicker -> {
                 camera.setAntibandingMode(message.mode)
                 _state.value = _state.value.copy(antiFlicker = message.mode)
@@ -1959,7 +1989,7 @@ class StreamSession(
         val currentConn = video
         val isSocketHealthy = currentChannel != null && currentChannel.isRunning &&
             currentConn != null && currentConn.isOpen
-        val isChannelHealthy = _state.value.isStreaming && isSocketHealthy
+        val isChannelHealthy = _state.value.isStreaming && isSocketHealthy && encoder != null
 
         if (isChannelHealthy && !force) {
             Log.i("startStreaming: already streaming with healthy video channel; requesting keyframe")
@@ -2077,12 +2107,12 @@ class StreamSession(
                             scope.launch {
                                 Log.w("video channel closed: ${error?.javaClass?.simpleName ?: "EOF"}")
                                 if (video !== videoConnection) return@launch
-                                video = null
-                                videoChannel = null
-                                if (_state.value.isStreaming && control?.isOpen == true) {
-                                    Log.i("video channel lost while streaming; restarting video stream")
-                                    startStreaming(force = true)
-                                } else if (control?.isOpen != true) {
+                                if (control?.isOpen == true) {
+                                    ensureCommandWorker()
+                                    commandChannel.trySend(SessionCommand.VideoLost(controlGeneration, videoConnection))
+                                } else {
+                                    video = null
+                                    videoChannel = null
                                     onConnectionLost()
                                 }
                             }
@@ -2211,7 +2241,12 @@ class StreamSession(
                     activeEncoder: H264Encoder,
                     encoderSubstituted: Boolean,
                 ) {
-                    if (encoder !== activeEncoder || _state.value.selectedCameraId != cameraId) return
+                    if (
+                        encoder !== activeEncoder ||
+                        _state.value.selectedCameraId != cameraId ||
+                        videoChannel !== channel ||
+                        video?.isOpen != true
+                    ) return
                     cameraStartFailures = 0
                     camera.setAntibandingMode(_state.value.antiFlicker, afterStart = true)
                     val appliedRes = "${applied.width}x${applied.height}"

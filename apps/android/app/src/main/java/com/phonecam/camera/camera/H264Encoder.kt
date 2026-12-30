@@ -43,9 +43,12 @@ class H264Encoder(
     private val softwareFallback: ResolvedVideoConfig? = null,
 ) {
 
+    @Volatile
     private var codec: MediaCodec? = null
     private var inputSurface: Surface? = null
     private val bufferInfo = MediaCodec.BufferInfo()
+    @Volatile
+    private var pendingKeyframeRequest = false
 
     var configuredWidth: Int = width
         private set
@@ -208,9 +211,21 @@ class H264Encoder(
 
     /** Forces a keyframe so a newly attached decoder can start immediately. */
     fun requestKeyframe() {
-        val target = codec ?: return
+        val target = codec
+        if (!running || target == null) {
+            pendingKeyframeRequest = true
+            Log.d(TAG, "requestKeyframe deferred (running=$running, codecReady=${target != null})")
+            return
+        }
+        applySyncFrameRequest(target)
+    }
+
+    private fun applySyncFrameRequest(target: MediaCodec) {
+        pendingKeyframeRequest = false
         runCatching {
             target.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+        }.onFailure {
+            Log.w(TAG, "keyframe request rejected: ${it.javaClass.simpleName}")
         }
     }
 
@@ -221,6 +236,7 @@ class H264Encoder(
 
     fun stop() {
         running = false
+        pendingKeyframeRequest = false
         runCatching { drainThread?.interrupt() }
         runCatching { drainThread?.join(DRAIN_JOIN_TIMEOUT_MS) }
         drainThread = null
@@ -239,11 +255,21 @@ class H264Encoder(
             val target = codec ?: return@Thread
             var reusableFrame: EncodedFrame? = null
             var cachedConfig: ByteArray? = null
+            var sawFirstKeyframe = false
+            if (pendingKeyframeRequest) {
+                applySyncFrameRequest(target)
+            }
             while (running) {
                 try {
                     val index = target.dequeueOutputBuffer(bufferInfo, DEQUEUE_TIMEOUT_US)
                     if (index == MediaCodec.INFO_TRY_AGAIN_LATER) continue
                     if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        if (cachedConfig == null) {
+                            cachedConfig = extractAnnexBCsd(target.outputFormat)
+                        }
+                        if (pendingKeyframeRequest) {
+                            applySyncFrameRequest(target)
+                        }
                         continue
                     }
                     if (index < 0) continue
@@ -252,9 +278,17 @@ class H264Encoder(
                         val buffer = target.getOutputBuffer(index)
                         if (buffer != null && bufferInfo.size > 0) {
                             val isConfig = bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                            val isKey = bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                            var isKey = bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                            if (!isKey && !isConfig && !sawFirstKeyframe &&
+                                hasAnnexBIdr(buffer, bufferInfo.offset, bufferInfo.size)
+                            ) {
+                                isKey = true
+                            }
+                            if (isKey) {
+                                sawFirstKeyframe = true
+                            }
 
-                            if (isConfig) {
+                            if (isConfig && !isKey) {
                                 val configBytes = ByteArray(bufferInfo.size)
                                 val pos = buffer.position()
                                 try {
@@ -264,6 +298,10 @@ class H264Encoder(
                                     buffer.position(pos)
                                 }
                                 cachedConfig = configBytes
+                            }
+
+                            if (pendingKeyframeRequest) {
+                                applySyncFrameRequest(target)
                             }
 
                             val outputBuf: ByteBuffer
@@ -576,14 +614,25 @@ class H264Encoder(
             return format
         }
 
-        internal fun hasAnnexBSps(bytes: ByteArray, offset: Int = 0, size: Int = bytes.size): Boolean {
+        internal fun hasAnnexBSps(bytes: ByteArray, offset: Int = 0, size: Int = bytes.size): Boolean =
+            hasAnnexBNalType(bytes, offset, size, 7)
+
+        internal fun hasAnnexBIdr(bytes: ByteArray, offset: Int = 0, size: Int = bytes.size): Boolean =
+            hasAnnexBNalType(bytes, offset, size, 5)
+
+        internal fun hasAnnexBNalType(
+            bytes: ByteArray,
+            offset: Int,
+            size: Int,
+            targetNalType: Int,
+        ): Boolean {
             if (size < 4 || offset < 0 || offset + size > bytes.size) return false
             val end = offset + size
             var i = offset
             while (i + 3 < end) {
                 if (bytes[i] == 0.toByte() && bytes[i + 1] == 0.toByte() && bytes[i + 2] == 1.toByte()) {
                     val nalType = bytes[i + 3].toInt() and 0x1F
-                    if (nalType == 7) return true
+                    if (nalType == targetNalType) return true
                     i += 4
                 } else {
                     i++
@@ -592,7 +641,18 @@ class H264Encoder(
             return false
         }
 
-        private fun hasAnnexBSps(buffer: ByteBuffer, offset: Int, size: Int): Boolean {
+        private fun hasAnnexBSps(buffer: ByteBuffer, offset: Int, size: Int): Boolean =
+            hasAnnexBNalType(buffer, offset, size, 7)
+
+        private fun hasAnnexBIdr(buffer: ByteBuffer, offset: Int, size: Int): Boolean =
+            hasAnnexBNalType(buffer, offset, size, 5)
+
+        private fun hasAnnexBNalType(
+            buffer: ByteBuffer,
+            offset: Int,
+            size: Int,
+            targetNalType: Int,
+        ): Boolean {
             if (size < 4) return false
             val end = offset + size
             var i = offset
@@ -602,13 +662,39 @@ class H264Encoder(
                     buffer.get(i + 2) == 1.toByte()
                 ) {
                     val nalType = buffer.get(i + 3).toInt() and 0x1F
-                    if (nalType == 7) return true
+                    if (nalType == targetNalType) return true
                     i += 4
                 } else {
                     i++
                 }
             }
             return false
+        }
+
+        private fun extractAnnexBCsd(format: MediaFormat): ByteArray? = runCatching {
+            val csd0 = format.getByteBuffer("csd-0")?.let { copyByteBuffer(it) } ?: return null
+            val csd1 = format.getByteBuffer("csd-1")?.let { copyByteBuffer(it) }
+            combineAnnexBCsd(csd0, csd1)
+        }.getOrNull()
+
+        internal fun combineAnnexBCsd(csd0: ByteArray?, csd1: ByteArray?): ByteArray? {
+            if (csd0 == null || csd0.isEmpty()) return null
+            val combined = if (csd1 != null && csd1.isNotEmpty()) {
+                ByteArray(csd0.size + csd1.size).also { out ->
+                    System.arraycopy(csd0, 0, out, 0, csd0.size)
+                    System.arraycopy(csd1, 0, out, csd0.size, csd1.size)
+                }
+            } else {
+                csd0
+            }
+            return combined.takeIf { hasAnnexBSps(it) }
+        }
+
+        private fun copyByteBuffer(buffer: ByteBuffer): ByteArray {
+            val dup = buffer.duplicate()
+            val out = ByteArray(dup.remaining())
+            dup.get(out)
+            return out
         }
     }
 }

@@ -205,6 +205,40 @@ fn latest_keyframe_index(pending: &VecDeque<IngestPacket>) -> Option<usize> {
     pending.iter().rposition(|pkt| pkt.flags.is_keyframe())
 }
 
+/// Returns `true` when `payload` contains an Annex-B IDR slice NAL (type 5).
+///
+/// Only called before `saw_keyframe` is latched or on `codec_config` packets,
+/// so steady-state P-frames incur zero scanning overhead.
+fn has_annex_b_idr(payload: &[u8]) -> bool {
+    if payload.len() < 4 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 3 < payload.len() {
+        if payload[i] == 0 && payload[i + 1] == 0 && payload[i + 2] == 1 {
+            if (payload[i + 3] & 0x1F) == phonecam_protocol::NAL_IDR {
+                return true;
+            }
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Decides how an incoming video packet updates decoder config and keyframe gating.
+///
+/// Returns `(decode_packet, is_keyframe)`. Combined `CODEC_CONFIG | KEYFRAME`
+/// packets (and codec-config packets carrying an inline IDR NAL) apply SPS/PPS
+/// and still continue to decode the IDR rather than dropping it.
+fn classify_video_packet(flags: VideoFlags, payload: &[u8], saw_keyframe: bool) -> (bool, bool) {
+    let is_config = flags.is_codec_config();
+    let is_keyframe =
+        flags.is_keyframe() || ((is_config || !saw_keyframe) && has_annex_b_idr(payload));
+    (is_keyframe || (saw_keyframe && !is_config), is_keyframe)
+}
+
 /// Applies an H.264 `codecConfig` (SPS/PPS) packet to `decoder` and resets keyframe
 /// gating whenever stream dimensions change (e.g., 720p -> 1080p switch) so delta
 /// frames from before/during the transition are never fed into stale decoder state.
@@ -525,6 +559,8 @@ pub struct PublishScratch {
     pub tracker: phonecam_media::AutoFramingTracker,
     /// Sequence number of the last [`phonecam_media::VisionSnapshot`] consumed on this thread.
     commit: Option<Result<(), phonecam_framebus::PublishRejection>>,
+    /// True when the most recent `publish_planes_inner` call placed a frame in the UI mailbox.
+    preview_published: bool,
     matte_gate: MatteGate,
     background_output: Option<&'static str>,
     pub last_vision_seq: u64,
@@ -822,6 +858,7 @@ impl Default for PublishScratch {
             last_size: None,
             tracker: phonecam_media::AutoFramingTracker::new(1.25, 0.12),
             commit: None,
+            preview_published: false,
             matte_gate: MatteGate::default(),
             background_output: None,
             last_vision_seq: 0,
@@ -2273,9 +2310,50 @@ impl Runtime {
         self.log_info("the approval request expired");
     }
 
+    /// Clears transient per-connection commands before/after a control session
+    /// so stale `Ping`, `RequestKeyframe`, or `SetFocusRegion` frames from a
+    /// dropped socket never leak into the next reconnect.
+    fn clear_transient_outbox_commands(&self) {
+        let mut outbox = self.outbox.lock();
+        outbox.retain(|m| {
+            !matches!(
+                m,
+                DesktopToPhone::Ping { .. }
+                    | DesktopToPhone::RequestKeyframe
+                    | DesktopToPhone::SetFocusRegion { .. }
+            )
+        });
+    }
+
+    fn reset_control_session_state(&self) {
+        self.clear_transient_outbox_commands();
+        self.last_ping_nonce.store(0, Ordering::Release);
+        self.session.ping_sent_at_us.store(0, Ordering::Release);
+        self.session.rtt_us.store(0, Ordering::Relaxed);
+        self.session
+            .decode_struggling
+            .store(false, Ordering::Relaxed);
+    }
+
+    fn reset_video_session_state(&self) {
+        // Preserve `last_frame_at_ms` and `placeholder_published` across video-only
+        // reconnects so the 3-second framebus privacy slate watchdog stays armed if the
+        // replacement socket delivers no decodable pictures.
+        self.last_video_publish_us.store(0, Ordering::Relaxed);
+        self.last_video_phone_pts_us.store(0, Ordering::Relaxed);
+        self.session
+            .decode_struggling
+            .store(false, Ordering::Relaxed);
+        self.session.live_frame_seen.store(false, Ordering::Relaxed);
+        if let Some(stale) = self.frames.lock().take() {
+            self.return_buffer(stale.bgra);
+        }
+    }
+
     /// The control channel: JSON messages, one per frame.
     fn run_control(self: &Arc<Self>, conn: Connection) {
         let control_gen = self.control_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.reset_control_session_state();
         // Fast polling read timeout: checks flush_pending every 50ms so UI commands dispatch instantly.
         conn.set_read_timeout(Some(std::time::Duration::from_millis(50)))
             .ok();
@@ -2453,6 +2531,9 @@ impl Runtime {
 
         // Teardown: only clear session if this was the latest active control connection.
         if self.control_generation.load(Ordering::SeqCst) == control_gen {
+            self.reset_control_session_state();
+            self.last_video_publish_us.store(0, Ordering::Relaxed);
+            self.last_video_phone_pts_us.store(0, Ordering::Relaxed);
             self.session.note_control_closed();
             self.broadcast_state();
             tracing::info!("control channel closed");
@@ -2466,12 +2547,22 @@ impl Runtime {
         elevate_video_thread_priority();
         conn.tune_for_low_latency_video();
         let video_gen = self.video_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let measure = std::env::var_os("CAMWISP_PREVIEW_STATS").is_some();
         conn.set_read_timeout(Some(std::time::Duration::from_millis(500)))
             .ok();
         let conn = Arc::new(conn);
+        self.reset_video_session_state();
         self.session.note_video_channel_opened();
-        self.session.live_frame_seen.store(false, Ordering::Relaxed);
         self.broadcast_state();
+        if measure {
+            tracing::info!(
+                "video session start video_gen={video_gen} window_visible={} preview_enabled={} vcam_enabled={} stream_wanted={}",
+                self.window_visible.load(Ordering::Relaxed),
+                self.preview_enabled.load(Ordering::Relaxed),
+                self.vcam_enabled.load(Ordering::Acquire),
+                self.session.stream_wanted.load(Ordering::Relaxed),
+            );
+        }
 
         let mut decoder = match H264Decoder::new() {
             Ok(decoder) => decoder,
@@ -2483,10 +2574,16 @@ impl Runtime {
         decoder.prefer_hardware(std::env::var("CAMWISP_D3D11").as_deref() == Ok("1"));
         let mut stats_window = StatsWindow::new(now_us());
         let mut decoded: u64 = 0;
+        let mut published: u64 = 0;
+        let mut framebus_commits: u64 = 0;
         let mut dropped: u64 = 0;
         let mut saw_keyframe = false;
         let mut consecutive_decode_errors: u32 = 0;
         let mut scratch = PublishScratch::default();
+        let mut last_video_diag_ms: u64 = 0;
+        let mut last_published_at_ms: Option<u64> = None;
+        let mut first_decode_logged = false;
+        let mut first_publish_logged = false;
         if let Some(vision) = self.vision.get() {
             vision.reset();
         }
@@ -2574,11 +2671,28 @@ impl Runtime {
                 break;
             }
 
+            let elapsed_ms = started.elapsed().as_millis() as u64;
             if recovery.due(
-                started.elapsed().as_millis() as u64,
+                elapsed_ms,
                 self.session.stream_wanted.load(Ordering::Relaxed),
             ) {
+                if measure {
+                    tracing::info!(
+                        "video requesting keyframe video_gen={video_gen} saw_keyframe={saw_keyframe} decoded={decoded} published={published} elapsed_ms={elapsed_ms} window_visible={} preview_enabled={}",
+                        self.window_visible.load(Ordering::Relaxed),
+                        self.preview_enabled.load(Ordering::Relaxed),
+                    );
+                }
                 self.queue_command(DesktopToPhone::RequestKeyframe);
+            }
+            if measure && elapsed_ms.saturating_sub(last_video_diag_ms) >= 2_000 {
+                last_video_diag_ms = elapsed_ms;
+                let gap_ms = elapsed_ms.saturating_sub(last_published_at_ms.unwrap_or(0));
+                tracing::info!(
+                    "video stats video_gen={video_gen} saw_keyframe={saw_keyframe} decoded={decoded} published={published} dropped={dropped} gap_ms={gap_ms} window_visible={} preview_enabled={}",
+                    self.window_visible.load(Ordering::Relaxed),
+                    self.preview_enabled.load(Ordering::Relaxed),
+                );
             }
             while let Ok(next) = packet_rx.try_recv() {
                 pending_packets.push_back(next);
@@ -2652,6 +2766,8 @@ impl Runtime {
 
             let payload = &packet.buf[VIDEO_HEADER_SIZE..packet.total_len];
 
+            let (should_decode, is_keyframe) =
+                classify_video_packet(packet.flags, payload, saw_keyframe);
             if packet.flags.is_codec_config() {
                 apply_codec_config_packet(
                     &mut decoder,
@@ -2659,12 +2775,14 @@ impl Runtime {
                     &mut saw_keyframe,
                     &mut consecutive_decode_errors,
                 );
-                let mut buf = packet.buf;
-                buf.clear();
-                let _ = buf_return_tx.try_send(buf);
-                continue;
+                if !should_decode {
+                    let mut buf = packet.buf;
+                    buf.clear();
+                    let _ = buf_return_tx.try_send(buf);
+                    continue;
+                }
             }
-            if packet.flags.is_keyframe() {
+            if is_keyframe {
                 saw_keyframe = true;
                 consecutive_decode_errors = 0;
             }
@@ -2706,10 +2824,25 @@ impl Runtime {
                 }
                 let publish_started = now_us();
                 scratch.commit = None;
+                scratch.preview_published = false;
                 self.publish_planes(planes, p_pts, &mut scratch);
+                if scratch.preview_published {
+                    published += 1;
+                    let pub_elapsed_ms = started.elapsed().as_millis() as u64;
+                    last_published_at_ms = Some(pub_elapsed_ms);
+                    if measure && !first_publish_logged {
+                        first_publish_logged = true;
+                        tracing::info!(
+                            "video first publish video_gen={video_gen} saw_keyframe={saw_keyframe} decoded={decoded} published={published} first_frame_ms={pub_elapsed_ms} window_visible={} preview_enabled={}",
+                            self.window_visible.load(Ordering::Relaxed),
+                            self.preview_enabled.load(Ordering::Relaxed),
+                        );
+                    }
+                }
                 if self.video_generation.load(Ordering::SeqCst) == video_gen {
                     let ok = matches!(scratch.commit, Some(Ok(())));
                     if ok {
+                        framebus_commits += 1;
                         self.last_video_publish_us
                             .store(now_us(), Ordering::Relaxed);
                         self.last_video_phone_pts_us.store(p_pts, Ordering::Relaxed);
@@ -2736,8 +2869,17 @@ impl Runtime {
             match decoded_result {
                 Ok(()) => {
                     consecutive_decode_errors = 0;
-                    recovery.progress_ms = started.elapsed().as_millis() as u64;
+                    let ok_elapsed_ms = started.elapsed().as_millis() as u64;
+                    recovery.progress_ms = ok_elapsed_ms;
                     decoded += 1;
+                    if measure && !first_decode_logged {
+                        first_decode_logged = true;
+                        tracing::info!(
+                            "video first decode video_gen={video_gen} saw_keyframe={saw_keyframe} decoded={decoded} published={published} first_frame_ms={ok_elapsed_ms} window_visible={} preview_enabled={}",
+                            self.window_visible.load(Ordering::Relaxed),
+                            self.preview_enabled.load(Ordering::Relaxed),
+                        );
+                    }
                     self.last_frame_at_ms.store(now_ms(), Ordering::Relaxed);
                     if self.camera_retry_active.swap(false, Ordering::Relaxed) {
                         self.camera_retry.lock().reset();
@@ -2789,9 +2931,17 @@ impl Runtime {
         }
 
         self.sync_stage_stats();
+        if measure {
+            tracing::info!(
+                "video session end video_gen={video_gen} saw_keyframe={saw_keyframe} decoded={decoded} preview_submissions={published} framebus_commits={framebus_commits} dropped={dropped} elapsed_ms={}",
+                started.elapsed().as_millis() as u64,
+            );
+        }
         // The picture stops but the camera keeps the last frame until the
         // placeholder grace period elapses in the stats thread. Only clear if this was the latest video channel.
         if self.video_generation.load(Ordering::SeqCst) == video_gen {
+            self.last_video_publish_us.store(0, Ordering::Relaxed);
+            self.last_video_phone_pts_us.store(0, Ordering::Relaxed);
             self.session.note_output(false);
             self.state.lock().preview_without_output = false;
             self.broadcast_state();
@@ -3714,6 +3864,7 @@ impl Runtime {
         scratch: &mut PublishScratch,
         allow_output: bool,
     ) {
+        scratch.preview_published = false;
         self.placeholder_published.store(false, Ordering::Relaxed);
 
         // Timestamped at the producer, so the interval is the real one.
@@ -4152,9 +4303,25 @@ impl Runtime {
                 {
                     scratch.effects_scratch.reset_matte_smoother();
                 }
-                let missing = aligned.is_none()
-                    || (bg_mode == phonecam_media::BackgroundMode::Image && bg_img_slice.is_none());
-                let output = if !missing {
+                let (mask, mw, mh) = aligned.unwrap_or((&[], 0, 0));
+                let cutout_applied =
+                    phonecam_media::effects::apply_background_effect_with_matte_status(
+                        &mut scratch.bgra,
+                        planes.width,
+                        planes.height,
+                        mask,
+                        mw,
+                        mh,
+                        bg_mode,
+                        blur_amt,
+                        bg_img_slice,
+                        failure_policy,
+                        snap_face.or(scratch.tracker.last_face),
+                        rotation,
+                        is_new_vision_frame,
+                        &mut scratch.effects_scratch,
+                    );
+                let output = if cutout_applied {
                     "Cutout active"
                 } else if failure_policy == phonecam_media::SegFailurePolicy::PrivacySafe {
                     "Video covered"
@@ -4168,23 +4335,6 @@ impl Runtime {
                     self.state.lock().background_output = Some(output);
                     self.bump_state_version();
                 }
-                let (mask, mw, mh) = aligned.unwrap_or((&[], 0, 0));
-                phonecam_media::apply_background_effect_with_matte(
-                    &mut scratch.bgra,
-                    planes.width,
-                    planes.height,
-                    mask,
-                    mw,
-                    mh,
-                    bg_mode,
-                    blur_amt,
-                    bg_img_slice,
-                    failure_policy,
-                    snap_face.or(scratch.tracker.last_face),
-                    rotation,
-                    is_new_vision_frame,
-                    &mut scratch.effects_scratch,
-                );
             }
 
             if let Some(tip) = snap_pointer {
@@ -4428,6 +4578,7 @@ impl Runtime {
                 width: frame_w,
                 height: frame_h,
             });
+            scratch.preview_published = true;
             if let Some(previous) = previous {
                 if eco_preview && pub_width.max(pub_height) > 960 {
                     if previous.bgra.capacity() > scratch.preview_eco_buf.capacity() {
@@ -9793,6 +9944,151 @@ LUT_3D_SIZE 2
             out.push(b);
         }
         out
+    }
+
+    #[test]
+    fn reconnect_clears_transient_control_and_video_state_without_dropping_user_settings() {
+        let rt = Runtime::new(&phonecam_ui::views::state::Settings::default());
+        rt.queue_command(DesktopToPhone::SetCamera {
+            camera: "front".into(),
+        });
+        rt.queue_command(DesktopToPhone::SetVideo {
+            resolution: "1280x720".into(),
+            fps: FpsValue::fixed(30),
+            bitrate: 4_000_000,
+        });
+        rt.queue_command(DesktopToPhone::Ping { server_nonce: 9 });
+        rt.queue_command(DesktopToPhone::RequestKeyframe);
+        rt.queue_command(DesktopToPhone::SetFocusRegion {
+            x: Some(0.5),
+            y: Some(0.5),
+            w: Some(0.1),
+            h: Some(0.1),
+            auto_ae: true,
+        });
+        rt.last_ping_nonce.store(9, Ordering::Release);
+        rt.session.ping_sent_at_us.store(1234, Ordering::Release);
+        rt.session.rtt_us.store(25_000, Ordering::Relaxed);
+        rt.session.decode_struggling.store(true, Ordering::Relaxed);
+
+        rt.reset_control_session_state();
+        let remaining = rt.outbox.lock().clone();
+        assert_eq!(remaining.len(), 2);
+        assert!(matches!(remaining[0], DesktopToPhone::SetCamera { .. }));
+        assert!(matches!(remaining[1], DesktopToPhone::SetVideo { .. }));
+        assert_eq!(rt.last_ping_nonce.load(Ordering::Acquire), 0);
+        assert_eq!(rt.session.ping_sent_at_us.load(Ordering::Acquire), 0);
+        assert_eq!(rt.session.rtt_us.load(Ordering::Relaxed), 0);
+        assert!(!rt.session.decode_struggling.load(Ordering::Relaxed));
+
+        rt.last_video_publish_us.store(777, Ordering::Relaxed);
+        rt.last_video_phone_pts_us.store(888, Ordering::Relaxed);
+        rt.last_frame_at_ms.store(999, Ordering::Relaxed);
+        rt.placeholder_published.store(true, Ordering::Relaxed);
+        rt.session.decode_struggling.store(true, Ordering::Relaxed);
+        rt.session.live_frame_seen.store(true, Ordering::Relaxed);
+        *rt.frames.lock() = Some(Frame {
+            pts_us: 1,
+            rotation: 0,
+            mirror: false,
+            bgra: Vec::with_capacity(64),
+            width: 4,
+            height: 2,
+        });
+
+        rt.reset_video_session_state();
+        assert_eq!(rt.last_video_publish_us.load(Ordering::Relaxed), 0);
+        assert_eq!(rt.last_video_phone_pts_us.load(Ordering::Relaxed), 0);
+        // Preserve framebus privacy slate watchdog state across video-only reconnects.
+        assert_eq!(rt.last_frame_at_ms.load(Ordering::Relaxed), 999);
+        assert!(rt.placeholder_published.load(Ordering::Relaxed));
+        assert!(!rt.session.decode_struggling.load(Ordering::Relaxed));
+        assert!(!rt.session.live_frame_seen.load(Ordering::Relaxed));
+        assert!(rt.frames.lock().is_none());
+        assert_eq!(rt.spare_buffers.lock().len(), 1);
+    }
+
+    #[test]
+    fn classify_video_packet_handles_combined_config_keyframe_and_unflagged_idr() {
+        let sps = [0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1E];
+        let idr = [0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21];
+        let delta = [0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x22, 0x11];
+        let mut combined = sps.to_vec();
+        combined.extend_from_slice(&idr);
+
+        assert!(!has_annex_b_idr(&sps));
+        assert!(has_annex_b_idr(&idr));
+        assert!(has_annex_b_idr(&combined));
+        assert!(!has_annex_b_idr(&delta));
+
+        // Pure SPS/PPS applies config without decoding.
+        assert_eq!(
+            classify_video_packet(VideoFlags::CODEC_CONFIG, &sps, false),
+            (false, false)
+        );
+        // Combined CODEC_CONFIG | KEYFRAME applies config AND decodes the IDR.
+        assert_eq!(
+            classify_video_packet(
+                VideoFlags(VideoFlags::CODEC_CONFIG.0 | VideoFlags::KEYFRAME.0),
+                &idr,
+                false
+            ),
+            (true, true)
+        );
+        // CODEC_CONFIG containing inline Annex-B IDR NAL also decodes.
+        assert_eq!(
+            classify_video_packet(VideoFlags::CODEC_CONFIG, &combined, false),
+            (true, true)
+        );
+        // Unflagged IDR before saw_keyframe still unlocks decoding.
+        assert_eq!(
+            classify_video_packet(VideoFlags::NONE, &idr, false),
+            (true, true)
+        );
+        // Delta before saw_keyframe stays gated.
+        assert_eq!(
+            classify_video_packet(VideoFlags::NONE, &delta, false),
+            (false, false)
+        );
+        // Delta after saw_keyframe passes through without falsely marking keyframe.
+        assert_eq!(
+            classify_video_packet(VideoFlags::NONE, &delta, true),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn picture_clock_resets_when_pts_restarts_across_reconnect() {
+        let mut clock = PictureClock::default();
+        assert!(clock.due(5_000_000, 30, false));
+        assert!(!clock.due(5_010_000, 30, false));
+        // Encoder/session restart jumps PTS back near zero.
+        assert!(clock.due(16_000, 30, false));
+        assert!(!clock.due(26_000, 30, false));
+        assert!(clock.due(50_000, 30, false));
+    }
+
+    #[test]
+    fn publish_planes_reports_preview_published_flag_accurately() {
+        let rt = Runtime::new(&phonecam_ui::views::state::Settings {
+            vcam_enabled: false,
+            preview_enabled: true,
+            ..Default::default()
+        });
+        let frame = phonecam_media::DecodedFrame::new(4, 2, vec![128; 12], 1_000);
+        let mut scratch = PublishScratch::default();
+
+        rt.set_window_visible(false);
+        rt.publish(frame.clone(), &mut scratch);
+        assert!(!scratch.preview_published);
+
+        rt.set_window_visible(true);
+        rt.publish(frame.clone(), &mut scratch);
+        assert!(scratch.preview_published);
+
+        rt.set_preview_enabled(false);
+        rt.publish(frame, &mut scratch);
+        assert!(!scratch.preview_published);
     }
 
     #[test]
