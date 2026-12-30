@@ -8,14 +8,12 @@ on:
       - "website/**"
       - "release-gate.json"
       - "scripts/prepare_site.py"
+      - "scripts/test_prepare_site.py"
       - "assets/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: "pages"
@@ -25,12 +23,17 @@ jobs:
   build:
     name: Upload Static Site Artifact
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Test website release-link preparation
+        run: python3 scripts/test_prepare_site.py
 
       - name: Match downloads to the latest published release
         env:
@@ -42,10 +45,14 @@ jobs:
       - name: Copy root assets into website
         run: |
           mkdir -p website/assets
-          cp assets/camwisp-standby.png assets/camwisp-audio-preview.png assets/camwisp-sample.png assets/camwisp-desktop.png assets/camwisp-android.png assets/camwisp-android-camera.png assets/benchmarks-v1.6.4.svg assets/camwisp.png assets/camwisp.svg website/assets/
+          cp assets/camwisp-standby.png assets/camwisp-audio-preview.png assets/camwisp-sample.png assets/camwisp-desktop.png assets/camwisp-android.png assets/camwisp-android-camera.png assets/camwisp.png assets/camwisp.svg website/assets/
+          if find website -iname '*benchmark*' -o -iname '*.log' -o -iname '*.jsonl' | grep -q .; then
+            echo "::error::Refusing to publish historical benchmark or log files to Pages."
+            exit 1
+          fi
 
       - name: Upload website artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: website
 
@@ -55,8 +62,12 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: build
+    permissions:
+      pages: write
+      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5

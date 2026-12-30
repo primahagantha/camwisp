@@ -10,9 +10,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag or release version (e.g. v1.8.0)'
+        description: 'Optional tag or version to verify against release-gate.json'
         required: false
-        default: 'v1.8.0'
+        type: string
       force_release:
         description: 'Build a dry run with the gate closed. Never publish.'
         required: false
@@ -24,19 +24,24 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   verify:
     needs: check-gate
-    if: needs.check-gate.outputs.release_enabled == 'true'
+    if: needs.check-gate.outputs.build_enabled == 'true'
+    permissions:
+      contents: read
     uses: ./.github/workflows/ci.yml
 
   check-gate:
     name: Check Release Gatekeeper
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
+      build_enabled: ${{ steps.gate.outputs.build_enabled }}
       release_enabled: ${{ steps.gate.outputs.release_enabled }}
       tag_name: ${{ steps.gate.outputs.tag_name }}
       is_prerelease: ${{ steps.gate.outputs.is_prerelease }}
@@ -44,130 +49,91 @@ jobs:
       require_android_signing: ${{ steps.gate.outputs.require_android_signing }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Validate release versions
-        env:
-          REQUESTED_TAG: ${{ inputs.tag_name }}
-        run: |
-          python3 scripts/test_release_guard.py
-          python3 scripts/release_guard.py
+      - name: Test release version validation
+        run: python3 scripts/test_release_guard.py
 
       - name: Evaluate Release Gate (release-gate.json)
         id: gate
-        shell: bash
         env:
           FORCE: ${{ inputs.force_release }}
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
-          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_TAG: ${{ inputs.tag_name }}
         run: |
-          if [ "$FORCE" = "true" ]; then
-            echo "Dry run requested via workflow_dispatch."
-            TAG=$(jq -r .version release-gate.json)
-            CHANNEL=$(jq -r '.channel // "stable"' release-gate.json)
-            if [[ ! "$TAG" =~ ^v ]]; then
-              TAG="v$TAG"
-            fi
-            if [[ "$TAG" =~ - ]] || [ "$CHANNEL" != "stable" ]; then
-              PRERELEASE="true"
-            else
-              PRERELEASE="false"
-            fi
-            if [ "$PRERELEASE" = "false" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
-              REQUIRE_SIGNING="true"
-            else
-              REQUIRE_SIGNING="false"
-            fi
-            echo "release_enabled=true" >> "$GITHUB_OUTPUT"
-            echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
-            echo "is_prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
-            echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-            echo "require_android_signing=$REQUIRE_SIGNING" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
-          if [ ! -f "release-gate.json" ]; then
-            echo "::warning::release-gate.json not found! Release publishing is disabled by default."
-            echo "release_enabled=false" >> "$GITHUB_OUTPUT"
-            echo "tag_name=v1.6.5" >> "$GITHUB_OUTPUT"
-            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "channel=stable" >> "$GITHUB_OUTPUT"
-            echo "require_android_signing=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
+          from scripts.release_guard import guard
 
-          ENABLED=$(jq -r '.release_enabled // false' release-gate.json)
-          VERSION=$(jq -r '.version // "1.6.5"' release-gate.json)
-          IS_PRERELEASE=$(jq -r '.allow_prerelease // false' release-gate.json)
-          CHANNEL=$(jq -r '.channel // "stable"' release-gate.json)
+          gate_path = Path("release-gate.json")
+          if not gate_path.is_file():
+              raise SystemExit("release-gate.json is required")
+          gate = json.loads(gate_path.read_text(encoding="utf-8-sig"))
+          enabled = gate.get("release_enabled")
+          allow_prerelease = gate.get("allow_prerelease", False)
+          if not isinstance(enabled, bool) or not isinstance(allow_prerelease, bool):
+              raise SystemExit("release_enabled and allow_prerelease must be booleans")
 
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            VERSION="$GITHUB_REF_NAME"
-          fi
-
-          if [[ ! "$VERSION" =~ ^v ]]; then
-            VERSION="v$VERSION"
-          fi
-
-          if [[ "$VERSION" =~ - ]] || [ "$IS_PRERELEASE" = "true" ] || [ "$CHANNEL" != "stable" ]; then
-            PRERELEASE="true"
-          else
-            PRERELEASE="false"
-          fi
-
-          # Require persistent Android signing on all stable (non-prerelease) releases,
-          # unless explicitly overridden on a manual workflow_dispatch dry-run.
-          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$ALLOW_UNSIGNED" = "true" ]; then
-            REQUIRE_SIGNING="false"
-          else
-            REQUIRE_SIGNING="true"
-          fi
-
-          echo "Evaluated release gate: release_enabled=$ENABLED, target_version=$VERSION, channel=$CHANNEL, is_prerelease=$PRERELEASE, require_android_signing=$REQUIRE_SIGNING"
-          echo "release_enabled=$ENABLED" >> "$GITHUB_OUTPUT"
-          echo "tag_name=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
-          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "require_android_signing=$REQUIRE_SIGNING" >> "$GITHUB_OUTPUT"
-
-          if [ "$ENABLED" != "true" ]; then
-            echo "=========================================================================="
-            echo "⛔ RELEASE GATE IS CLOSED ('release_enabled' is false in release-gate.json)."
-            echo "A commit was pushed, but automated public release publishing is suspended."
-            echo "To publish a release, edit release-gate.json -> set 'release_enabled': true"
-            echo "=========================================================================="
-          else
-            echo "=========================================================================="
-            echo "✅ RELEASE GATE IS OPEN ('release_enabled' is true in release-gate.json)."
-            echo "Proceeding with automated multi-platform compilation & release publishing!"
-            echo "=========================================================================="
-          fi
+          version = guard()
+          channel = gate.get("channel", "stable")
+          manual = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch"
+          force = manual and os.getenv("FORCE") == "true"
+          allow_unsigned = manual and os.getenv("ALLOW_UNSIGNED") == "true"
+          prerelease_channel = "-" in version or channel != "stable"
+          outputs = {
+              "build_enabled": enabled or force,
+              "release_enabled": enabled and not force and not allow_unsigned,
+              "tag_name": f"v{version}",
+              "is_prerelease": prerelease_channel or (allow_prerelease and not force),
+              "channel": channel,
+              "require_android_signing": not (allow_unsigned or (force and prerelease_channel)),
+          }
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              for name, value in outputs.items():
+                  print(f"{name}={json.dumps(value) if isinstance(value, bool) else value}", file=output)
+          print(f"Evaluated release gate for v{version} ({channel}): "
+                f"build={outputs['build_enabled']}, publish={outputs['release_enabled']}")
+          PY
 
   build-android:
     name: Build Android Release APKs
     needs: [check-gate]
-    if: needs.check-gate.outputs.release_enabled == 'true'
+    if: needs.check-gate.outputs.build_enabled == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: 'temurin'
           java-version: '17'
 
       - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
+        shell: bash
+        run: |
+          # sdkmanager closes the pipe when it finishes, which can give yes SIGPIPE.
+          set +o pipefail
+          yes | sdkmanager --licenses
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "rust-release-android-host"
 
@@ -183,15 +149,13 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME detected at $ANDROID_NDK_HOME; rebuilding JNI libraries..."
           rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-          if ! cargo ndk --version >/dev/null 2>&1; then
-            cargo install cargo-ndk --locked
-          fi
+          cargo install cargo-ndk --version 4.1.2 --locked
           cargo ndk \
             -t arm64-v8a \
             -t armeabi-v7a \
             -t x86_64 \
             -o apps/android/app/src/main/jniLibs \
-            build -p phonecam-android-core --release
+            build --locked -p phonecam-android-core --release
           for abi in arm64-v8a armeabi-v7a x86_64; do
             so="apps/android/app/src/main/jniLibs/$abi/libphonecam_android_core.so"
             if [ ! -s "$so" ]; then
@@ -201,7 +165,10 @@ jobs:
           done
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          cache-disabled: true
+          add-job-summary: never
 
       - name: Grant execute permission for gradlew
         run: chmod +x apps/android/gradlew
@@ -225,7 +192,8 @@ jobs:
                 exit 0
               fi
             fi
-            KEYSTORE_PATH="${{ runner.temp }}/phonecam-release.keystore"
+            umask 077
+            KEYSTORE_PATH="$RUNNER_TEMP/phonecam-release.keystore"
             printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
             echo "PHONECAM_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
             echo "Decoded persistent Android release keystore to $KEYSTORE_PATH"
@@ -251,7 +219,7 @@ jobs:
       - name: Clean up decoded release keystore
         if: always()
         shell: bash
-        run: rm -f "${{ runner.temp }}/phonecam-release.keystore"
+        run: rm -f -- "$RUNNER_TEMP/phonecam-release.keystore"
 
       - name: Organize release APKs
         shell: bash
@@ -317,32 +285,41 @@ jobs:
           done
 
       - name: Upload Android APK artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android-apks
           path: dist/android/*.apk
           if-no-files-found: error
+          retention-days: 7
 
   build-windows:
     name: Build Windows Release & Installer
     needs: [check-gate, build-android]
-    if: needs.check-gate.outputs.release_enabled == 'true'
+    if: needs.check-gate.outputs.build_enabled == 'true'
     runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Download Android APK artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: android-apks
           path: dist/android
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo dependencies and build outputs
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "rust-release-windows"
 
@@ -364,6 +341,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           powershell -ExecutionPolicy Bypass -File scripts/build-vcam.ps1 -Configuration Release
+          if ($LASTEXITCODE -ne 0) { throw "build-vcam.ps1 failed ($LASTEXITCODE)" }
 
           # Explicitly verify both Windows 11 MF and Windows 10 DirectShow DLLs plus registrar are staged
           $requiredVcamBinaries = @(
@@ -457,31 +435,56 @@ jobs:
         if: steps.win-signing.outputs.signpath_enabled == 'true'
         shell: pwsh
         run: |
-          $bundleDir = "${{ runner.temp }}\signpath-binaries-in"
+          $bundleDir = Join-Path $env:RUNNER_TEMP "signpath-binaries-in"
           New-Item -ItemType Directory -Force -Path $bundleDir | Out-Null
           foreach ($file in @("camwisp.exe", "PhoneCamVirtualCamera.dll", "PhoneCamDirectShowCam.dll", "phonecam-vcam-register.exe")) {
             Copy-Item (Join-Path "dist/unpacked" $file) -Destination $bundleDir -Force
           }
-          Compress-Archive -Path "$bundleDir\*" -DestinationPath "${{ runner.temp }}\signpath-binaries-in.zip" -Force
+          Compress-Archive -Path "$bundleDir\*" -DestinationPath (Join-Path $env:RUNNER_TEMP "signpath-binaries-in.zip") -Force
+
+      - name: Stage the Windows binaries ZIP for SignPath.io
+        id: signpath-binaries
+        if: steps.win-signing.outputs.signpath_enabled == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ runner.temp }}/signpath-binaries-in.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       - name: Sign Windows binaries via SignPath.io (optional)
         if: steps.win-signing.outputs.signpath_enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'phonecam' }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_BINARIES_ARTIFACT_SLUG || 'windows-binaries-zip' }}
-          input-artifact-path: ${{ runner.temp }}\signpath-binaries-in.zip
-          output-artifact-path: ${{ runner.temp }}\signpath-binaries-signed.zip
+          github-artifact-id: ${{ steps.signpath-binaries.outputs.artifact-id }}
+          output-artifact-directory: ${{ runner.temp }}/signpath-binaries-signed
           wait-for-completion: true
 
-      - name: Unpack SignPath-signed Windows binaries (optional)
+      - name: Stage SignPath-signed Windows binaries (optional)
         if: steps.win-signing.outputs.signpath_enabled == 'true'
         shell: pwsh
+        env:
+          EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
         run: |
-          Expand-Archive -Path "${{ runner.temp }}\signpath-binaries-signed.zip" -DestinationPath "dist/unpacked" -Force
+          $signedDir = Join-Path $env:RUNNER_TEMP "signpath-binaries-signed"
+          foreach ($file in @("camwisp.exe", "PhoneCamVirtualCamera.dll", "PhoneCamDirectShowCam.dll", "phonecam-vcam-register.exe")) {
+            $signed = Get-Item -LiteralPath (Join-Path $signedDir $file)
+            if ($signed.Length -le 0) { throw "SignPath returned an empty $file" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $signed.FullName
+            if ($sig.Status -ne "Valid") {
+              throw "SignPath signature invalid for $file (Status=$($sig.Status))"
+            }
+            if ($env:EXPECTED_THUMBPRINT -and (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $env:EXPECTED_THUMBPRINT.Trim())) {
+              throw "SignPath signer thumbprint mismatch for $file"
+            }
+            Copy-Item -LiteralPath $signed.FullName -Destination "dist/unpacked" -Force
+          }
 
       - name: Sign Windows binaries via Authenticode PFX (optional)
         if: steps.win-signing.outputs.pfx_enabled == 'true'
@@ -491,7 +494,7 @@ jobs:
           WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
-          $pfxPath = "${{ runner.temp }}\phonecam-codesign.pfx"
+          $pfxPath = Join-Path $env:RUNNER_TEMP "phonecam-codesign.pfx"
           [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGNING_CERT_BASE64))
           $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } |
@@ -505,7 +508,9 @@ jobs:
           }
 
       - name: Set up NSIS
-        uses: nsis-dev/setup-nsis@v1
+        uses: nsis-dev/setup-nsis@99783963764acafc24a5e3335ddfce26d03c20a2 # v1.2.1
+        with:
+          version: '3.13'
 
       - name: Compile NSIS Installer
         id: build-installer
@@ -514,55 +519,75 @@ jobs:
           TAG: ${{ needs.check-gate.outputs.tag_name }}
         run: |
           New-Item -ItemType Directory -Force -Path dist/installer
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
-            if (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe") {
-              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
-            } else {
-              choco install nsis -y --no-progress
-              $env:PATH = "C:\Program Files (x86)\NSIS;$env:PATH"
-            }
-          }
           Get-ChildItem dist/unpacked -Include *.dll,*.exe -Recurse | Get-AuthenticodeSignature | Format-Table Path,Status
-          makensis scripts/installer.nsi
+          & (Join-Path $env:NSISDIR "makensis.exe") scripts/installer.nsi
           if ($LASTEXITCODE -ne 0) {
             throw "makensis failed with exit code $LASTEXITCODE"
           }
-          
+
           # Ensure PhoneCam-Setup-<version>.exe matches target release tag
           $version = $env:TAG.TrimStart('v')
           $installer = Get-ChildItem -Path dist/installer/PhoneCam-Setup-*.exe | Select-Object -First 1
-          if ($installer -and $version) {
-            $targetName = "PhoneCam-Setup-$version.exe"
-            if ($installer.Name -ne $targetName) {
-              throw "Installer version mismatch"
-            }
-            "installer_path=dist/installer/$targetName" >> $env:GITHUB_OUTPUT
-          } elseif ($installer) {
-            "installer_path=$($installer.FullName)" >> $env:GITHUB_OUTPUT
+          $targetName = "PhoneCam-Setup-$version.exe"
+          if (-not $installer -or $installer.Name -ne $targetName) {
+            throw "Expected installer $targetName was not built."
           }
+          "installer_path=dist/installer/$targetName" >> $env:GITHUB_OUTPUT
+
+      - name: Stage the NSIS Installer for SignPath.io
+        id: signpath-installer
+        if: steps.win-signing.outputs.signpath_enabled == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ steps.build-installer.outputs.installer_path }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
       - name: Sign NSIS Installer via SignPath.io (optional)
         if: steps.win-signing.outputs.signpath_enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'phonecam' }}
           signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
           artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_SLUG || 'windows-installer-exe' }}
-          input-artifact-path: ${{ steps.build-installer.outputs.installer_path }}
-          output-artifact-path: ${{ steps.build-installer.outputs.installer_path }}
+          github-artifact-id: ${{ steps.signpath-installer.outputs.artifact-id }}
+          output-artifact-directory: ${{ runner.temp }}/signpath-installer-signed
+          skip-decompress: true
           wait-for-completion: true
+
+      - name: Stage the SignPath-signed NSIS Installer
+        if: steps.win-signing.outputs.signpath_enabled == 'true'
+        shell: pwsh
+        env:
+          INSTALLER_PATH: ${{ steps.build-installer.outputs.installer_path }}
+          EXPECTED_THUMBPRINT: ${{ vars.WINDOWS_SIGNER_THUMBPRINT }}
+        run: |
+          $signedDir = Join-Path $env:RUNNER_TEMP "signpath-installer-signed"
+          $signed = Get-Item -LiteralPath (Join-Path $signedDir (Split-Path -Leaf $env:INSTALLER_PATH))
+          if ($signed.Length -le 0) { throw "SignPath returned an empty installer" }
+          $sig = Get-AuthenticodeSignature -LiteralPath $signed.FullName
+          if ($sig.Status -ne "Valid") {
+            throw "SignPath signature invalid for installer (Status=$($sig.Status))"
+          }
+          if ($env:EXPECTED_THUMBPRINT -and (-not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $env:EXPECTED_THUMBPRINT.Trim())) {
+            throw "SignPath signer thumbprint mismatch for installer"
+          }
+          Copy-Item -LiteralPath $signed.FullName -Destination $env:INSTALLER_PATH -Force
 
       - name: Sign NSIS Installer via Authenticode PFX (optional)
         if: steps.win-signing.outputs.pfx_enabled == 'true'
         shell: pwsh
         env:
           WINDOWS_SIGNING_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGNING_CERT_PASSWORD }}
+          INSTALLER_PATH: ${{ steps.build-installer.outputs.installer_path }}
         run: |
           $ErrorActionPreference = "Stop"
-          $pfxPath = "${{ runner.temp }}\phonecam-codesign.pfx"
-          $installerPath = "${{ steps.build-installer.outputs.installer_path }}"
+          $pfxPath = Join-Path $env:RUNNER_TEMP "phonecam-codesign.pfx"
+          $installerPath = $env:INSTALLER_PATH
           $signtool = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match "\\x64\\signtool\.exe$" } |
             Sort-Object FullName -Descending |
@@ -575,10 +600,7 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          Remove-Item -Path "${{ runner.temp }}\phonecam-codesign.pfx" -Force -ErrorAction SilentlyContinue
-          Remove-Item -Path "${{ runner.temp }}\signpath-binaries-in.zip" -Force -ErrorAction SilentlyContinue
-          Remove-Item -Path "${{ runner.temp }}\signpath-binaries-signed.zip" -Force -ErrorAction SilentlyContinue
-          Remove-Item -Path "${{ runner.temp }}\signpath-binaries-in" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "phonecam-codesign.pfx") -Force -ErrorAction SilentlyContinue
 
       - name: Create portable zip archive
         shell: pwsh
@@ -608,27 +630,34 @@ jobs:
           python scripts/verify_windows_payload.py "$env:INSTALLER_PATH" (Get-Item dist/PhoneCam-*-windows-x64.zip).FullName
 
       - name: Upload Windows Installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-installer
           path: dist/installer/PhoneCam-Setup-*.exe
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Windows Portable Zip artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-portable
           path: dist/PhoneCam-*-windows-x64.zip
           if-no-files-found: error
+          retention-days: 7
 
   build-linux:
     name: Build Linux Release
     needs: [check-gate]
-    if: needs.check-gate.outputs.release_enabled == 'true'
+    if: needs.check-gate.outputs.build_enabled == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
         run: |
@@ -648,10 +677,12 @@ jobs:
             pkg-config
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo dependencies and build outputs
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: "rust-release-linux"
 
@@ -675,18 +706,20 @@ jobs:
           ls -la dist/*.tar.gz dist/*.deb
 
       - name: Upload Linux Tarball artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-tarball
           path: dist/PhoneCam-*-linux-x64.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload Linux Debian package artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-deb
           path: dist/CamWisp-*-linux-x64.deb
           if-no-files-found: error
+          retention-days: 7
 
   publish-release:
     permissions:
@@ -697,38 +730,40 @@ jobs:
     needs: [check-gate, verify, build-windows, build-linux, build-android]
     if: needs.verify.result == 'success' && inputs.force_release != true && inputs.allow_unsigned != true && needs.check-gate.outputs.release_enabled == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Download Windows Installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-installer
           path: release-assets
 
       - name: Download Windows Portable Zip
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-portable
           path: release-assets
 
       - name: Download Linux Tarball
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-tarball
           path: release-assets
 
       - name: Download Linux Debian package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: linux-deb
           path: release-assets
 
       - name: Download Android APKs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: android-apks
           path: release-assets
@@ -802,10 +837,12 @@ jobs:
 
       - name: Generate and validate package manifests
         run: python3 scripts/release_guard.py --manifests
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: package-manifests
           path: release-manifests/
+          if-no-files-found: error
+          retention-days: 7
       - name: Generate Release Notes with Contributor Avatars & Changelog
         shell: bash
         env:
@@ -818,7 +855,7 @@ jobs:
           cat release-notes.md
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             release-assets/CamWisp-Setup-*.exe
@@ -832,6 +869,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           tag_name: ${{ needs.check-gate.outputs.tag_name }}
           body_path: release-notes.md
+          fail_on_unmatched_files: true
           generate_release_notes: true
           draft: false
           prerelease: ${{ needs.check-gate.outputs.is_prerelease == 'true' }}
