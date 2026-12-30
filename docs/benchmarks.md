@@ -94,6 +94,32 @@ cargo run --release --offline -p phonecam-media --example vision_bench
 
 Visual chart: [`assets/benchmarks-v1.6.4.svg`](../assets/benchmarks-v1.6.4.svg).
 
+### 1.6 Verified v1.9.0 `--locked --release` Synthetic CPU Microbenchmarks
+Commands (run three times each; table records the median of 3 runs on commit `f2a07cc`):
+```powershell
+cargo run --locked --release -p phonecam-media --example publish_bench
+cargo run --locked --release -p phonecam-media --example vision_bench
+```
+*Environment*: 12th Gen Intel Core i5-12500H (16 logical cores), Windows 11 x64, synthetic deterministic frames only (no camera, phone, or live capture data). **Worker pool note:** even though `vision_bench` still prints `(single-threaded)`, 1.9.0 dispatches 1080p LUT, Auto-Framing crop, and Portrait Bokeh across the shared bounded Rayon pool `effect_pool()` (`min(cores - 1, 4)` = 4 threads on this host). Conversion (`publish_bench` except LUT) and pure-Rust detectors remain single-threaded.
+
+| Kernel / Path | Resolution | Median (3 runs) | Raw 3 runs | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **`720p -> 1080p allocate-every-frame`** | 720p -> 1080p | **`9.04 ms/frame`** | `9.98 / 8.87 / 9.04` | `publish_bench`, 200 iters |
+| **`720p -> 1080p reuse-buffers`** | 720p -> 1080p | **`7.16 ms/frame`** | `7.16 / 7.07 / 7.46` | `write_nv12` `0.08`, `scale` `6.51`, `write_bgra` `0.45` |
+| **`1080p write_planes_nv12`** | 1080p | **`0.16 ms/frame`** | `0.20 / 0.16 / 0.15` | Direct I420 -> NV12 (FX off) |
+| **`1080p write_planes_bgra`** | 1080p | **`1.10 ms/frame`** | `1.45 / 1.10 / 1.06` | Direct I420 -> BGRA |
+| **`1080p nv12+bgra (preview on)`** | 1080p | **`1.31 ms/frame`** | `1.31 / 1.30 / 1.35` | Combined FX-off path |
+| **`1080p apply_lut_with_strength (1.0)`** | 1080p | **`2.60 ms/frame`** | `3.01 / 2.55 / 2.60` | Bounded worker pool (<= 4 threads) |
+| **`1080p apply_lut_with_strength (0.5)`** | 1080p | **`3.45 ms/frame`** | `4.03 / 3.45 / 3.26` | Bounded worker pool (<= 4 threads) |
+| **`1080p bgra_to_nv12`** | 1080p | **`1.05 ms/frame`** | `1.17 / 1.05 / 1.04` | FX on -> framebus |
+| **`FaceDetector 320x180`** | 320x180 | **`p50 = 0.436 ms` · `p95 = 0.581 ms`** | `p50: 0.423 / 0.438 / 0.436` · `p95: 0.581 / 0.597 / 0.539` | Pure-Rust fallback, 200 iters |
+| **`GestureDetector CoreThree 320x180`** | 320x180 | **`p50 = 0.418 ms` · `p95 = 0.530 ms`** | `p50: 0.406 / 0.418 / 0.419` · `p95: 0.506 / 0.550 / 0.530` | Pure-Rust fallback, 200 iters |
+| **`PortraitBokeh + Matte 1080p`** | 1080p | **`p50 = 30.009 ms` · `p95 = 34.220 ms`** | `p50: 30.410 / 30.009 / 28.965` · `p95: 36.950 / 34.026 / 34.220` | Bounded pool; p95 exceeds 33.33 ms (use Eco preview for steady 30/60 fps) |
+| **`LUT WarmStudio 1080p (1.0)`** | 1080p | **`p50 = 2.568 ms` · `p95 = 3.354 ms`** | `p50: 2.345 / 2.568 / 2.632` · `p95: 3.186 / 3.354 / 4.265` | Bounded pool, 50 iters |
+| **`AutoFraming crop 1080p (1.5x)`** | 1080p | **`p50 = 3.711 ms` · `p95 = 4.984 ms`** | `p50: 3.755 / 3.522 / 3.711` · `p95: 4.984 / 4.281 / 5.654` | Bounded pool, 50 iters |
+
+Visual chart: [`assets/benchmarks-v1.9.0.svg`](../assets/benchmarks-v1.9.0.svg). These synthetic CPU figures exclude H.264 decode, DirectML/ONNX inference, network transport, and display scanout.
+
 ---
 
 ## 2. Reproducible End-to-End Methodology

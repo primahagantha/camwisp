@@ -208,6 +208,19 @@ body:not(.has-js) .story-layout { display: block; }
 .compatibility dt, .compatibility dd { min-width: 0; }
 .compatibility dd { text-align: right; }
 .compatibility p { margin-top: 1rem; font-size: .92rem; color: #423052; }
+.bench-strip { margin-top: 1.25rem; background: var(--night); color: var(--light); padding: .95rem 1.05rem; border: 1px solid #4a3b5d; }
+.bench-strip figcaption { font: 500 .72rem/1.4 var(--mono); color: var(--lavender); margin-bottom: .75rem; }
+.bench-strip figcaption .eyebrow { color: var(--lime); }
+.bench-bars { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
+.bench-bars li { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(60px, 1.6fr) auto; align-items: center; gap: .6rem; font: 500 .74rem/1.3 var(--mono); }
+.bench-track { display: block; height: 8px; background: #2d213d; overflow: hidden; }
+.bench-fill { display: block; height: 100%; width: var(--w); min-width: 3px; }
+.bench-fast { background: var(--lime); }
+.bench-mid { background: #a87bf0; }
+.bench-warn { background: #f7c552; }
+.bench-strip .bench-foot { margin-top: .7rem; font-size: .74rem; color: #cdbee2; }
+.docs-bench-chart svg { width: 100%; height: auto; display: block; }
+.docs-table-wrap { overflow-x: auto; margin-top: 1rem; }
 
 .downloads { background: var(--night); }
 .downloads .eyebrow { color: var(--lime); }
@@ -319,6 +332,8 @@ body:not(.has-js) .story-layout { display: block; }
 
 @media (max-width: 480px) {
   .header-inner { flex-wrap: wrap; gap: 10px; }
+  .bench-bars li { grid-template-columns: minmax(0, 1fr) auto; gap: .25rem .6rem; }
+  .bench-track { grid-column: 1 / -1; order: 3; }
 }
 
 @media (max-width: 370px) {
@@ -340,7 +355,9 @@ body:not(.has-js) .story-layout { display: block; }
   body :disabled { color: GrayText !important; }
   .hero, .studio, .studio-controls, .studio-display figcaption,
   .site-header, .mobile-nav-drawer, .site-footer, .story-frame, .downloads,
-  .signal-strip, .compatibility { background: Canvas; color: CanvasText; }
+  .signal-strip, .compatibility, .bench-strip { background: Canvas; color: CanvasText; }
+  .bench-track { border: 1px solid CanvasText; background: Canvas; }
+  .bench-fill { background: Highlight; }
   .button, .studio-controls button, .studio-controls select { border: 1px solid ButtonText; }
   .studio-controls button[aria-pressed="true"], .signal-path [aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
 }

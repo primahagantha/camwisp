@@ -221,19 +221,80 @@ Get-FileHash .\CamWisp-v1.8.0-windows-x64.zip -Algorithm SHA256</code></pre>
       </section>
 
       <section class="docs-section" id="benchmarks">
-        <h2>Local benchmarks for CamWisp 1.8.1</h2>
-        <p>From the root of a CamWisp source checkout, record the revision and run both commands with Rust installed. They use synthetic frames and need no phone. Keep your results on your computer.</p>
+        <h2>Benchmarks &amp; local reproduction (1.9.0)</h2>
+        <p>From the root of a CamWisp source checkout, record the revision and run both commands with Rust installed. They use synthetic deterministic frames and need no phone or camera. Keep live device results on your computer.</p>
         <pre tabindex="0" role="region" aria-label="Benchmark commands"><code>git rev-parse --short HEAD
 cargo run --locked --release -p phonecam-media --example publish_bench
 cargo run --locked --release -p phonecam-media --example vision_bench</code></pre>
+        <h3>Recorded 1.9.0 synthetic CPU baselines</h3>
+        <p>Median of 3 runs on commit <code>f2a07cc</code> (12th Gen Intel Core i5-12500H, 16 logical cores, Windows 11 x64). Frame interval budgets are <strong>33.33 ms</strong> at 30 fps and <strong>16.67 ms</strong> at 60 fps. In 1.9.0, 1080p LUT, Auto-Framing crop, and Portrait Bokeh share a bounded Rayon pool (up to 4 threads on this host); conversion kernels and pure-Rust detectors stay single-threaded.</p>
+        <figure class="docs-bench-chart">
+          <svg viewBox="0 0 760 286" width="760" height="286" role="img" aria-labelledby="docs-bench-title docs-bench-desc">
+            <title id="docs-bench-title">CamWisp 1.9.0 synthetic CPU frame costs</title>
+            <desc id="docs-bench-desc">Horizontal bars comparing median synthetic frame cost in milliseconds against 16.67 ms (60 fps) and 33.33 ms (30 fps) budgets.</desc>
+            <rect x="0" y="0" width="760" height="286" rx="8" fill="#15101d" />
+            <line x1="230" y1="26" x2="230" y2="238" stroke="#3f3154" />
+            <line x1="405" y1="22" x2="405" y2="244" stroke="#d5fa66" stroke-dasharray="4 4" stroke-width="1.5" />
+            <text x="410" y="33" fill="#d5fa66" font-family="IBM Plex Mono, monospace" font-size="10.5">16.67 ms (60 fps)</text>
+            <line x1="580" y1="22" x2="580" y2="244" stroke="#f7c552" stroke-dasharray="4 4" stroke-width="1.5" />
+            <text x="585" y="33" fill="#f7c552" font-family="IBM Plex Mono, monospace" font-size="10.5">33.33 ms (30 fps)</text>
+            <!-- Scale: x=230..650 (420px for 40ms -> 10.5 px/ms) -->
+            <text x="18" y="60" fill="#ede1f7" font-family="IBM Plex Mono, monospace" font-size="11.5">1080p I420 -&gt; NV12</text>
+            <rect x="230" y="48" width="3" height="15" rx="2" fill="#d5fa66" />
+            <text x="240" y="60" fill="#f9f4ff" font-family="IBM Plex Mono, monospace" font-size="11">0.16 ms</text>
+            <text x="18" y="88" fill="#ede1f7" font-family="IBM Plex Mono, monospace" font-size="11.5">Gesture CoreThree 320x180</text>
+            <rect x="230" y="76" width="5.6" height="15" rx="2" fill="#5e4b78" />
+            <rect x="230" y="76" width="4.4" height="15" rx="2" fill="#d5fa66" />
+            <text x="242" y="88" fill="#f9f4ff" font-family="IBM Plex Mono, monospace" font-size="11">0.42 / 0.53 ms</text>
+            <text x="18" y="116" fill="#ede1f7" font-family="IBM Plex Mono, monospace" font-size="11.5">FaceDetector 320x180</text>
+            <rect x="230" y="104" width="6.1" height="15" rx="2" fill="#5e4b78" />
+            <rect x="230" y="104" width="4.6" height="15" rx="2" fill="#d5fa66" />
+            <text x="243" y="116" fill="#f9f4ff" font-family="IBM Plex Mono, monospace" font-size="11">0.44 / 0.58 ms</text>
+            <text x="18" y="144" fill="#ede1f7" font-family="IBM Plex Mono, monospace" font-size="11.5">1080p NV12 + BGRA</text>
+            <rect x="230" y="132" width="13.8" height="15" rx="2" fill="#d5fa66" />
+            <text x="251" y="144" fill="#f9f4ff" font-family="IBM Plex Mono, monospace" font-size="11">1.31 ms</text>
+            <text x="18" y="172" fill="#ede1f7" font-family="IBM Plex Mono, monospace" font-size="11.5">1080p 3D LUT (1.0, pool)</text>
+            <rect x="230" y="160" width="35.2" height="15" rx="2" fill="#5e4b78" />
+            <rect x="230" y="160" width="27.0" height="15" rx="2" fill="#9a68ed" />
+            <text x="272" y="172" fill="#f9f4ff" font-family="IBM Plex Mono, monospace" font-size="11">2.57 / 3.35 ms</text>
+            <text x="18" y="200" fill="#ede1f7" font-family="IBM Plex Mono, monospace" font-size="11.5">1080p Auto-Frame 1.5x (pool)</text>
+            <rect x="230" y="188" width="52.3" height="15" rx="2" fill="#5e4b78" />
+            <rect x="230" y="188" width="39.0" height="15" rx="2" fill="#9a68ed" />
+            <text x="290" y="200" fill="#f9f4ff" font-family="IBM Plex Mono, monospace" font-size="11">3.71 / 4.98 ms</text>
+            <text x="18" y="228" fill="#ede1f7" font-family="IBM Plex Mono, monospace" font-size="11.5">1080p Bokeh + Matte (pool)</text>
+            <rect x="230" y="216" width="359.3" height="15" rx="2" fill="#5e4b78" />
+            <rect x="230" y="216" width="315.1" height="15" rx="2" fill="#f7c552" />
+            <text x="598" y="228" fill="#f9f4ff" font-family="IBM Plex Mono, monospace" font-size="11">30.0 / 34.2 ms</text>
+            <text x="18" y="266" fill="#cdbee2" font-family="DM Sans, sans-serif" font-size="11">Solid bar = median (p50). Extended grey bar = p95 tail. Excludes H.264 decode, ONNX inference, transport and display scanout.</text>
+          </svg>
+        </figure>
+        <div class="docs-table-wrap">
+          <table>
+            <thead>
+              <tr><th scope="col">Workload</th><th scope="col">Size</th><th scope="col">v1.6.4</th><th scope="col">v1.9.0 median</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>write_planes_nv12</code></td><td>1080p</td><td>0.20 ms</td><td><strong>0.16 ms</strong></td></tr>
+              <tr><td><code>nv12 + bgra</code> (FX off)</td><td>1080p</td><td>1.60 ms</td><td><strong>1.31 ms</strong></td></tr>
+              <tr><td><code>bgra_to_nv12</code></td><td>1080p</td><td>0.88 ms</td><td><strong>1.05 ms</strong></td></tr>
+              <tr><td><code>reuse-buffers</code></td><td>720p -&gt; 1080p</td><td>5.79 ms</td><td><strong>7.16 ms</strong></td></tr>
+              <tr><td><code>apply_lut_with_strength (1.0)</code></td><td>1080p</td><td>8.25 ms</td><td><strong>2.60 ms</strong> (pool)</td></tr>
+              <tr><td><code>LUT WarmStudio (1.0)</code></td><td>1080p</td><td>p50 6.44 / p95 8.91 ms</td><td><strong>p50 2.57 / p95 3.35 ms</strong> (pool)</td></tr>
+              <tr><td><code>AutoFraming crop (1.5x)</code></td><td>1080p</td><td>p50 9.18 / p95 11.41 ms</td><td><strong>p50 3.71 / p95 4.98 ms</strong> (pool)</td></tr>
+              <tr><td><code>PortraitBokeh + Matte</code></td><td>1080p</td><td>p50 51.91 / p95 59.30 ms</td><td><strong>p50 30.01 / p95 34.22 ms</strong> (pool)</td></tr>
+              <tr><td><code>FaceDetector</code></td><td>320x180</td><td>p50 0.32 / p95 0.43 ms</td><td><strong>p50 0.44 / p95 0.58 ms</strong></td></tr>
+              <tr><td><code>GestureDetector CoreThree</code></td><td>320x180</td><td>p50 0.30 / p95 0.41 ms</td><td><strong>p50 0.42 / p95 0.53 ms</strong></td></tr>
+            </tbody>
+          </table>
+        </div>
         <h3>Compare the same workload</h3>
         <p>Close other heavy applications. Run each example three times on the same power plan. Compare the middle result for each row across revisions. Check that the input dimensions, effect settings and CPU match.</p>
         <ul>
           <li><strong>Frame conversion.</strong> In <code>publish_bench</code>, compare NV12 alone with NV12 plus the desktop preview. Scaling from 720p to 1080p is a separate workload.</li>
-          <li><strong>Studio effects.</strong> In <code>vision_bench</code>, p50 is the median frame cost. The slowest 5% take at least the p95 time. These timings do not measure gesture accuracy.</li>
+          <li><strong>Studio effects.</strong> In <code>vision_bench</code>, p50 is the median frame cost. The slowest 5% take at least the p95 time. On 1080p Bokeh + Matte, p95 still sits just above the 33.33 ms 30 fps interval; use <strong>Eco preview</strong> or 720p for steadier cadence. These timings do not measure gesture accuracy.</li>
           <li><strong>Live video.</strong> Test USB and Wi-Fi separately. Check the time to first preview, intervals between new frames and the longest gap during each lens switch. A CPU benchmark cannot tell you how long a frame takes to travel from phone to screen.</li>
         </ul>
-        <p><a href="https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md">Read the 1.8.1 measurement protocol</a></p>
+        <p><a href="https://github.com/primahagantha/camwisp/blob/master/docs/performance-1.8.1.md">Read the live measurement protocol</a></p>
       </section>
 
       <section class="docs-section" id="preview-181">
