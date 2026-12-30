@@ -123,7 +123,7 @@ jobs:
       - name: Accept Android SDK licenses
         shell: bash
         run: |
-          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(command -v sdkmanager || true)"
           if [ -z "$SDKMANAGER" ]; then
             SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n1 || true)"
@@ -134,7 +134,7 @@ jobs:
           fi
           # sdkmanager closes stdin when done, which can send SIGPIPE to yes.
           set +o pipefail
-          yes | "$SDKMANAGER" --licenses
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses
           exit "${PIPESTATUS[1]}"
 
       - name: Set up Rust toolchain

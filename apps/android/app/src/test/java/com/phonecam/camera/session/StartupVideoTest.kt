@@ -48,6 +48,16 @@ class StartupVideoTest {
             java.nio.ByteBuffer.wrap(combined), 0, combined.size, 43L, true, true,
         )
         assertTrue(withIdr.isVideoSample)
+
+        val data = withIdr.buffer
+        for (sawKeyframe in listOf(false, true)) {
+            assertFalse(com.phonecam.camera.camera.H264Encoder.isEncodedKeyframe(
+                data, 0, 8, isCodecConfig = true, codecKeyframe = true, sawKeyframe = sawKeyframe,
+            ))
+            assertTrue(com.phonecam.camera.camera.H264Encoder.isEncodedKeyframe(
+                data, 0, combined.size, isCodecConfig = true, codecKeyframe = false, sawKeyframe = sawKeyframe,
+            ))
+        }
     }
 
     @Test fun lastBurstTapCanCancelAnUnnecessarySecondClose() {

@@ -278,12 +278,12 @@ class H264Encoder(
                         val buffer = target.getOutputBuffer(index)
                         if (buffer != null && bufferInfo.size > 0) {
                             val isConfig = bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                            var isKey = bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                            if (!isKey && (!sawFirstKeyframe || isConfig) &&
-                                hasAnnexBIdr(buffer, bufferInfo.offset, bufferInfo.size)
-                            ) {
-                                isKey = true
-                            }
+                            val isKey = isEncodedKeyframe(
+                                buffer, bufferInfo.offset, bufferInfo.size,
+                                isCodecConfig = isConfig,
+                                codecKeyframe = bufferInfo.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0,
+                                sawKeyframe = sawFirstKeyframe,
+                            )
                             if (isKey) {
                                 sawFirstKeyframe = true
                             }
@@ -648,6 +648,20 @@ class H264Encoder(
 
         internal fun hasAnnexBIdr(buffer: ByteBuffer, offset: Int, size: Int): Boolean =
             hasAnnexBNalType(buffer, offset, size, 5)
+
+        internal fun isEncodedKeyframe(
+            buffer: ByteBuffer,
+            offset: Int,
+            size: Int,
+            isCodecConfig: Boolean,
+            codecKeyframe: Boolean,
+            sawKeyframe: Boolean,
+        ): Boolean = when {
+            isCodecConfig -> hasAnnexBIdr(buffer, offset, size)
+            codecKeyframe -> true
+            !sawKeyframe -> hasAnnexBIdr(buffer, offset, size)
+            else -> false
+        }
 
         private fun hasAnnexBNalType(
             buffer: ByteBuffer,
