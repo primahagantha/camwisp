@@ -2732,7 +2732,7 @@ internal class EncoderLagMonitor {
 }
 
 internal val EncodedFrame.isVideoSample: Boolean
-    get() = length > 0 && !isCodecConfig
+    get() = length > 0 && (!isCodecConfig || isKeyframe)
 
 
 internal data class VideoSelection(val resolution: String, val fps: Int?, val bitrate: Int?)
